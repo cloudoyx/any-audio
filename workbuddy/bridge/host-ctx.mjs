@@ -2,8 +2,26 @@
 // 这里只做"装配"：提供宿主侧 ctx 的三个能力（路由挂载、工作区列表、凭据），
 // 其余全部复用 src/host 与 src/client 的现有实现。
 import { registerAnyAudioRoutes } from '../../src/host/routes.js';
+import { credentialInfo, getCredential, setCredential, unsetCredential } from '../credentials.mjs';
 
 const WORKSPACE_KEYS = new Set(['workspaceRegistry', 'workspace']);
+
+/** 宿主凭据服务的替身：WorkBuddy 版自己存一个文件，接口形状与 DSH 一致。 */
+const credentials = {
+  describe(ref) {
+    return credentialInfo(ref);
+  },
+  async resolve(ref) {
+    const value = await getCredential(ref);
+    return value ? { value } : null;
+  },
+  set(ref, value) {
+    return setCredential(ref, value);
+  },
+  unset(ref) {
+    return unsetCredential(ref);
+  },
+};
 
 /**
  * 一个最小宿主上下文。
@@ -28,6 +46,7 @@ export function createHostContext({ roots = [], sessionIds = ['bridge'], logger 
         };
       }
       if (WORKSPACE_KEYS.has(key)) return { list };
+      if (key === 'credentials') return credentials;
       return undefined;
     },
   };

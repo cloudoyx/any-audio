@@ -3,7 +3,9 @@ import { listProjects, readProject, saveProject, createProject, readMaterialInde
 import { attachMaterialFile } from '../../src/project/attach.js';
 import { synthesizeSpeech, resolveVoice } from '../../src/audio/tts-providers.js';
 import { encodeWav } from '../../src/audio/wav.js';
+import { markNotified } from '../../src/status.js';
 import { ensureBridge } from './bridge-control.mjs';
+import { readiness } from './readiness.mjs';
 import { mkdtemp, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -12,6 +14,12 @@ function requireRoot(args) {
   const root = args?.workspaceRoot || process.env.ANYAUDIO_WORKSPACE;
   if (typeof root !== 'string' || !root.trim()) throw new Error('workspaceRoot is required');
   return root;
+}
+
+/** 设置页地址：先确保这个工作区的服务在跑，再拼页面地址。入口只属于 WorkBuddy 这一层。 */
+async function settingsLink(workspaceRoot) {
+  const info = await ensureBridge({ workspaceRoot });
+  return `${info.url}settings`;
 }
 
 function compact(project, index) {
@@ -168,6 +176,16 @@ export const TOOLS = [
     },
   },
   {
+    name: 'anyaudio_settings',
+    description: '查看现在缺什么（配音 / 音源 / 音效 / 歌声），并返回设置页地址。用户要配置、或第一次做音频之前先调它。',
+    inputSchema: { type: 'object', properties: { ...WORKSPACE_PARAM }, required: [] },
+    async run(args) {
+      const root = requireRoot(args);
+      const ready = await readiness();
+      return { ...ready, settingsUrl: await settingsLink(root) };
+    },
+  },
+  {
     name: 'anyaudio_generate_voice',
     description: '生成一句配音并放进工程（默认中文女声，走免费的 Edge 引擎，不需要密钥）。返回片段 id 与时长。',
     inputSchema: {
@@ -186,6 +204,18 @@ export const TOOLS = [
       const root = requireRoot(args);
       const text = String(args.text ?? '').trim();
       if (!text) throw new Error('text is required');
+
+      // 硬缺失：当前选的引擎没配密钥，不装就干不了——直接失败并指路。
+      const ready = await readiness();
+      if (ready.items.tts.state === 'missing') {
+        return {
+          ok: false,
+          code: 'tts_missing_key',
+          message: `当前配音引擎是 ${ready.provider}，还没有配置密钥，暂时不能生成配音。`,
+          settingsUrl: await settingsLink(root),
+        };
+      }
+
       const picked = resolveVoice({ provider: 'edge', voice: args.voice, fallbackVoice: 'zh-CN-XiaoxiaoNeural' });
       const speech = await synthesizeSpeech({ provider: picked.provider, voice: picked.voice, text });
       const dir = await mkdtemp(path.join(os.tmpdir(), 'anyaudio-voice-'));
@@ -201,13 +231,24 @@ export const TOOLS = [
         snapshotKind: 'tts',
         tool: 'anyaudio_generate_voice',
       });
-      return {
+      const result = {
         itemId: placed.clipId,
         voice: picked.voice,
         provider: picked.provider,
         durationSec: Number(placed.durationSec.toFixed(2)),
         startSec: placed.startSec,
       };
+
+      // 软缺失：默认引擎能用，但值得说一次——同一样东西只提一次，用户配过就不再提。
+      if (ready.provider === 'edge' && !ready.items.tts.notified) {
+        await markNotified('tts');
+        result.notice = {
+          code: 'tts_default_engine',
+          message: '当前用的是免费 Edge 引擎，可以直接用；想要更好的音色（MiMo / DeepSeek）可以在设置页换。',
+        };
+        result.settingsUrl = await settingsLink(root);
+      }
+      return result;
     },
   },
   {

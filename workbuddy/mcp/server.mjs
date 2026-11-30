@@ -19,6 +19,10 @@ async function callTool(name, args) {
   if (!tool) return { content: [{ type: 'text', text: `unknown tool: ${name}` }], isError: true };
   try {
     const result = await tool.run(args ?? {});
+    // 硬缺失：工具明确说"缺什么 + 去哪配"，按失败上报，但内容里带着入口。
+    if (result && result.ok === false) {
+      return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }], isError: true };
+    }
     return text(result);
   } catch (error) {
     return { content: [{ type: 'text', text: `${error.name}: ${error.message}` }], isError: true };

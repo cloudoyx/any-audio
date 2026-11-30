@@ -39,11 +39,15 @@ await mkdir(path.join(pluginDir, 'runtime'), { recursive: true });
 
 await copy(path.join(repo, 'src'), path.join(runtime, 'src'));
 await copy(path.join(repo, 'workbuddy', 'home.mjs'), path.join(runtime, 'workbuddy', 'home.mjs'));
+await copy(path.join(repo, 'workbuddy', 'credentials.mjs'), path.join(runtime, 'workbuddy', 'credentials.mjs'));
 await copy(path.join(repo, 'workbuddy', 'bridge'), path.join(runtime, 'workbuddy', 'bridge'));
 await copy(path.join(repo, 'workbuddy', 'mcp'), path.join(runtime, 'workbuddy', 'mcp'));
 await copy(path.join(repo, 'workbuddy', 'plugin', '.codebuddy-plugin'), path.join(pluginDir, '.codebuddy-plugin'));
 await copy(path.join(repo, 'workbuddy', 'plugin', '.mcp.json'), path.join(pluginDir, '.mcp.json'));
 await copy(path.join(repo, 'workbuddy', 'plugin', 'skills'), path.join(pluginDir, 'skills'));
+if (existsSync(path.join(repo, 'workbuddy', 'plugin', 'commands'))) {
+  await copy(path.join(repo, 'workbuddy', 'plugin', 'commands'), path.join(pluginDir, 'commands'));
+}
 
 await writeFile(path.join(runtime, 'package.json'), JSON.stringify({ name: 'anyaudio-runtime', type: 'module', private: true }, null, 2) + '\n');
 

@@ -257,6 +257,20 @@ export function createBridge(options = {}) {
         return;
       }
 
+      // 设置页：与剪辑台同一个服务、同一份接口，只是换一个页面。
+      if (pathname === '/settings' || pathname === '/settings.html') {
+        if (!isRead) return sendText(res, 405, 'method not allowed', { allow: 'GET, HEAD' });
+        const html = await fsp.readFile(path.join(PUBLIC_DIR, 'settings.html'), 'utf8');
+        res.writeHead(200, {
+          'content-type': 'text/html; charset=utf-8',
+          'cache-control': 'no-store',
+          'content-security-policy': EDITOR_CSP,
+          'set-cookie': sessionCookie(token),
+        });
+        res.end(html);
+        return;
+      }
+
       // 剪辑台的全部接口：原样交给现有宿主路由，前缀与 DSH 版一致。
       if (pathname === API_PREFIX || pathname.startsWith(`${API_PREFIX}/`)) {
         if (!authorized(req, url, token)) {
@@ -271,7 +285,7 @@ export function createBridge(options = {}) {
         return;
       }
 
-      if (pathname === '/app.js' || pathname === '/app.css' || pathname === '/editor.js' || pathname === '/boot-guard.js') {
+      if (pathname === '/app.js' || pathname === '/app.css' || pathname === '/editor.js' || pathname === '/settings.js' || pathname === '/boot-guard.js') {
         if (!isRead) return sendText(res, 405, 'method not allowed', { allow: 'GET, HEAD' });
         const file = path.join(PUBLIC_DIR, pathname.slice(1));
         await serveFile(req, res, file);
