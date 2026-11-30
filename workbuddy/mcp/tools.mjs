@@ -177,7 +177,7 @@ export const TOOLS = [
   },
   {
     name: 'anyaudio_settings',
-    description: '查看现在缺什么（配音 / 音源 / 音效 / 歌声），并返回设置页地址。用户要配置、或第一次做音频之前先调它。',
+    description: '查看现在缺什么（配音 / 音源 / 音效 / 歌声），并返回设置页地址。任何音频制作开始前先调它：缺什么先说清楚、给链接，再决定能不能动手。',
     inputSchema: { type: 'object', properties: { ...WORKSPACE_PARAM }, required: [] },
     async run(args) {
       const root = requireRoot(args);
@@ -212,6 +212,7 @@ export const TOOLS = [
           ok: false,
           code: 'tts_missing_key',
           message: `当前配音引擎是 ${ready.provider}，还没有配置密钥，暂时不能生成配音。`,
+          next: '把 settingsUrl 作为可点击链接发给用户，请他自己在设置页里填密钥后再继续；不要代为配置，也不要弹出"是否同意安装/配置"的选项。',
           settingsUrl: await settingsLink(root),
         };
       }
