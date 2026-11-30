@@ -74,23 +74,34 @@ async function reuse(dataDir, root) {
  * 宿主会给工具进程套一个 job object，回合结束时连同子进程一起回收；
  * 普通 detached 也逃不掉。交给 shell（explorer）拉起后，服务挂在桌面进程下，
  * 回合结束、甚至宿主退出都不影响它——这也正是"页面能在对话结束后继续用"的前提。
+ *
+ * 用 .vbs 而不是 .cmd：wscript 是 GUI 子系统，不会弹出一个黑窗口；
+ * node 以隐藏窗口方式启动，用户什么都看不到。.vbs 存成 UTF-16LE 带 BOM，
+ * 这样路径里有中文也不会乱码。
  */
-function writeLauncher(dataDir, root, portBase) {
-  const cmdPath = path.join(dataDir, 'start-bridge.cmd');
-  const lines = [
-    '@echo off',
-    `set "ANYAUDIO_BRIDGE_DATA=${dataDir}"`,
-    `set "ANYAUDIO_BRIDGE_ROOTS=${root}"`,
-    `set "ANYAUDIO_BRIDGE_PORT_BASE=${portBase}"`,
-    `start "" /b "${process.execPath}" "${BRIDGE_MAIN}"`,
-    '',
-  ];
-  writeFileSync(cmdPath, lines.join('\r\n'), 'ascii');
-  return cmdPath;
+function quote(value) {
+  return String(value).replace(/"/g, '""');
 }
 
-function launchViaShell(cmdPath) {
-  const child = spawn('explorer.exe', [cmdPath], { detached: true, stdio: 'ignore', windowsHide: true });
+function writeLauncher(dataDir, root, portBase) {
+  const vbsPath = path.join(dataDir, 'start-bridge.vbs');
+  const lines = [
+    'On Error Resume Next',
+    'Set sh = CreateObject("WScript.Shell")',
+    'Set env = sh.Environment("PROCESS")',
+    `env("ANYAUDIO_BRIDGE_DATA") = "${quote(dataDir)}"`,
+    `env("ANYAUDIO_BRIDGE_ROOTS") = "${quote(root)}"`,
+    `env("ANYAUDIO_BRIDGE_PORT_BASE") = "${quote(portBase)}"`,
+    `sh.Run """${quote(process.execPath)}"" ""${quote(BRIDGE_MAIN)}""", 0, False`,
+    '',
+  ];
+  const body = Buffer.from(lines.join('\r\n'), 'utf16le');
+  writeFileSync(vbsPath, Buffer.concat([Buffer.from([0xff, 0xfe]), body]));
+  return vbsPath;
+}
+
+function launchViaShell(launcherPath) {
+  const child = spawn('explorer.exe', [launcherPath], { detached: true, stdio: 'ignore', windowsHide: true });
   child.unref();
 }
 
@@ -98,6 +109,7 @@ function launchDirect(dataDir, root, portBase) {
   const child = spawn(process.execPath, [BRIDGE_MAIN], {
     detached: true,
     stdio: 'ignore',
+    windowsHide: true,
     env: {
       ...process.env,
       ANYAUDIO_BRIDGE_DATA: dataDir,
