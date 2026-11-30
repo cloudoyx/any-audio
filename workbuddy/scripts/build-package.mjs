@@ -38,6 +38,7 @@ await mkdir(path.join(out, '.codebuddy-plugin'), { recursive: true });
 await mkdir(path.join(pluginDir, 'runtime'), { recursive: true });
 
 await copy(path.join(repo, 'src'), path.join(runtime, 'src'));
+await copy(path.join(repo, 'engine'), path.join(runtime, 'engine'));
 await copy(path.join(repo, 'workbuddy', 'home.mjs'), path.join(runtime, 'workbuddy', 'home.mjs'));
 await copy(path.join(repo, 'workbuddy', 'credentials.mjs'), path.join(runtime, 'workbuddy', 'credentials.mjs'));
 await copy(path.join(repo, 'workbuddy', 'bridge'), path.join(runtime, 'workbuddy', 'bridge'));
@@ -50,6 +51,18 @@ if (existsSync(path.join(repo, 'workbuddy', 'plugin', 'commands'))) {
 }
 
 await writeFile(path.join(runtime, 'package.json'), JSON.stringify({ name: 'anyaudio-runtime', type: 'module', private: true }, null, 2) + '\n');
+
+// 两份方法论原样搬进包里（只加 frontmatter，正文一字不改），和 DSH 共用同一份源文件。
+const METHOD_SKILLS = [
+  { id: 'anyaudio-scoring', description: '视频配乐方法论：按画面配乐、写乐谱、混音与平衡。' },
+  { id: 'anyaudio-clipbay', description: '剪辑台方法论：把声音做成一份人还能继续编辑的多轨工程。' },
+];
+for (const skill of METHOD_SKILLS) {
+  const source = await readFile(path.join(repo, 'src', 'skills', `${skill.id}.md`), 'utf8');
+  const dir = path.join(pluginDir, 'skills', skill.id);
+  await mkdir(dir, { recursive: true });
+  await writeFile(path.join(dir, 'SKILL.md'), `---\nname: ${skill.id}\ndescription: ${skill.description}\n---\n\n${source}`);
+}
 
 const deps = await collectDeps();
 for (const name of deps) {

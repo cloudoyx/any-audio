@@ -4,6 +4,7 @@ import { readConfig } from '../../src/config.js';
 import { listFonts } from '../../src/audio/fonts.js';
 import { listPacks } from '../../src/audio/sfx-library.js';
 import { singingStatus } from '../../src/audio/singing-install.js';
+import { vst3Status } from '../../src/audio/vst3-install.js';
 import { readStatus } from '../../src/status.js';
 import { getCredential } from '../credentials.mjs';
 
@@ -32,6 +33,7 @@ export async function readiness() {
   const fonts = await safe(() => listFonts(), []);
   const packs = await safe(() => listPacks(), []);
   const singing = await safe(() => singingStatus(), null);
+  const vst3 = await safe(() => vst3Status(), null);
 
   const notified = (key) => status.items[key]?.notified === true;
 
@@ -42,6 +44,7 @@ export async function readiness() {
       music: { state: fonts.length > 0 ? 'ready' : 'missing', count: fonts.length, engine: 'music', notified: notified('music') },
       sfx: { state: packs.length > 0 ? 'ready' : 'missing', count: packs.length, engine: 'sfx', notified: notified('sfx') },
       singing: { state: singing?.installed ? 'ready' : 'missing', engine: 'singing', notified: notified('singing') },
+      vst3: { state: vst3?.installed ? 'ready' : 'missing', engine: 'vst3', notified: notified('vst3') },
     },
   };
 }

@@ -3,8 +3,10 @@
 import '../home.mjs';
 import { createInterface } from 'node:readline';
 import { TOOLS } from './tools.mjs';
+import { engineTools } from './engine-tools.mjs';
 
 const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+const TOOL_LIST = [...TOOLS, ...engineTools()];
 
 function send(message) {
   process.stdout.write(JSON.stringify(message) + '\n');
@@ -15,7 +17,7 @@ function text(value) {
 }
 
 async function callTool(name, args) {
-  const tool = TOOLS.find((candidate) => candidate.name === name);
+  const tool = TOOL_LIST.find((candidate) => candidate.name === name);
   if (!tool) return { content: [{ type: 'text', text: `unknown tool: ${name}` }], isError: true };
   try {
     const result = await tool.run(args ?? {});
@@ -57,7 +59,7 @@ function handle(raw) {
       jsonrpc: '2.0',
       id,
       result: {
-        tools: TOOLS.map((tool) => ({
+        tools: TOOL_LIST.map((tool) => ({
           name: tool.name,
           description: tool.description,
           inputSchema: tool.inputSchema,

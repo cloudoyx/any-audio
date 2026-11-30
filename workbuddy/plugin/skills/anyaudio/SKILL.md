@@ -7,6 +7,15 @@ description: AnyAudio 音频工作台。需要生成或编辑音频（配音、�
 
 所有音频制作都走剪辑台工程，不要直接生成一个文件交给用户——那样人没法改。
 
+## 工具一览
+
+- 工程：`anyaudio_projects` / `anyaudio_read` / `anyaudio_create` / `anyaudio_add_audio` / `anyaudio_edit_clip`
+- 制作：`anyaudio_music`（编曲）/ `anyaudio_sfx`（音效）/ `anyaudio_sing`（歌声）/ `anyaudio_generate_voice`（配音）
+- 素材：`anyaudio_sources`（已安装的音源 / VST3 / 音效包）
+- 入口：`anyaudio_open_editor`（剪辑台）、`anyaudio_settings`（配置页）
+
+编曲与剪辑台的写法看同目录下的 `anyaudio-scoring` 和 `anyaudio-clipbay` 两份方法论，不要凭感觉写乐谱。
+
 ## 开工顺序
 
 0. 用户要配置、或者要开新工程之前，先调 `anyaudio_settings`：它会说清现在缺什么、不能做什么，并给出设置页链接。缺的东西要**说清楚 + 给链接**，不要自己找替代、也不要擅自下载安装。
