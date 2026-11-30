@@ -7,11 +7,15 @@ import { fileURLToPath } from 'node:url';
 import { MediaRegistry, contentTypeFor } from './paths.mjs';
 import { applySecurityHeaders, createToken, isLoopbackHost, originAllowed, tokenEquals } from './security.mjs';
 import { DEFAULT_PORT_BASE, DEFAULT_PORT_SPAN, listenFirstFree, writeAddressFile } from './address.mjs';
+import { createHostContext } from './host-ctx.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(HERE, 'public');
 const TOKEN_META = '__ANYAUDIO_TOKEN__';
 const PORT_SPEC_META = '__ANYAUDIO_PORTS__';
+const ROOTS_META = '__ANYAUDIO_ROOTS__';
+const API_PREFIX = '/api/dsh-any-audio';
+const COOKIE_NAME = 'anyaudio_token';
 const CSP = [
   "default-src 'none'",
   "script-src 'self'",
@@ -19,6 +23,21 @@ const CSP = [
   "img-src 'self' data:",
   "media-src 'self'",
   "connect-src 'self' http://127.0.0.1:* http://localhost:*",
+  "base-uri 'none'",
+  "form-action 'none'",
+  "frame-ancestors 'none'",
+].join('; ');
+
+// 真剪辑台页面：面板大量使用内联样式与 blob 音频，所以样式与媒体要放宽，脚本仍然只允许本页。
+const EDITOR_CSP = [
+  "default-src 'none'",
+  "script-src 'self'",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: blob:",
+  "media-src 'self' blob: data:",
+  "font-src 'self' data:",
+  "connect-src 'self'",
+  "worker-src 'self' blob:",
   "base-uri 'none'",
   "form-action 'none'",
   "frame-ancestors 'none'",
@@ -32,6 +51,28 @@ function sendText(res, status, text, extra = {}) {
 function sendJson(res, status, value) {
   res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
   res.end(JSON.stringify(value));
+}
+
+// 会话令牌三种带法：请求头（脚本调用）、查询串（媒体元素）、Cookie（页面自己发的请求）。
+// Cookie 是给"前端零改动"用的：它由页面响应种下，同源 fetch 与 <audio> 都会自动带上。
+function readCookie(header, name) {
+  if (typeof header !== 'string') return null;
+  for (const part of header.split(';')) {
+    const index = part.indexOf('=');
+    if (index < 0) continue;
+    if (part.slice(0, index).trim() === name) return part.slice(index + 1).trim();
+  }
+  return null;
+}
+
+function authorized(req, url, token) {
+  if (tokenEquals(req.headers['x-anyaudio-token'], token)) return true;
+  if (tokenEquals(url.searchParams.get('t'), token)) return true;
+  return tokenEquals(readCookie(req.headers.cookie, COOKIE_NAME), token);
+}
+
+function sessionCookie(value) {
+  return `${COOKIE_NAME}=${value}; Path=/; HttpOnly; SameSite=Strict`;
 }
 
 function parseRange(header, size) {
@@ -77,7 +118,8 @@ function toneWav(seconds = 1.5, freq = 440, rate = 48000) {
 
 export function createBridge(options = {}) {
   const dataDir = path.resolve(options.dataDir ?? path.join(process.cwd(), '.anyaudio-bridge'));
-  const roots = [dataDir, ...(options.roots ?? []).map((root) => path.resolve(root))];
+  const workspaceRoots = (options.roots ?? []).map((root) => path.resolve(root));
+  const roots = [dataDir, ...workspaceRoots];
   const token = options.token ?? createToken();
   const state = {
     port: 0,
@@ -94,6 +136,12 @@ export function createBridge(options = {}) {
   const samplePath = path.join(mediaDir, 'sample.wav');
   if (!existsSync(samplePath)) writeFileSync(samplePath, toneWav());
   const sampleId = registry.register(samplePath);
+
+  // 真剪辑台：把现有宿主路由挂到 /api/dsh-any-audio，前缀不变，前端零改动。
+  const host = createHostContext({
+    roots: workspaceRoots.length ? workspaceRoots : [dataDir],
+    logger: options.log,
+  });
 
   const project = {
     id: 'bridge-probe',
@@ -152,10 +200,8 @@ export function createBridge(options = {}) {
   const server = createServer(async (req, res) => {
     try {
       applySecurityHeaders(res);
-      if (req.method !== 'GET' && req.method !== 'HEAD') {
-        sendText(res, 405, 'method not allowed', { allow: 'GET, HEAD' });
-        return;
-      }
+      const method = req.method ?? 'GET';
+      const isRead = method === 'GET' || method === 'HEAD';
       if (!isLoopbackHost(req.headers.host, state.port)) {
         sendText(res, 403, 'bad host');
         return;
@@ -167,6 +213,10 @@ export function createBridge(options = {}) {
       // 存活端点：页面跨端口重连要用它，所以放开 Origin 且允许跨源读取状态码；
       // 只回 {ok:true}，不带任何数据，也不下发 CORS 头。
       if (pathname === '/health') {
+        if (!isRead) {
+          sendText(res, 405, 'method not allowed', { allow: 'GET, HEAD' });
+          return;
+        }
         res.removeHeader('cross-origin-resource-policy');
         sendJson(res, 200, { ok: true });
         return;
@@ -178,6 +228,7 @@ export function createBridge(options = {}) {
       }
 
       if (pathname === '/' || pathname === '/index.html') {
+        if (!isRead) return sendText(res, 405, 'method not allowed', { allow: 'GET, HEAD' });
         const template = await fsp.readFile(path.join(PUBLIC_DIR, 'index.html'), 'utf8');
         const portSpec = `${options.portBase ?? DEFAULT_PORT_BASE}:${options.portSpan ?? DEFAULT_PORT_SPAN}`;
         const html = template.replaceAll(TOKEN_META, token).replaceAll(PORT_SPEC_META, portSpec);
@@ -185,18 +236,50 @@ export function createBridge(options = {}) {
           'content-type': 'text/html; charset=utf-8',
           'cache-control': 'no-store',
           'content-security-policy': CSP,
+          'set-cookie': sessionCookie(token),
         });
         res.end(html);
         return;
       }
 
-      if (pathname === '/app.js' || pathname === '/app.css') {
+      // 真剪辑台页面。
+      if (pathname === '/editor' || pathname === '/editor.html') {
+        if (!isRead) return sendText(res, 405, 'method not allowed', { allow: 'GET, HEAD' });
+        const template = await fsp.readFile(path.join(PUBLIC_DIR, 'editor.html'), 'utf8');
+        const html = template.replaceAll(ROOTS_META, JSON.stringify(host.roots).replaceAll('"', '&quot;'));
+        res.writeHead(200, {
+          'content-type': 'text/html; charset=utf-8',
+          'cache-control': 'no-store',
+          'content-security-policy': EDITOR_CSP,
+          'set-cookie': sessionCookie(token),
+        });
+        res.end(html);
+        return;
+      }
+
+      // 剪辑台的全部接口：原样交给现有宿主路由，前缀与 DSH 版一致。
+      if (pathname === API_PREFIX || pathname.startsWith(`${API_PREFIX}/`)) {
+        if (!authorized(req, url, token)) {
+          sendText(res, 403, 'token required');
+          return;
+        }
+        if (typeof host.handler !== 'function') {
+          sendJson(res, 503, { ok: false, error: 'host routes unavailable' });
+          return;
+        }
+        await host.handler(req, res);
+        return;
+      }
+
+      if (pathname === '/app.js' || pathname === '/app.css' || pathname === '/editor.js' || pathname === '/boot-guard.js') {
+        if (!isRead) return sendText(res, 405, 'method not allowed', { allow: 'GET, HEAD' });
         const file = path.join(PUBLIC_DIR, pathname.slice(1));
         await serveFile(req, res, file);
         return;
       }
 
       if (pathname === '/api/project') {
+        if (!isRead) return sendText(res, 405, 'method not allowed', { allow: 'GET, HEAD' });
         if (!tokenEquals(req.headers['x-anyaudio-token'], token)) {
           sendJson(res, 401, { error: 'token required' });
           return;
@@ -207,7 +290,7 @@ export function createBridge(options = {}) {
 
       if (pathname.startsWith('/media/')) {
         const id = pathname.slice('/media/'.length);
-        if (!tokenEquals(url.searchParams.get('t'), token)) {
+        if (!authorized(req, url, token)) {
           sendText(res, 403, 'token required');
           return;
         }

@@ -18,11 +18,24 @@ node workbuddy/bridge/main.mjs
 | `ANYAUDIO_BRIDGE_PORT_BASE` | 首选端口，默认 47600 |
 | `ANYAUDIO_BRIDGE_ROOTS` | 允许暴露给页面的额外根目录，用 `;` 分隔 |
 
+## 真剪辑台
+
+`GET /editor` 打开真实剪辑台：工程列表 → 打开工程 → 多轨时间轴与波形。数据走 `/api/dsh-any-audio/*`，与 DSH 版前缀一致，前端零改动。
+
+构建独立包（React 打进来，不依赖宿主）：
+
+```
+node workbuddy/bridge/build-editor.mjs
+```
+
+产物是 `public/editor.js`。工作区根由 `ANYAUDIO_BRIDGE_ROOTS` 指定，剪辑台只会打开这些目录下的工程。
+
 ## 安全约定
 
 - 只监听 `127.0.0.1`。
 - **不接受任何路径参数**。媒体只能通过服务端登记的标识 `m_<16 位十六进制>` 获取；每次解析都重新 `realpath` 并校验仍在允许根内。
 - 接口走请求头令牌 `x-anyaudio-token`；媒体走查询串 `?t=`——`<audio>` / `<video>` 无法自定义请求头。
+- 页面响应会种一个 `HttpOnly; SameSite=Strict` 的会话 Cookie，同源 fetch 与媒体元素自动携带；因此剪辑台前端不需要改一行代码就能通过校验。请求头、查询串、Cookie 三种带法都接受。
 - 令牌每次启动重新生成，比较用 `timingSafeEqual`。
 - 校验 `Host`（防 DNS 重绑定）与 `Origin`（非本页一律 403）。
 - 从不下发 `Access-Control-Allow-Origin`；页面带 CSP（`default-src 'none'` 起）。
