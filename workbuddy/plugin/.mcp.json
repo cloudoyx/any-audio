@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "anyaudio": {
+      "type": "stdio",
+      "command": "C:\\Users\\Administrator\\.workbuddy\\binaries\\node\\versions\\22.22.2-6\\node.exe",
+      "args": ["${CODEBUDDY_PLUGIN_ROOT}/runtime/workbuddy/mcp/server.mjs"],
+      "cwd": "${CODEBUDDY_PLUGIN_ROOT}",
+      "env": {
+        "ANYAUDIO_PLUGIN_DATA": "${CODEBUDDY_PLUGIN_DATA}"
+      },
+      "defer_loading": false
+    }
+  }
+}
