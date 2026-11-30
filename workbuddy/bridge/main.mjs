@@ -1,5 +1,7 @@
 // Bridge 进程入口：由 MCP 工具或安装步骤拉起，打印一行 JSON 供调用方取地址。
 // 只负责把服务跑起来并保持存活；真正的工具能力在 MCP 层。
+// 第一条 import 决定引擎把用户资产写到哪里，必须排在最前。
+import '../home.mjs';
 import path from 'node:path';
 import { rmSync } from 'node:fs';
 import { createBridge } from './server.mjs';

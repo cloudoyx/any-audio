@@ -1,4 +1,6 @@
 // AnyAudio 的 MCP 服务：stdio 上的 JSON-RPC，工具清单来自 tools.mjs。
+// 第一条 import 决定引擎把用户资产写到哪里，必须排在最前。
+import '../home.mjs';
 import { createInterface } from 'node:readline';
 import { TOOLS } from './tools.mjs';
 

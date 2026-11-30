@@ -21,6 +21,7 @@ import { spawn } from 'node:child_process'
 import { mkdir, mkdtemp, open, readdir, rename, rm, stat } from 'node:fs/promises'
 import { homedir, platform, tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
+import { storagePath } from '../storage.js'
 
 import { sha256File } from './fonts.js'
 import { defaultManifest as singingManifest } from './singing-install.js'
@@ -56,7 +57,7 @@ export function defaultManifest() {
 export function vst3Root(options = {}) {
   const fromEnv = process.env.ANYAUDIO_VST3_DIR
   const root = options.root ?? (fromEnv && fromEnv.trim() ? fromEnv.trim() : null)
-    ?? join(homedir(), '.dsh', 'anyaudio', 'vst3')
+    ?? storagePath('vst3')
   return resolve(root)
 }
 

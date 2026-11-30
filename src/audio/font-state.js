@@ -2,6 +2,7 @@ import { mkdir, readFile, realpath, rename, stat, unlink, writeFile } from 'node
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { homedir } from 'node:os'
 import { basename } from 'node:path'
+import { storagePath } from '../storage.js'
 
 /** True when `target` is `root` itself or lives below it (both already resolved). */
 function isInside(root, target) {
@@ -21,7 +22,7 @@ export function statePath() {
   if (explicit && explicit.trim()) return resolve(explicit.trim())
   const override = process.env.ANYAUDIO_CONFIG
   if (override && override.trim()) return join(dirname(override.trim()), 'state.json')
-  return join(homedir(), '.dsh', 'anyaudio', 'state.json')
+  return storagePath('state.json')
 }
 
 function emptyState() {
