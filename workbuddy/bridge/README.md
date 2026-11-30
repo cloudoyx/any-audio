@@ -10,6 +10,8 @@ node workbuddy/bridge/main.mjs
 
 启动后向 stdout 打一行 JSON（`url / port / token / skipped`），并把同样的信息写进 `<dataDir>/bridge-address.json`（权限 600）。
 
+**一个工作区一个服务。** 工具侧按工作区路径哈希分目录（`<pluginData>/bridges/<hash>/`），每个目录一份地址文件；不同任务各起各的服务、各拿各的地址，互不复用。启动用文件锁串行化，两个任务同时要地址也只会各起一个。
+
 环境变量：
 
 | 变量 | 作用 |
