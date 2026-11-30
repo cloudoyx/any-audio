@@ -211,6 +211,15 @@ export const TOOLS = [
 
       // 硬缺失：当前选的引擎没配密钥，不装就干不了——直接失败并指路。
       const ready = await readiness();
+      if (ready.items.tts.unavailable) {
+        return {
+          ok: false,
+          code: 'tts_provider_unavailable',
+          message: `当前配音引擎是 ${ready.provider}，这个宿主不提供它，暂时不能生成配音。`,
+          next: '把 settingsUrl 作为可点击链接发给用户，请他在设置页把引擎换成 Edge 或 MiMo；不要代为修改配置。',
+          settingsUrl: await settingsLink(root),
+        };
+      }
       if (ready.items.tts.state === 'missing') {
         return {
           ok: false,

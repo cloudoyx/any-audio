@@ -40,6 +40,7 @@ await mkdir(path.join(pluginDir, 'runtime'), { recursive: true });
 await copy(path.join(repo, 'src'), path.join(runtime, 'src'));
 await copy(path.join(repo, 'engine'), path.join(runtime, 'engine'));
 await copy(path.join(repo, 'workbuddy', 'home.mjs'), path.join(runtime, 'workbuddy', 'home.mjs'));
+await copy(path.join(repo, 'workbuddy', 'capabilities.mjs'), path.join(runtime, 'workbuddy', 'capabilities.mjs'));
 await copy(path.join(repo, 'workbuddy', 'credentials.mjs'), path.join(runtime, 'workbuddy', 'credentials.mjs'));
 await copy(path.join(repo, 'workbuddy', 'bridge'), path.join(runtime, 'workbuddy', 'bridge'));
 await copy(path.join(repo, 'workbuddy', 'mcp'), path.join(runtime, 'workbuddy', 'mcp'));

@@ -378,11 +378,17 @@ function makeRoutes({ ctx, log, workspaceRoot }) {
       fonts,
       ffmpeg: ffmpeg ? { path: ffmpeg.command, version: ffmpeg.version } : null,
       tts: {
-        providers: [
-          providerInfo('edge'),
-          providerInfo('mimo'),
-          providerInfo('deepseek'),
-        ],
+        providers: (() => {
+          const all = [providerInfo('edge'), providerInfo('mimo'), providerInfo('deepseek')]
+          let caps
+          try {
+            caps = ctx.get('hostCapabilities')
+          } catch {
+            caps = undefined
+          }
+          const offered = Array.isArray(caps?.ttsProviders) && caps.ttsProviders.length > 0 ? new Set(caps.ttsProviders) : null
+          return offered ? all.filter((item) => offered.has(item.id)) : all
+        })(),
         edgeVoices: EDGE_VOICES,
         mimoVoices: MIMO_VOICES,
         deepseekVoices: DEEPSEEK_VOICES,

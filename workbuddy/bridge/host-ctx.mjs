@@ -3,6 +3,7 @@
 // 其余全部复用 src/host 与 src/client 的现有实现。
 import { registerAnyAudioRoutes } from '../../src/host/routes.js';
 import { credentialInfo, getCredential, setCredential, unsetCredential } from '../credentials.mjs';
+import { HOST_CAPABILITIES } from '../capabilities.mjs';
 
 const WORKSPACE_KEYS = new Set(['workspaceRegistry', 'workspace']);
 
@@ -47,6 +48,7 @@ export function createHostContext({ roots = [], sessionIds = ['bridge'], logger 
       }
       if (WORKSPACE_KEYS.has(key)) return { list };
       if (key === 'credentials') return credentials;
+      if (key === 'hostCapabilities') return HOST_CAPABILITIES;
       return undefined;
     },
   };

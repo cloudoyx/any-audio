@@ -8,8 +8,16 @@ import { singingStatus } from '../../src/audio/singing-install.js';
 import { vst3Status } from '../../src/audio/vst3-install.js';
 import { readStatus } from '../../src/status.js';
 import { getCredential } from '../credentials.mjs';
+import { HOST_CAPABILITIES } from '../capabilities.mjs';
 
 const PROVIDER_KEYS = { mimo: 'MIMO_API_KEY', deepseek: 'DEEPSEEK_API_KEY' };
+
+// 这个宿主实际提供的引擎（DSH 不声明，视为全提供）。
+const OFFERED_PROVIDERS = Array.isArray(HOST_CAPABILITIES?.ttsProviders) ? new Set(HOST_CAPABILITIES.ttsProviders) : null;
+const providerOffered = (id) => !OFFERED_PROVIDERS || OFFERED_PROVIDERS.has(id);
+const offeredLabels = [...(OFFERED_PROVIDERS ?? new Set(['edge', 'mimo', 'deepseek']))]
+  .filter((id) => id !== 'edge')
+  .map((id) => (id === 'mimo' ? 'MiMo' : id === 'deepseek' ? 'DeepSeek' : id));
 
 // 能用、但没配过就值得说一声的两样。音源与歌声没有"兜底"，不在此列。
 const SOFT_KEYS = ['tts', 'sfx'];
@@ -17,7 +25,7 @@ const SOFT_KEYS = ['tts', 'sfx'];
 const REMINDERS = {
   tts: {
     code: 'tts_not_configured',
-    message: '现在用的是免费 Edge 配音引擎，能直接出声；想要更自然的音色，可以在设置页换成 MiMo / DeepSeek。',
+    message: `现在用的是免费 Edge 配音引擎，能直接出声；想要更自然的音色，可以在设置页换成 ${offeredLabels.join(' / ') || '其它引擎'}。`,
   },
   sfx: {
     code: 'sfx_no_packs',
@@ -53,7 +61,12 @@ export async function readiness() {
     Boolean(await safe(() => getCredential(PROVIDER_KEYS[provider] ?? ''), null));
 
   let ttsState = 'ready';
-  if (provider !== 'edge') {
+  let ttsUnavailable = false;
+  if (!providerOffered(provider)) {
+    // 配置里选的是这个宿主不提供的引擎（例如 WorkBuddy 的 DeepSeek）。
+    ttsState = 'missing';
+    ttsUnavailable = true;
+  } else if (provider !== 'edge') {
     const ref = PROVIDER_KEYS[provider];
     const key = ref ? await safe(() => getCredential(ref), null) : null;
     ttsState = key ? 'ready' : 'missing';
@@ -67,7 +80,7 @@ export async function readiness() {
   const notified = (key) => status.items[key]?.notified === true;
 
   const items = {
-    tts: { state: ttsState, provider, configured: ttsConfigured, engine: 'tts', notified: notified('tts') },
+    tts: { state: ttsState, provider, configured: ttsConfigured, unavailable: ttsUnavailable, engine: 'tts', notified: notified('tts') },
     music: {
       state: fonts.length > 0 ? 'ready' : 'missing',
       count: fonts.length,
