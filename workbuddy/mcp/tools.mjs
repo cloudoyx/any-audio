@@ -3,7 +3,9 @@ import { listProjects, readProject, saveProject, createProject, readMaterialInde
 import { attachMaterialFile } from '../../src/project/attach.js';
 import { synthesizeSpeech, resolveVoice } from '../../src/audio/tts-providers.js';
 import { encodeWav } from '../../src/audio/wav.js';
+import { readConfig } from '../../src/config.js';
 import { markNotified } from '../../src/status.js';
+import { getCredential } from '../credentials.mjs';
 import { ensureBridge } from './bridge-control.mjs';
 import { readiness } from './readiness.mjs';
 import { collectReminders } from './reminders.mjs';
@@ -219,8 +221,26 @@ export const TOOLS = [
         };
       }
 
-      const picked = resolveVoice({ provider: 'edge', voice: args.voice, fallbackVoice: 'zh-CN-XiaoxiaoNeural' });
-      const speech = await synthesizeSpeech({ provider: picked.provider, voice: picked.voice, text });
+      const { config } = await readConfig();
+      const picked = resolveVoice({
+        provider: ready.provider,
+        voice: args.voice ?? config?.tts?.[ready.provider]?.voice,
+        fallbackVoice: ready.provider === 'edge' ? 'zh-CN-XiaoxiaoNeural' : ready.provider === 'mimo' ? 'mimo_default' : 'stella',
+      });
+      // 密钥由宿主自己存（设置页写的就是它），必须显式传给引擎，引擎只认参数里的。
+      const keyRef = picked.provider === 'mimo' ? 'MIMO_API_KEY' : picked.provider === 'deepseek' ? 'DEEPSEEK_API_KEY' : null;
+      const apiKey = keyRef ? await getCredential(keyRef) : null;
+      const block = config?.tts?.[picked.provider] ?? {};
+      const speech = await synthesizeSpeech({
+        provider: picked.provider,
+        voice: picked.voice,
+        text,
+        apiKey,
+        model: block.model,
+        baseUrl: block.baseUrl,
+        proxy: block.proxy || undefined,
+        timeoutSec: block.timeoutSec,
+      });
       const dir = await mkdtemp(path.join(os.tmpdir(), 'anyaudio-voice-'));
       const file = path.join(dir, 'voice.wav');
       await writeFile(file, encodeWav({ channels: speech.channels, sampleRate: speech.sampleRate }));
