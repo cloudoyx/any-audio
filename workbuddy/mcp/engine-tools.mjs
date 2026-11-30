@@ -6,7 +6,7 @@ import { singToolDefinition } from '../../src/tools/sing.js';
 import { sourcesToolDefinition } from '../../src/tools/sources.js';
 import { readiness } from './readiness.mjs';
 import { ensureBridge } from './bridge-control.mjs';
-import { stopForReminders } from './reminders.mjs';
+import { collectReminders } from './reminders.mjs';
 
 const DEFINITIONS = [
   { definition: musicToolDefinition, engine: 'music' },
@@ -69,11 +69,9 @@ export function engineTools() {
         }
       }
 
-      // 软提醒先于一切：第一次遇到就停下，把选择权交给用户。
-      const stop = await stopForReminders(root);
-      if (stop) return stop;
-
       const result = await definition.execute(args, { agent: { workspaceRoot: root } });
+      const reminders = await collectReminders(root, ['tts', 'sfx']);
+      if (reminders.length > 0 && result && typeof result === 'object') result.reminders = reminders;
       return result;
     },
   }));

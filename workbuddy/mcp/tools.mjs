@@ -6,7 +6,7 @@ import { encodeWav } from '../../src/audio/wav.js';
 import { markNotified } from '../../src/status.js';
 import { ensureBridge } from './bridge-control.mjs';
 import { readiness } from './readiness.mjs';
-import { peekReminders, stopForReminders } from './reminders.mjs';
+import { collectReminders } from './reminders.mjs';
 import { mkdtemp, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -183,13 +183,8 @@ export const TOOLS = [
     async run(args) {
       const root = requireRoot(args);
       const ready = await readiness();
-      const reminders = await peekReminders(root);
-      return {
-        ...ready,
-        reminders,
-        mustStop: reminders.length > 0,
-        settingsUrl: await settingsLink(root),
-      };
+      const reminders = await collectReminders(root);
+      return { ...ready, reminders, settingsUrl: await settingsLink(root) };
     },
   },
   {
@@ -224,10 +219,6 @@ export const TOOLS = [
         };
       }
 
-      // 软提醒先于一切：第一次遇到就停下，把选择权交给用户。
-      const stop = await stopForReminders(root);
-      if (stop) return stop;
-
       const picked = resolveVoice({ provider: 'edge', voice: args.voice, fallbackVoice: 'zh-CN-XiaoxiaoNeural' });
       const speech = await synthesizeSpeech({ provider: picked.provider, voice: picked.voice, text });
       const dir = await mkdtemp(path.join(os.tmpdir(), 'anyaudio-voice-'));
@@ -251,6 +242,9 @@ export const TOOLS = [
         startSec: placed.startSec,
       };
 
+      // 软提醒随结果一起回去；怎么停下来问用户，由提示词规定。
+      const reminders = await collectReminders(root, ['tts']);
+      if (reminders.length > 0) result.reminders = reminders;
       return result;
     },
   },
