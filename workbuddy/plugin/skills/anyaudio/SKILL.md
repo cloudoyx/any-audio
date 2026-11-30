@@ -9,7 +9,7 @@ description: AnyAudio 音频工作台。需要生成或编辑音频（配音、�
 
 ## 工具一览
 
-- 工程：`anyaudio_projects` / `anyaudio_read` / `anyaudio_create` / `anyaudio_add_audio` / `anyaudio_edit_clip`
+- 工程：`anyaudio_project`（`mode`: `create` 建、`add_material` 放素材、`read` 看结构、`update` 按 id 改、`render` 导出）
 - 制作：`anyaudio_music`（编曲）/ `anyaudio_sfx`（音效）/ `anyaudio_sing`（歌声）/ `anyaudio_generate_voice`（配音）
 - 素材：`anyaudio_sources`（已安装的音源 / VST3 / 音效包）
 - 入口：`anyaudio_open_editor`（剪辑台）、`anyaudio_settings`（配置页）
@@ -29,9 +29,9 @@ description: AnyAudio 音频工作台。需要生成或编辑音频（配音、�
 
 1. `anyaudio_settings`：看缺什么（见上）。
 2. `anyaudio_open_editor`：确认服务在跑，拿到地址。用户要链接之前必须先调它。
-3. 用户说“新做一个”时用 `anyaudio_create`；说“改之前的”时用 `anyaudio_projects` 找到工程。
-4. 改之前先 `anyaudio_read`，看清轨道、片段 id、起点与增益。
-5. 放素材用 `anyaudio_add_audio`；挪位置、调音量用 `anyaudio_edit_clip`（只传要改的字段）。
+3. 用户说“新做一个”时用 `anyaudio_project` 的 `mode:"create"`；说“改之前的”时用 `mode:"read"`（不带 projectId 就是列工程）。
+4. 改之前先 `mode:"read"`，看清轨道、片段 id、起点与增益。
+5. 放素材用 `mode:"add_material"`；挪位置、调音量用 `mode:"update"`（`changes` 里按 id 指定，只传要改的字段）；导出用 `mode:"render"`。
 6. 改完把地址给用户：`<地址>editor` 可以在右侧浏览器打开，人在里面拖、改、保存。
 
 ## 缺东西怎么说

@@ -4,11 +4,13 @@ import { musicToolDefinition } from '../../src/tools/music.js';
 import { sfxToolDefinition } from '../../src/tools/sfx.js';
 import { singToolDefinition } from '../../src/tools/sing.js';
 import { sourcesToolDefinition } from '../../src/tools/sources.js';
+import { projectToolDefinition } from '../../src/tools/project.js';
 import { readiness } from './readiness.mjs';
 import { ensureBridge } from './bridge-control.mjs';
 import { collectReminders } from './reminders.mjs';
 
 const DEFINITIONS = [
+  { definition: projectToolDefinition, engine: null },
   { definition: musicToolDefinition, engine: 'music' },
   { definition: sfxToolDefinition, engine: null },
   { definition: singToolDefinition, engine: 'singing' },
