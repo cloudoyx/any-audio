@@ -6,6 +6,7 @@ import { encodeWav } from '../../src/audio/wav.js';
 import { markNotified } from '../../src/status.js';
 import { ensureBridge } from './bridge-control.mjs';
 import { readiness } from './readiness.mjs';
+import { collectReminders } from './reminders.mjs';
 import { mkdtemp, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -182,7 +183,8 @@ export const TOOLS = [
     async run(args) {
       const root = requireRoot(args);
       const ready = await readiness();
-      return { ...ready, settingsUrl: await settingsLink(root) };
+      const reminders = await collectReminders(root);
+      return { ...ready, reminders, settingsUrl: await settingsLink(root) };
     },
   },
   {
@@ -240,15 +242,9 @@ export const TOOLS = [
         startSec: placed.startSec,
       };
 
-      // 软缺失：默认引擎能用，但值得说一次——同一样东西只提一次，用户配过就不再提。
-      if (ready.provider === 'edge' && !ready.items.tts.notified) {
-        await markNotified('tts');
-        result.notice = {
-          code: 'tts_default_engine',
-          message: '当前用的是免费 Edge 引擎，可以直接用；想要更好的音色（MiMo / DeepSeek）可以在设置页换。',
-        };
-        result.settingsUrl = await settingsLink(root);
-      }
+      // 软提醒：不配也能用，但第一次要如实说一声；提过就不再提。
+      const reminders = await collectReminders(root, ['tts']);
+      if (reminders.length > 0) result.reminders = reminders;
       return result;
     },
   },

@@ -6,22 +6,20 @@ import { singToolDefinition } from '../../src/tools/sing.js';
 import { sourcesToolDefinition } from '../../src/tools/sources.js';
 import { readiness } from './readiness.mjs';
 import { ensureBridge } from './bridge-control.mjs';
+import { collectReminders } from './reminders.mjs';
 
 const DEFINITIONS = [
   { definition: musicToolDefinition, engine: 'music' },
-  { definition: sfxToolDefinition, engine: 'sfx' },
+  { definition: sfxToolDefinition, engine: null },
   { definition: singToolDefinition, engine: 'singing' },
   { definition: sourcesToolDefinition, engine: null },
 ];
 
+// 这两样没有兜底：缺了就真的做不了。
 const MISSING = {
   music: {
     code: 'music_missing_soundfont',
     message: '本机还没有安装任何音源，编曲暂时渲染不出声音。',
-  },
-  sfx: {
-    code: 'sfx_missing_packs',
-    message: '音效库是空的，暂时没有可用的音效。',
   },
   singing: {
     code: 'singing_missing_runtime',
@@ -72,6 +70,8 @@ export function engineTools() {
       }
 
       const result = await definition.execute(args, { agent: { workspaceRoot: root } });
+      const reminders = await collectReminders(root, ['tts', 'sfx']);
+      if (reminders.length > 0 && result && typeof result === 'object') result.reminders = reminders;
       return result;
     },
   }));
