@@ -28,7 +28,16 @@ const TYPES = new Map([
 export class MediaRegistry {
   constructor(roots) {
     if (!Array.isArray(roots) || roots.length === 0) throw new Error('ROOTS_REQUIRED');
-    this.roots = roots.map((root) => path.resolve(root));
+    // 根目录先解成真实路径：数据目录常是 junction（Windows 上很常见），
+    // 而文件一律按 realpath 比较，两边不对齐会把合法文件判成越界。
+    this.roots = roots.map((root) => {
+      const resolved = path.resolve(root);
+      try {
+        return realpathSync(resolved);
+      } catch {
+        return resolved;
+      }
+    });
     this.byId = new Map();
   }
 
