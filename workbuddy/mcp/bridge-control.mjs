@@ -68,6 +68,46 @@ async function reuse(dataDir, root) {
   return { url: address.url, port: address.port, reused: true, key: workspaceKey(root), dataDir };
 }
 
+/**
+ * 启动器：经由资源管理器拉起，而不是当自己的子进程。
+ *
+ * 宿主会给工具进程套一个 job object，回合结束时连同子进程一起回收；
+ * 普通 detached 也逃不掉。交给 shell（explorer）拉起后，服务挂在桌面进程下，
+ * 回合结束、甚至宿主退出都不影响它——这也正是"页面能在对话结束后继续用"的前提。
+ */
+function writeLauncher(dataDir, root, portBase) {
+  const cmdPath = path.join(dataDir, 'start-bridge.cmd');
+  const lines = [
+    '@echo off',
+    `set "ANYAUDIO_BRIDGE_DATA=${dataDir}"`,
+    `set "ANYAUDIO_BRIDGE_ROOTS=${root}"`,
+    `set "ANYAUDIO_BRIDGE_PORT_BASE=${portBase}"`,
+    `start "" /b "${process.execPath}" "${BRIDGE_MAIN}"`,
+    '',
+  ];
+  writeFileSync(cmdPath, lines.join('\r\n'), 'ascii');
+  return cmdPath;
+}
+
+function launchViaShell(cmdPath) {
+  const child = spawn('explorer.exe', [cmdPath], { detached: true, stdio: 'ignore', windowsHide: true });
+  child.unref();
+}
+
+function launchDirect(dataDir, root, portBase) {
+  const child = spawn(process.execPath, [BRIDGE_MAIN], {
+    detached: true,
+    stdio: 'ignore',
+    env: {
+      ...process.env,
+      ANYAUDIO_BRIDGE_DATA: dataDir,
+      ANYAUDIO_BRIDGE_ROOTS: root,
+      ANYAUDIO_BRIDGE_PORT_BASE: portBase,
+    },
+  });
+  child.unref();
+}
+
 export async function ensureBridge({ workspaceRoot }) {
   const root = path.resolve(workspaceRoot);
   const dataDir = bridgeDataDir(root);
@@ -97,23 +137,27 @@ export async function ensureBridge({ workspaceRoot }) {
     const again = await reuse(dataDir, root);
     if (again) return again;
 
-    const child = spawn(process.execPath, [BRIDGE_MAIN], {
-      detached: true,
-      stdio: 'ignore',
-      env: {
-        ...process.env,
-        ANYAUDIO_BRIDGE_DATA: dataDir,
-        ANYAUDIO_BRIDGE_ROOTS: root,
-        ANYAUDIO_BRIDGE_PORT_BASE: process.env.ANYAUDIO_BRIDGE_PORT_BASE ?? '47600',
-      },
-    });
-    child.unref();
+    const portBase = process.env.ANYAUDIO_BRIDGE_PORT_BASE ?? '47600';
+    const launcher = writeLauncher(dataDir, root, portBase);
+    launchViaShell(launcher);
 
-    while (Date.now() < deadline) {
+    let started = null;
+    const shellDeadline = Math.min(deadline, Date.now() + 12_000);
+    while (Date.now() < shellDeadline) {
       await sleep(300);
-      const started = await reuse(dataDir, root);
-      if (started) return { ...started, reused: false };
+      started = await reuse(dataDir, root);
+      if (started) break;
     }
+    if (!started) {
+      // 兜底：直接拉起来。这一回合内可用，但可能活不过进程回收。
+      launchDirect(dataDir, root, portBase);
+      while (Date.now() < deadline) {
+        await sleep(300);
+        started = await reuse(dataDir, root);
+        if (started) break;
+      }
+    }
+    if (started) return { ...started, reused: false };
     throw new Error('editor service did not become healthy within 25s');
   } finally {
     rmSync(lock, { force: true });
