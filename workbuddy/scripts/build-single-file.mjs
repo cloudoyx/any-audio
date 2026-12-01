@@ -54,4 +54,11 @@ const modulesDir = path.join(runtime, 'node_modules');
 const before = existsSync(modulesDir) ? (await stat(modulesDir)).size : 0;
 await rm(modulesDir, { recursive: true, force: true });
 
-console.log(JSON.stringify({ mcpKb, bridgeKb, removedNodeModules: existsSync(modulesDir) === false, before }, null, 2));
+// 分发仓根里的插件副本必须跟着刷新：build-package 先产出多文件版，单文件化在它之后跑。
+const wrapperCopy = path.join(repo, 'dist', 'repo', 'plugins', 'anyaudio');
+if (existsSync(wrapperCopy)) {
+  await rm(wrapperCopy, { recursive: true, force: true });
+  await cp(out, wrapperCopy, { recursive: true });
+}
+
+console.log(JSON.stringify({ mcpKb, bridgeKb, removedNodeModules: !existsSync(modulesDir), before, wrapperRefreshed: existsSync(wrapperCopy) }, null, 2));

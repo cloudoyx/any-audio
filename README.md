@@ -5,6 +5,7 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-2ea44f.svg)](https://github.com/cloudoyx/any-audio/blob/main/LICENSE)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.19-339933.svg)](https://nodejs.org)
 [![DSH plugin](https://img.shields.io/badge/DeepSeek%20Harness-plugin-4b6bfb.svg)](#install)
+[![WorkBuddy plugin](https://img.shields.io/badge/WorkBuddy-plugin-22c55e.svg)](#install)
 [![Status](https://img.shields.io/badge/status-early%20release-orange.svg)](#known-limitations)
 
 [Hear the difference](#hear-the-difference) · [The DAW](#the-daw) · [Install](#install) · [Sound sources](#sound-sources) · [Speech TTS](#speech-tts) · [Singing](#singing) · [中文说明](https://github.com/cloudoyx/any-audio/blob/main/README.zh-CN.md)
@@ -80,6 +81,10 @@ Every instrument track can also be exported as a MIDI file, one per track, ready
 
 ## Install
 
+AnyAudio runs on two hosts, DSH and WorkBuddy. Install the one you use.
+
+### DSH
+
 Node.js 22.19+ (22.x) or 24+ (bundled with DSH); ffmpeg is only needed for speech and for muxing video.
 
 ```bash
@@ -96,6 +101,14 @@ The package bundles no audio resources; they are downloaded and installed on fir
 - Sound pack: BaseSFX (237 real recordings, about 161 MB)
 - TTS engine: Edge (MiMo-TTS is also available, currently free)
 - Singing voicebank: Qixuan (sweet female voice, about 401 MB)
+
+### WorkBuddy
+
+1. Open WorkBuddy: Experts · Skills · Connectors → Skills → Bundles
+2. Click **+**, enter `cloudoyx/any-audio-workbuddy`, submit
+3. Find anyaudio and click **+** next to it to install
+
+Update: click the **...** next to the entry holding anyaudio → Refresh
 
 ## Quick start
 

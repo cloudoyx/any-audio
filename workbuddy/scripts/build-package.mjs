@@ -95,4 +95,37 @@ if (pluginPkg.version !== rootPkg.version) {
   throw new Error(`version mismatch: plugin ${pluginPkg.version} vs package ${rootPkg.version}`);
 }
 
-console.log(JSON.stringify({ out, runtime, version: pluginPkg.version, deps: deps.length }, null, 2));
+// 组装分发仓根：市场清单 + README（源头 workbuddy/docs/dist-readme.md）+ 插件本体。
+// 这份 README 与主仓 README 不是一回事：它只给已装好、要重装或更新的人看。
+const wrapper = path.join(repo, 'dist', 'repo');
+await rm(wrapper, { recursive: true, force: true });
+await mkdir(path.join(wrapper, '.codebuddy-plugin'), { recursive: true });
+await writeFile(
+  path.join(wrapper, '.codebuddy-plugin', 'marketplace.json'),
+  JSON.stringify(
+    {
+      name: 'anyaudio',
+      description: 'AnyAudio：给 Agent 用的音频工作台（配音 / 编曲 / 音效 / 歌声 + 多轨剪辑台）',
+      plugins: [
+        {
+          name: 'anyaudio',
+          version: pluginPkg.version,
+          source: './plugins/anyaudio',
+          description: 'AnyAudio 音频工作台：生成音频并放进可编辑的多轨剪辑台，人在浏览器里改，Agent 读回同一份工程。',
+        },
+      ],
+    },
+    null,
+    2,
+  ) + '\n',
+);
+await copy(path.join(repo, 'workbuddy', 'docs', 'dist-readme.md'), path.join(wrapper, 'README.md'));
+for (const file of ['LICENSE', 'THIRD_PARTY_NOTICES.md']) {
+  if (existsSync(path.join(repo, file))) {
+    await copy(path.join(repo, file), path.join(wrapper, 'README.md'.replace('README.md', file)));
+  }
+}
+await mkdir(path.join(wrapper, 'plugins'), { recursive: true });
+await copy(out, path.join(wrapper, 'plugins', 'anyaudio'));
+
+console.log(JSON.stringify({ out, wrapper, runtime, version: pluginPkg.version, deps: deps.length }, null, 2));

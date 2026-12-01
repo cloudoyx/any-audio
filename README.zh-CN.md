@@ -11,6 +11,7 @@ An agent-driven audio production toolkit for music, sound effects, narration, an
 [![License: MIT](https://img.shields.io/badge/license-MIT-2ea44f.svg)](https://github.com/cloudoyx/any-audio/blob/main/LICENSE)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.19-339933.svg)](https://nodejs.org)
 [![DSH plugin](https://img.shields.io/badge/DeepSeek%20Harness-plugin-4b6bfb.svg)](#安装)
+[![WorkBuddy plugin](https://img.shields.io/badge/WorkBuddy-plugin-22c55e.svg)](#安装)
 [![Status](https://img.shields.io/badge/status-early%20release-orange.svg)](#已知限制)
 
 [先听为快](#先听为快) · [剪辑台](#剪辑台) · [安装](#安装) · [音源](#音源) · [语音-tts](#语音-tts) · [唱歌](#唱歌) · [English](https://github.com/cloudoyx/any-audio/blob/main/README.md)
@@ -86,6 +87,10 @@ B 版人声情绪和节奏更贴合场景，音效更真实，细节更多。
 
 ## 安装
 
+AnyAudio 同时提供 DSH 与 WorkBuddy 两个宿主版本，按你在用的那个装。
+
+### DSH
+
 需要 Node.js 22.19+（22.x）或 24+（DSH 运行时自带）；ffmpeg 只在生成语音和封装视频时需要。
 
 ```bash
@@ -102,6 +107,14 @@ dsh plugin --profile desktop add dsh-any-audio
 - 音效包用 BaseSFX（237 条真实录音，约 161 MB）
 - TTS 引擎用 Edge（也可选 MiMo-TTS，现阶段免费）
 - 唱歌声库用绮萱（甜美女声，约 401 MB）
+
+### WorkBuddy
+
+1. 打开 WorkBuddy：专家·技能·连接器 → 技能 → 套件
+2. 点「+」，填 `cloudoyx/any-audio-workbuddy`，提交
+3. 找到 anyaudio，点右边的「+」安装
+
+更新：点装着 anyaudio 的那个名字旁边的「...」→ 刷新
 
 ## 快速开始
 
