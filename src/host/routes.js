@@ -386,7 +386,8 @@ function makeRoutes({ ctx, log, workspaceRoot }) {
           } catch {
             caps = undefined
           }
-          const offered = Array.isArray(caps?.ttsProviders) && caps.ttsProviders.length > 0 ? new Set(caps.ttsProviders) : null
+          // 显式空数组 = 一项都不提供；不声明 = 不限。
+          const offered = Array.isArray(caps?.ttsProviders) ? new Set(caps.ttsProviders) : null
           return offered ? all.filter((item) => offered.has(item.id)) : all
         })(),
         edgeVoices: EDGE_VOICES,

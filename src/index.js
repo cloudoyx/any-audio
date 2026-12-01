@@ -1,17 +1,13 @@
 import { readFile } from 'node:fs/promises'
-import { homedir } from 'node:os'
-import { join } from 'node:path'
 import { registerAnyAudioRoutes } from './host/routes.js'
 import { registerTimelineExpansion } from './host/timeline-ref.js'
 import { registerAllTools } from './tools/index.js'
 import { setCredentialResolver } from './tools/tts.js'
 import { setSfxHostServices } from './tools/sfx.js'
 import { setWorkingDirectoryService } from './tools/shared.js'
-import { setStorageRoot } from './storage.js'
 
-// 存储根由宿主决定：DSH 版固定用历史位置，老用户无感；WorkBuddy 版在自己的进程里
-// 先设置 ANYAUDIO_HOME，引擎读到的是另一个目录。两边互不影响。
-setStorageRoot(join(homedir(), '.dsh', 'anyaudio'))
+// 存储根：默认 ~/.dsh/anyaudio（历史位置）。ANYAUDIO_HOME 在两个宿主里语义相同——
+// 设了就覆盖默认值；WorkBuddy 版在进程启动前设置它，DSH 不设，因此老用户无感。
 
 export const name = 'any-audio'
 // Only `tools` is required: a missing attachments or llm service must degrade

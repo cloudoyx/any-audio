@@ -218,7 +218,7 @@ export function createBridge(options = {}) {
           return;
         }
         res.removeHeader('cross-origin-resource-policy');
-        sendJson(res, 200, { ok: true });
+        sendJson(res, 200, { ok: true, app: 'anyaudio', version: process.env.ANYAUDIO_BRIDGE_VERSION ?? 'dev' });
         return;
       }
 

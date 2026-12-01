@@ -1,14 +1,19 @@
-// 组装 WorkBuddy 可安装的插件包：一个本地目录市场 + 一个插件（含运行时与依赖）。
+// 组装 WorkBuddy 可安装的插件包。
 // 用法：node workbuddy/scripts/build-package.mjs [输出目录]
+// 默认输出到仓库的 dist/anyaudio；仓库根的 .codebuddy-plugin/marketplace.json 指向它，
+// 因此用户可以把本仓库直接加为市场、再安装这个插件。
+//
+// 打包时会重建前端（editor.js / settings.js），避免包里是旧界面。
 import { cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
-import os from 'node:os';
+import { spawnSync } from 'node:child_process';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-const repo = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')), '../..');
-const out = process.argv[2] ?? path.join(process.env.LOCALAPPDATA ?? os.tmpdir(), 'anyaudio-dev-package');
-const pluginDir = path.join(out, 'plugins', 'anyaudio');
-const runtime = path.join(pluginDir, 'runtime');
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const repo = path.resolve(HERE, '../..');
+const out = process.argv[2] ? path.resolve(process.argv[2]) : path.join(repo, 'dist', 'anyaudio');
+const runtime = path.join(out, 'runtime');
 
 async function copy(from, to) {
   await cp(from, to, { recursive: true });
@@ -33,22 +38,32 @@ async function collectDeps() {
   return [...seen];
 }
 
+// 先重建前端：包里的界面必须和源码同源，否则 DSH 与 WorkBuddy 会静默分叉。
+const pages = spawnSync(process.execPath, [path.join(repo, 'workbuddy', 'bridge', 'build-editor.mjs')], {
+  cwd: repo,
+  stdio: 'inherit',
+});
+if (pages.status !== 0) throw new Error('front-end build failed');
+
 await rm(out, { recursive: true, force: true });
-await mkdir(path.join(out, '.codebuddy-plugin'), { recursive: true });
-await mkdir(path.join(pluginDir, 'runtime'), { recursive: true });
+await mkdir(runtime, { recursive: true });
 
 await copy(path.join(repo, 'src'), path.join(runtime, 'src'));
+// clipbay-routes 读 ../../lib/reverb-worklet.js（相对 runtime/src/host 就是 runtime/lib）。
+await copy(path.join(repo, 'lib'), path.join(runtime, 'lib'));
 await copy(path.join(repo, 'engine'), path.join(runtime, 'engine'));
-await copy(path.join(repo, 'workbuddy', 'home.mjs'), path.join(runtime, 'workbuddy', 'home.mjs'));
-await copy(path.join(repo, 'workbuddy', 'capabilities.mjs'), path.join(runtime, 'workbuddy', 'capabilities.mjs'));
-await copy(path.join(repo, 'workbuddy', 'credentials.mjs'), path.join(runtime, 'workbuddy', 'credentials.mjs'));
+for (const file of ['home.mjs', 'capabilities.mjs', 'credentials.mjs']) {
+  await copy(path.join(repo, 'workbuddy', file), path.join(runtime, 'workbuddy', file));
+}
 await copy(path.join(repo, 'workbuddy', 'bridge'), path.join(runtime, 'workbuddy', 'bridge'));
 await copy(path.join(repo, 'workbuddy', 'mcp'), path.join(runtime, 'workbuddy', 'mcp'));
-await copy(path.join(repo, 'workbuddy', 'plugin', '.codebuddy-plugin'), path.join(pluginDir, '.codebuddy-plugin'));
-await copy(path.join(repo, 'workbuddy', 'plugin', '.mcp.json'), path.join(pluginDir, '.mcp.json'));
-await copy(path.join(repo, 'workbuddy', 'plugin', 'skills'), path.join(pluginDir, 'skills'));
+
+await copy(path.join(repo, 'workbuddy', 'plugin', '.codebuddy-plugin'), path.join(out, '.codebuddy-plugin'));
+await copy(path.join(repo, 'workbuddy', 'plugin', '.mcp.json'), path.join(out, '.mcp.json'));
+await copy(path.join(repo, 'workbuddy', 'plugin', 'start-mcp.cmd'), path.join(out, 'start-mcp.cmd'));
+await copy(path.join(repo, 'workbuddy', 'plugin', 'skills'), path.join(out, 'skills'));
 if (existsSync(path.join(repo, 'workbuddy', 'plugin', 'commands'))) {
-  await copy(path.join(repo, 'workbuddy', 'plugin', 'commands'), path.join(pluginDir, 'commands'));
+  await copy(path.join(repo, 'workbuddy', 'plugin', 'commands'), path.join(out, 'commands'));
 }
 
 await writeFile(path.join(runtime, 'package.json'), JSON.stringify({ name: 'anyaudio-runtime', type: 'module', private: true }, null, 2) + '\n');
@@ -60,7 +75,7 @@ const METHOD_SKILLS = [
 ];
 for (const skill of METHOD_SKILLS) {
   const source = await readFile(path.join(repo, 'src', 'skills', `${skill.id}.md`), 'utf8');
-  const dir = path.join(pluginDir, 'skills', skill.id);
+  const dir = path.join(out, 'skills', skill.id);
   await mkdir(dir, { recursive: true });
   await writeFile(path.join(dir, 'SKILL.md'), `---\nname: ${skill.id}\ndescription: ${skill.description}\n---\n\n${source}`);
 }
@@ -70,18 +85,10 @@ for (const name of deps) {
   await copy(path.join(repo, 'node_modules', name), path.join(runtime, 'node_modules', name));
 }
 
-const version = JSON.parse(await readFile(path.join(pluginDir, '.codebuddy-plugin', 'plugin.json'), 'utf8')).version;
-await writeFile(
-  path.join(out, '.codebuddy-plugin', 'marketplace.json'),
-  JSON.stringify(
-    {
-      name: 'anyaudio-dev',
-      description: 'AnyAudio 本地开发市场',
-      plugins: [{ name: 'anyaudio', version, source: './plugins/anyaudio', description: 'AnyAudio 音频工作台' }],
-    },
-    null,
-    2,
-  ) + '\n',
-);
+const pluginPkg = JSON.parse(await readFile(path.join(out, '.codebuddy-plugin', 'plugin.json'), 'utf8'));
+const rootPkg = JSON.parse(await readFile(path.join(repo, 'package.json'), 'utf8'));
+if (pluginPkg.version !== rootPkg.version) {
+  throw new Error(`version mismatch: plugin ${pluginPkg.version} vs package ${rootPkg.version}`);
+}
 
-console.log(JSON.stringify({ out, plugin: pluginDir, runtime, deps: deps.length }, null, 2));
+console.log(JSON.stringify({ out, runtime, version: pluginPkg.version, deps: deps.length }, null, 2));

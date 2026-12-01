@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "anyaudio": {
+      "type": "stdio",
+      "command": "cmd",
+      "args": ["/d", "/c", "${CODEBUDDY_PLUGIN_ROOT}/start-mcp.cmd"],
+      "cwd": "${CODEBUDDY_PLUGIN_ROOT}",
+      "env": {
+        "ANYAUDIO_PLUGIN_DATA": "${CODEBUDDY_PLUGIN_DATA}"
+      },
+      "defer_loading": false
+    }
+  }
+}

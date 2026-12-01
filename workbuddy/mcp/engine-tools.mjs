@@ -8,6 +8,7 @@ import { projectToolDefinition } from '../../src/tools/project.js';
 import { readiness } from './readiness.mjs';
 import { ensureBridge } from './bridge-control.mjs';
 import { collectReminders } from './reminders.mjs';
+import path from 'node:path';
 
 const DEFINITIONS = [
   { definition: projectToolDefinition, engine: null },
@@ -37,12 +38,17 @@ const PREFLIGHT = '开工前先调用 anyaudio_settings 检查环境（音源 / 
 
 function withWorkspace(parameters) {
   const base = parameters && typeof parameters === 'object' ? parameters : { type: 'object', properties: {} };
+  const required = Array.isArray(base.required) ? base.required : [];
   return {
     ...base,
     properties: {
       ...(base.properties ?? {}),
-      workspaceRoot: { type: 'string', description: '当前任务的工作空间绝对路径' },
+      workspaceRoot: {
+        type: 'string',
+        description: '当前任务的工作空间的绝对路径（必填）',
+      },
     },
+    required: required.includes('workspaceRoot') ? required : [...required, 'workspaceRoot'],
   };
 }
 
@@ -59,14 +65,23 @@ export function engineTools() {
     async run(args) {
       const root = args?.workspaceRoot || process.env.ANYAUDIO_WORKSPACE;
       if (typeof root !== 'string' || !root.trim()) throw new Error('workspaceRoot is required');
+      if (!path.isAbsolute(root)) throw new Error(`workspaceRoot must be an absolute path, got "${root}"`);
+
+      // 素材库的 install 会自己下载几十 MB，和"不替用户下载、只给设置页链接"的约定冲突。
+      if (definition.name === 'anyaudio_sources' && args?.action === 'install') {
+        return {
+          ok: false,
+          code: 'sources_install_manual',
+          message: '音源的下载与安装请在设置页里做，这里不代为安装。',
+          next: '把 settingsUrl 作为可点击链接发给用户，请他在设置页里安装或选择音源。',
+          settingsUrl: await settingsLink(root),
+        };
+      }
 
       // 硬缺失：缺环境就别让它崩在渲染里，直接说缺什么、去哪配。
       if (engine) {
         const ready = await readiness();
-        const state = ready.items[engine]?.state;
-        const vst3 = ready.items.vst3?.state;
-        const covered = engine === 'music' && vst3 === 'ready';
-        if (state === 'missing' && !covered) {
+        if (ready.items[engine]?.state === 'missing') {
           return { ok: false, ...MISSING[engine], next: NEXT, settingsUrl: await settingsLink(root) };
         }
       }

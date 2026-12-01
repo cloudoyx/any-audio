@@ -265,7 +265,12 @@ async function defaultPip(python, group, ctx) {
  * installed yet" is a normal state the settings page renders as a button.
  */
 async function defaultProbe(python, ctx) {
-  const versionRun = await runProcess(python, ['--version'], { signal: ctx.signal }).catch(() => null)
+  // 探测必须有超时：坏安装、杀软弹窗、许可证对话框都会让 python 永不返回。
+  const probeSignal = () => {
+    const timeout = AbortSignal.timeout(8_000)
+    return ctx?.signal && typeof AbortSignal.any === 'function' ? AbortSignal.any([ctx.signal, timeout]) : timeout
+  }
+  const versionRun = await runProcess(python, ['--version'], { signal: probeSignal() }).catch(() => null)
   const version = versionRun && versionRun.code === 0
     ? `${versionRun.stdout}${versionRun.stderr}`.trim().split(/\r?\n/)[0] || null
     : null
@@ -280,7 +285,7 @@ async function defaultProbe(python, ctx) {
     '        out[name] = False',
     'print(json.dumps(out))',
   ].join('\n')
-  const depsRun = await runProcess(python, ['-c', script], { signal: ctx.signal }).catch(() => null)
+  const depsRun = await runProcess(python, ['-c', script], { signal: probeSignal() }).catch(() => null)
   const deps = { pedalboard: false, numpy: false, mido: false }
   if (depsRun && depsRun.code === 0) {
     try {

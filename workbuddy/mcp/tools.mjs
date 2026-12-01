@@ -5,7 +5,7 @@ import { encodeWav } from '../../src/audio/wav.js';
 import { readConfig } from '../../src/config.js';
 import { getCredential } from '../credentials.mjs';
 import { ensureBridge } from './bridge-control.mjs';
-import { readiness } from './readiness.mjs';
+import { readiness, providerOffered } from './readiness.mjs';
 import { collectReminders } from './reminders.mjs';
 import { mkdtemp, writeFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -14,6 +14,8 @@ import path from 'node:path';
 function requireRoot(args) {
   const root = args?.workspaceRoot || process.env.ANYAUDIO_WORKSPACE;
   if (typeof root !== 'string' || !root.trim()) throw new Error('workspaceRoot is required');
+  // 相对路径会被解析到插件缓存目录，用户永远找不到——直接拒绝。
+  if (!path.isAbsolute(root)) throw new Error(`workspaceRoot must be an absolute path, got "${root}"`);
   return root;
 }
 
@@ -24,14 +26,14 @@ async function settingsLink(workspaceRoot) {
 }
 
 const WORKSPACE_PARAM = {
-  workspaceRoot: { type: 'string', description: '当前任务的工作空间绝对路径' },
+  workspaceRoot: { type: 'string', description: '当前任务的工作空间的绝对路径（必填）' },
 };
 
 export const TOOLS = [
   {
     name: 'anyaudio_settings',
     description: '查看现在缺什么（配音 / 音源 / 音效 / 歌声），并返回设置页地址。任何音频制作开始前先调它：缺什么先说清楚、给链接，再决定能不能动手。',
-    inputSchema: { type: 'object', properties: { ...WORKSPACE_PARAM }, required: [] },
+    inputSchema: { type: 'object', properties: { ...WORKSPACE_PARAM }, required: ['workspaceRoot'] },
     async run(args) {
       const root = requireRoot(args);
       const ready = await readiness();
@@ -52,7 +54,7 @@ export const TOOLS = [
         trackName: { type: 'string', description: '轨道名，默认「配音」' },
         startSec: { type: 'number', description: '起点秒数，默认 0' },
       },
-      required: ['projectId', 'text'],
+      required: ['workspaceRoot', 'projectId', 'text'],
     },
     async run(args) {
       const root = requireRoot(args);
@@ -86,6 +88,16 @@ export const TOOLS = [
         voice: args.voice ?? config?.tts?.[ready.provider]?.voice,
         fallbackVoice: ready.provider === 'edge' ? 'zh-CN-XiaoxiaoNeural' : ready.provider === 'mimo' ? 'mimo_default' : 'stella',
       });
+      // 音色名可以把引擎切走（例如 stella 属于 DeepSeek）：切完再按宿主能力校验一次。
+      if (!providerOffered(picked.provider)) {
+        return {
+          ok: false,
+          code: 'tts_provider_unavailable',
+          message: `音色「${picked.voice}」属于 ${picked.provider}，这个宿主不提供该引擎。`,
+          next: '把 settingsUrl 作为可点击链接发给用户，请他在设置页改选音色或引擎；不要代为修改配置。',
+          settingsUrl: await settingsLink(root),
+        };
+      }
       // 密钥由宿主自己存（设置页写的就是它），必须显式传给引擎，引擎只认参数里的。
       const keyRef = picked.provider === 'mimo' ? 'MIMO_API_KEY' : picked.provider === 'deepseek' ? 'DEEPSEEK_API_KEY' : null;
       const apiKey = keyRef ? await getCredential(keyRef) : null;
@@ -108,7 +120,10 @@ export const TOOLS = [
         trackName: args.trackName ?? '配音',
         category: 'tts',
         label: text.slice(0, 12),
-        startSec: args.startSec ?? 0,
+        // 和 DSH 一致：不传起点就接在同一轨道上一句后面，而不是永远落在 0。
+        startSec: args.startSec,
+        autoStart: args.startSec === undefined,
+        allowOverlap: args.startSec !== undefined,
         snapshot: { text, voice: picked.voice, provider: picked.provider },
         snapshotKind: 'tts',
         tool: 'anyaudio_generate_voice',
@@ -133,7 +148,7 @@ export const TOOLS = [
     inputSchema: {
       type: 'object',
       properties: { ...WORKSPACE_PARAM },
-      required: [],
+      required: ['workspaceRoot'],
     },
     async run(args) {
       const root = requireRoot(args);
