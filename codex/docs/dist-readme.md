@@ -2,20 +2,12 @@
 
 ## 安装
 
-在 Codex 里执行（把 `<本仓库>` 换成这个仓库的本地路径，或者 `owner/repo`、HTTPS 地址）：
-
-```bash
-codex plugin marketplace add <本仓库>
-codex plugin add anyaudio@anyaudio
-```
-
-然后重启 ChatGPT 应用，在 Plugins 里能看到 AnyAudio。
+1. 打开 ChatGPT 桌面端 → **自定义 → 插件**
+2. 右上角 **添加 → 添加插件市场**
+3. 来源填 `cloudoyx/any-audio-codex`，其余留空，点 **添加市场**
+4. 在市场里找到 AnyAudio，点安装
+5. 重启 ChatGPT
 
 ## 更新
 
-```bash
-codex plugin marketplace upgrade anyaudio
-codex plugin add anyaudio@anyaudio
-```
-
-重启应用后生效。
+重新走一次上面的第 2–3 步，再点一次安装，然后重启 ChatGPT。
