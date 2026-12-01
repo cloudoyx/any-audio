@@ -1,6 +1,5 @@
 node_modules/
-!dist/anyaudio/runtime/node_modules/
-!dist/anyaudio/runtime/node_modules/**
+dist/
 .venv/
 __pycache__/
 *.pyc
