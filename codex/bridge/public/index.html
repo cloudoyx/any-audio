@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="anyaudio-token" content="__ANYAUDIO_TOKEN__">
+  <meta name="anyaudio-ports" content="__ANYAUDIO_PORTS__">
+  <title>AnyAudio 剪辑台</title>
+  <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+  <header class="bar">
+    <h1>AnyAudio 剪辑台</h1>
+    <span id="link-state" class="pill ok">已连接</span>
+    <button id="reload" type="button">重新读取工程</button>
+  </header>
+
+  <div id="offline" class="offline" hidden>
+    <strong>与本地服务断开</strong>
+    <p>这个页面已经不是活的编辑器了。服务重启后点「重新连接」，工程数据在磁盘上不会丢。</p>
+    <button id="reconnect" type="button">重新连接</button>
+    <span id="offline-detail" class="muted"></span>
+  </div>
+
+  <main>
+    <section class="card">
+      <h2 id="project-title">读取中…</h2>
+      <p id="project-meta" class="muted"></p>
+      <ul id="clips" class="clips"></ul>
+    </section>
+  </main>
+
+  <p class="foot muted">探针页面：验证令牌、媒体路由与断线提示，不承载剪辑台功能。</p>
+  <script src="/app.js"></script>
+</body>
+</html>

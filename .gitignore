@@ -1,5 +1,8 @@
 node_modules/
 dist/
+dist-codex/
+codex/bridge/public/editor.js
+codex/bridge/public/settings.js
 .venv/
 __pycache__/
 *.pyc
