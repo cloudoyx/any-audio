@@ -72,7 +72,7 @@ async function probes() {
     fonts: Array.isArray(fonts) ? fonts : [],
     packs: Array.isArray(packs) ? packs : [],
     singingInstalled: Boolean(singing?.installed),
-    vst3Installed: Boolean(vst3?.installed),
+    vst3Installed: Boolean(vst3?.runtime?.installed),
   };
   probeCache = { at: Date.now(), value };
   return value;
