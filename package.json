@@ -57,6 +57,7 @@
   "scripts": {
     "build": "node scripts/build-client.mjs",
     "build:codex": "node codex/scripts/build-package.mjs",
+    "build:codex:slim": "node codex/scripts/build-package.mjs && node codex/scripts/build-single-file.mjs",
     "font": "node scripts/fetch-font.mjs",
     "smoke": "node scripts/smoke.mjs",
     "render": "node scripts/anyaudio-cli.mjs",
