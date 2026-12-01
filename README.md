@@ -6,6 +6,7 @@
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.19-339933.svg)](https://nodejs.org)
 [![DSH plugin](https://img.shields.io/badge/DeepSeek%20Harness-plugin-4b6bfb.svg)](#install)
 [![WorkBuddy plugin](https://img.shields.io/badge/WorkBuddy-plugin-22c55e.svg)](#install)
+[![Codex plugin](https://img.shields.io/badge/Codex-plugin-8b5cf6.svg)](#install)
 [![Status](https://img.shields.io/badge/status-early%20release-orange.svg)](#known-limitations)
 
 [Hear the difference](#hear-the-difference) · [The DAW](#the-daw) · [Install](#install) · [Sound sources](#sound-sources) · [Speech TTS](#speech-tts) · [Singing](#singing) · [中文说明](https://github.com/cloudoyx/any-audio/blob/main/README.zh-CN.md)
@@ -81,7 +82,7 @@ Every instrument track can also be exported as a MIDI file, one per track, ready
 
 ## Install
 
-AnyAudio runs on two hosts, DSH and WorkBuddy. Install the one you use.
+AnyAudio runs on three hosts, DSH, WorkBuddy and Codex. Install the one you use.
 
 ### DSH
 
@@ -109,6 +110,18 @@ The package bundles no audio resources; they are downloaded and installed on fir
 3. Find anyaudio and click **+** next to it to install
 
 Update: click the **...** next to the entry holding anyaudio → Refresh
+
+### Codex
+
+1. Open ChatGPT desktop → **Customize → Plugins**
+2. Top right **Add → Add plugin marketplace**
+3. Source: `cloudoyx/any-audio-codex`, leave the rest blank, click **Add marketplace**
+4. Find AnyAudio and click install
+5. Restart ChatGPT
+
+Codex ships its own Node runtime, so nothing extra has to be installed for it.
+
+Update: repeat steps 2–3, then install again and restart.
 
 ## Quick start
 
@@ -182,7 +195,7 @@ The singing tool synthesises a real vocal on this machine from notes and lyrics 
 2. **Download a voicebank archive (Step 2).** Get the official voicebank zip from GitHub, Baidu Drive or Quark Drive — all three serve the same archive.
 3. **Install the voicebank (Step 3).** Back in Settings, paste the full path of the local zip and install it.
 
-Nothing is bundled in the npm package; the first use needs a download and install.
+Nothing is bundled in the installation package; the first use needs a download and install.
 
 ### GPU acceleration (optional)
 

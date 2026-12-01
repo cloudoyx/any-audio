@@ -12,6 +12,7 @@ An agent-driven audio production toolkit for music, sound effects, narration, an
 [![Node](https://img.shields.io/badge/node-%E2%89%A522.19-339933.svg)](https://nodejs.org)
 [![DSH plugin](https://img.shields.io/badge/DeepSeek%20Harness-plugin-4b6bfb.svg)](#安装)
 [![WorkBuddy plugin](https://img.shields.io/badge/WorkBuddy-plugin-22c55e.svg)](#安装)
+[![Codex plugin](https://img.shields.io/badge/Codex-plugin-8b5cf6.svg)](#安装)
 [![Status](https://img.shields.io/badge/status-early%20release-orange.svg)](#已知限制)
 
 [先听为快](#先听为快) · [剪辑台](#剪辑台) · [安装](#安装) · [音源](#音源) · [语音-tts](#语音-tts) · [唱歌](#唱歌) · [English](https://github.com/cloudoyx/any-audio/blob/main/README.md)
@@ -87,7 +88,7 @@ B 版人声情绪和节奏更贴合场景，音效更真实，细节更多。
 
 ## 安装
 
-AnyAudio 同时提供 DSH 与 WorkBuddy 两个宿主版本，按你在用的那个装。
+AnyAudio 同时提供 DSH、WorkBuddy 与 Codex 三个宿主版本，按你在用的那个装。
 
 ### DSH
 
@@ -115,6 +116,18 @@ dsh plugin --profile desktop add dsh-any-audio
 3. 找到 anyaudio，点右边的「+」安装
 
 更新：点装着 anyaudio 的那个名字旁边的「...」→ 刷新
+
+### Codex
+
+1. 打开 ChatGPT 桌面端 → **自定义 → 插件**
+2. 右上角 **添加 → 添加插件市场**
+3. 来源填 `cloudoyx/any-audio-codex`，其余留空，点 **添加市场**
+4. 找到 AnyAudio，点安装
+5. 重启 ChatGPT
+
+Codex 自带 Node 运行时，不需要另外安装。
+
+更新：重走第 2–3 步，再点一次安装，然后重启。
 
 ## 快速开始
 
@@ -188,7 +201,7 @@ MiMo 与 DeepSeek 都是手动选项：保存 Key 或登录账号都不会自动
 2. **第二步：下载声库包。** 从 GitHub 或百度网盘、夸克网盘下载官方声库 zip，三处是同一个原包。
 3. **第三步：安装声库。** 回到设置页，填入本地 zip 完整路径并安装。
 
-npm 包里不带这些东西，首次使用需下载安装。
+安装包不带这些东西，首次使用需下载安装。
 
 ### 显卡加速（可选增强）
 
