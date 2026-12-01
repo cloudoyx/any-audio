@@ -1,6 +1,6 @@
 {
   "name": "anyaudio",
-  "version": "0.5.3",
+  "version": "0.5.5",
   "description": "AnyAudio：给 Agent 用的音频工作台。生成配音、音乐、音效，产出可编辑的多轨剪辑台，人在浏览器里改，Agent 读回同一份工程。",
   "author": { "name": "AnyAudio" },
   "keywords": ["anyaudio", "audio", "mcp", "clipbay"]

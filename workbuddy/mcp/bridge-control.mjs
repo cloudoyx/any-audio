@@ -10,7 +10,8 @@ import { fileURLToPath } from 'node:url';
 import { readAddressFile } from '../bridge/address.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const BRIDGE_MAIN = path.join(HERE, '..', 'bridge', 'main.mjs');
+const BRIDGE_CANDIDATES = [path.join(HERE, '..', 'bridge', 'main.mjs'), path.join(HERE, '..', 'bridge', 'bridge-bundle.mjs')];
+const BRIDGE_MAIN = BRIDGE_CANDIDATES.find((file) => existsSync(file)) ?? BRIDGE_CANDIDATES[0];
 const LOCK_NAME = 'start.lock';
 const LAUNCHER_LOG = 'launcher.log';
 // 锁的过期必须短于等待：否则进程被砍在半路后，后来者会一直抢不到锁。

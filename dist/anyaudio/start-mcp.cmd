@@ -22,4 +22,4 @@ echo [anyaudio] Node.js runtime not found. Set ANYAUDIO_NODE to a node.exe path.
 exit /b 1
 
 :run
-"%NODE_EXE%" "%~dp0runtime\workbuddy\mcp\server.mjs"
+"%NODE_EXE%" "%~dp0runtime\workbuddy\mcp\server-bundle.mjs"

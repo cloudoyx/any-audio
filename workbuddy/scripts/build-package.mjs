@@ -65,6 +65,10 @@ await copy(path.join(repo, 'workbuddy', 'plugin', 'skills'), path.join(out, 'ski
 if (existsSync(path.join(repo, 'workbuddy', 'plugin', 'commands'))) {
   await copy(path.join(repo, 'workbuddy', 'plugin', 'commands'), path.join(out, 'commands'));
 }
+// 项目自己的许可与第三方声明随插件一起分发。
+for (const file of ['LICENSE', 'THIRD_PARTY_NOTICES.md']) {
+  if (existsSync(path.join(repo, file))) await copy(path.join(repo, file), path.join(out, file));
+}
 
 await writeFile(path.join(runtime, 'package.json'), JSON.stringify({ name: 'anyaudio-runtime', type: 'module', private: true }, null, 2) + '\n');
 
