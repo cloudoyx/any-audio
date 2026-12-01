@@ -1,5 +1,4 @@
-// 环境自检：这台机器上"还缺什么"。产品本来就需要这一个入口，
-// 阶段 0 先只有它（外加一个临时的 debug_sleep），后续工具在此基础上长。
+// 环境自检：这台机器上"还缺什么"。开工前先调它，缺的东西一次说清。
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { storagePath } from '../../src/storage.js';
