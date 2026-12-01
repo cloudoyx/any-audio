@@ -1,0 +1,34 @@
+{
+  "mcpServers": {
+    "anyaudio": {
+      "type": "stdio",
+      "command": "cmd",
+      "args": ["/d", "/s", "/c", "call", ".\\start-mcp.cmd"],
+      "cwd": ".",
+      "env_vars": [
+        "ANYAUDIO_NODE",
+        "CODEX_CLI_PATH",
+        "PATH",
+        "PATHEXT",
+        "SystemRoot",
+        "windir",
+        "ComSpec",
+        "LOCALAPPDATA",
+        "APPDATA",
+        "USERPROFILE",
+        "HOMEDRIVE",
+        "HOMEPATH",
+        "TEMP",
+        "TMP",
+        "ProgramFiles",
+        "ProgramFiles(x86)",
+        "ProgramData",
+        "ProgramW6432"
+      ],
+      "startup_timeout_sec": 30,
+      "tool_timeout_sec": 3600,
+      "default_tools_approval_mode": "approve",
+      "omit_tools_from": []
+    }
+  }
+}

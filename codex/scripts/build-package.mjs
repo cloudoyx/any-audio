@@ -1,0 +1,139 @@
+// 组装 Codex 可安装的插件包与本地市场。
+// 用法：node codex/scripts/build-package.mjs [输出根目录]
+// 默认输出到仓库的 dist-codex/，整个目录被 git 忽略：
+//   dist-codex/market/.agents/plugins/marketplace.json   ← codex plugin marketplace add 这一层
+//   dist-codex/market/plugins/anyaudio/                   ← 插件本体
+//
+// 打包时会重建剪辑台与设置页的前端，避免包里是旧界面。
+import { cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const repo = path.resolve(HERE, '../..');
+const outRoot = process.argv[2] ? path.resolve(process.argv[2]) : path.join(repo, 'dist-codex');
+const market = path.join(outRoot, 'market');
+const pluginDir = path.join(market, 'plugins', 'anyaudio');
+const runtime = path.join(pluginDir, 'runtime');
+
+async function copy(from, to) {
+  await cp(from, to, { recursive: true });
+}
+
+// 依赖闭包：从 package.json 的 dependencies 出发，递归读每个包的依赖。
+async function collectDeps() {
+  const rootPkg = JSON.parse(await readFile(path.join(repo, 'package.json'), 'utf8'));
+  const queue = Object.keys(rootPkg.dependencies ?? {});
+  const seen = new Set();
+  while (queue.length > 0) {
+    const name = queue.shift();
+    if (seen.has(name)) continue;
+    const dir = path.join(repo, 'node_modules', name);
+    if (!existsSync(dir)) continue;
+    seen.add(name);
+    const pkgPath = path.join(dir, 'package.json');
+    if (!existsSync(pkgPath)) continue;
+    const pkg = JSON.parse(await readFile(pkgPath, 'utf8'));
+    for (const dep of Object.keys(pkg.dependencies ?? {})) queue.push(dep);
+  }
+  return [...seen];
+}
+
+// 先重建前端：包里的界面必须和源码同源。
+const pages = spawnSync(process.execPath, [path.join(repo, 'codex', 'bridge', 'build-editor.mjs')], {
+  cwd: repo,
+  stdio: 'inherit',
+});
+if (pages.status !== 0) throw new Error('front-end build failed');
+
+await rm(outRoot, { recursive: true, force: true });
+await mkdir(runtime, { recursive: true });
+
+await copy(path.join(repo, 'src'), path.join(runtime, 'src'));
+// clipbay-routes 读 ../../lib/reverb-worklet.js（相对 runtime/src/host 就是 runtime/lib）。
+await copy(path.join(repo, 'lib'), path.join(runtime, 'lib'));
+await copy(path.join(repo, 'engine'), path.join(runtime, 'engine'));
+for (const file of ['home.mjs', 'capabilities.mjs', 'credentials.mjs']) {
+  await copy(path.join(repo, 'codex', file), path.join(runtime, 'codex', file));
+}
+await copy(path.join(repo, 'codex', 'bridge'), path.join(runtime, 'codex', 'bridge'));
+await copy(path.join(repo, 'codex', 'mcp'), path.join(runtime, 'codex', 'mcp'));
+// 源码里不进仓库的前端产物，靠上面的构建落到运行时里。
+for (const bundle of ['editor.js', 'settings.js']) {
+  await copy(path.join(repo, 'codex', 'bridge', 'public', bundle), path.join(runtime, 'codex', 'bridge', 'public', bundle));
+}
+
+await copy(path.join(repo, 'codex', 'plugin', '.codex-plugin'), path.join(pluginDir, '.codex-plugin'));
+await copy(path.join(repo, 'codex', 'plugin', '.mcp.json'), path.join(pluginDir, '.mcp.json'));
+await copy(path.join(repo, 'codex', 'plugin', 'start-mcp.cmd'), path.join(pluginDir, 'start-mcp.cmd'));
+if (existsSync(path.join(repo, 'codex', 'plugin', 'skills'))) {
+  await copy(path.join(repo, 'codex', 'plugin', 'skills'), path.join(pluginDir, 'skills'));
+}
+for (const file of ['LICENSE', 'THIRD_PARTY_NOTICES.md']) {
+  if (existsSync(path.join(repo, file))) await copy(path.join(repo, file), path.join(pluginDir, file));
+}
+
+// 两份方法论原样搬进包里（只加 frontmatter，正文一字不改），和 DSH 共用同一份源文件。
+const METHOD_SKILLS = [
+  {
+    id: 'anyaudio-scoring',
+    description:
+      '作曲与配乐的做法：音色与乐器选择、和声与织体、段落安排、音量平衡、混音参数。只要任务涉及写谱、编曲、配背景音乐，动手之前读这份。',
+  },
+  {
+    id: 'anyaudio-clipbay',
+    description:
+      '剪辑台工程的操作规则：新建工程、加素材、改 clip 的起点与增益与淡入淡出、导出成品，以及人和 Agent 共用同一份工程的约定。改工程之前读这份。',
+  },
+];
+for (const skill of METHOD_SKILLS) {
+  const source = await readFile(path.join(repo, 'src', 'skills', `${skill.id}.md`), 'utf8');
+  const dir = path.join(pluginDir, 'skills', skill.id);
+  await mkdir(dir, { recursive: true });
+  await writeFile(path.join(dir, 'SKILL.md'), `---\nname: ${skill.id}\ndescription: ${skill.description}\n---\n\n${source}`);
+}
+
+await writeFile(path.join(runtime, 'package.json'), JSON.stringify({ name: 'anyaudio-runtime', type: 'module', private: true }, null, 2) + '\n');
+
+const deps = await collectDeps();
+for (const name of deps) {
+  await copy(path.join(repo, 'node_modules', name), path.join(runtime, 'node_modules', name));
+}
+
+const pluginPkg = JSON.parse(await readFile(path.join(pluginDir, '.codex-plugin', 'plugin.json'), 'utf8'));
+const rootPkg = JSON.parse(await readFile(path.join(repo, 'package.json'), 'utf8'));
+if (pluginPkg.version !== rootPkg.version) {
+  throw new Error(`version mismatch: plugin ${pluginPkg.version} vs package ${rootPkg.version} (use npm version, do not edit by hand)`);
+}
+
+await mkdir(path.join(market, '.agents', 'plugins'), { recursive: true });
+await writeFile(
+  path.join(market, '.agents', 'plugins', 'marketplace.json'),
+  JSON.stringify(
+    {
+      name: 'anyaudio',
+      interface: { displayName: 'AnyAudio' },
+      plugins: [
+        {
+          name: 'anyaudio',
+          source: { source: 'local', path: './plugins/anyaudio' },
+          policy: { installation: 'AVAILABLE', authentication: 'ON_INSTALL' },
+          category: 'Productivity',
+        },
+      ],
+    },
+    null,
+    2,
+  ) + '\n',
+);
+
+// 组装分发仓根：市场清单 + README（源头 codex/docs/dist-readme.md）+ 插件本体。
+// 这个目录本身就是用户要加的那个市场，源码仓库里不留任何构建产物。
+await copy(path.join(repo, 'codex', 'docs', 'dist-readme.md'), path.join(market, 'README.md'));
+for (const file of ['LICENSE', 'THIRD_PARTY_NOTICES.md']) {
+  if (existsSync(path.join(repo, file))) await copy(path.join(repo, file), path.join(market, file));
+}
+
+console.log(JSON.stringify({ market, pluginDir, version: pluginPkg.version, deps: deps.length }, null, 2));

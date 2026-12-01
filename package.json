@@ -56,6 +56,8 @@
   },
   "scripts": {
     "build": "node scripts/build-client.mjs",
+    "build:codex": "node codex/scripts/build-package.mjs",
+    "build:codex:slim": "node codex/scripts/build-package.mjs && node codex/scripts/build-single-file.mjs",
     "font": "node scripts/fetch-font.mjs",
     "smoke": "node scripts/smoke.mjs",
     "render": "node scripts/anyaudio-cli.mjs",
@@ -64,7 +66,8 @@
     "test:client": "node test/client-bundle.mjs",
     "test:settings": "node test/settings.mjs",
     "test:ui": "node test/settings-ui.mjs",
-    "test:vst3": "node test/vst3-catalog.mjs && node test/vst3-presets.mjs && node test/vst3-process.mjs && node test/vst3-mixed.mjs && node test/vst3-source-tiers.mjs && node test/vst3-scan.mjs && node test/vst3-install.mjs"
+    "test:vst3": "node test/vst3-catalog.mjs && node test/vst3-presets.mjs && node test/vst3-process.mjs && node test/vst3-mixed.mjs && node test/vst3-source-tiers.mjs && node test/vst3-scan.mjs && node test/vst3-install.mjs",
+    "test:codex": "node --test codex/bridge/test/security.test.mjs codex/bridge/test/address.test.mjs codex/mcp/test/workspace.test.mjs"
   },
   "dependencies": {
     "https-proxy-agent": "^7.0.6",
