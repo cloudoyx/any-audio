@@ -138,7 +138,13 @@ test('存活端点可被跨源探测，但不带数据、不下发 CORS', async 
   assert.equal(response.status, 200);
   assert.notEqual(response.headers['cross-origin-resource-policy'], 'same-origin');
   assert.equal(response.headers['access-control-allow-origin'], undefined);
-  assert.deepEqual(JSON.parse(response.body.toString()), { ok: true });
+  // 允许跨源探测，也允许暴露应用名与版本；除此之外不带任何数据。
+  const body = JSON.parse(response.body.toString());
+  assert.deepEqual(Object.keys(body).sort(), ['app', 'ok', 'version']);
+  assert.equal(body.ok, true);
+  assert.equal(body.app, 'anyaudio');
+  assert.equal(typeof body.version, 'string');
+  assert.ok(body.version.length > 0);
 });
 
 test('从不下发宽松 CORS 头', async () => {
