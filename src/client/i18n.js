@@ -420,6 +420,7 @@ export const EN = {
   '表情在剪辑台里听不听得到，取决于这一轨的音源：SoundFont 能听到，VST3 音源要看它自己支不支持；MIDI 文件里一定带着。': 'Whether you hear the expression here depends on the track’s source: SoundFonts always play it, VST3 plugins only if they support it. The MIDI file always carries it.',
   '已取消。': 'Cancelled.',
   '帮助': 'Help',
+  '赞助': 'Sponsored',
   '设置': 'Settings',
   '在新标签页打开设置页，剪辑台保持不动。': 'Opens Settings in a new tab and leaves the clip bay where it is.',
   '导出工程': 'Export project',

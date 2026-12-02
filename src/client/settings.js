@@ -8,10 +8,43 @@
  */
 import { h, Fragment, useState, useEffect, useCallback, useMemo, C, S, bytes, Btn, Field, TextInput, NumberInput, Select, Switch, Notice, Card, HelpTip } from './ui.js'
 import { t, jobFailure, detectLanguage, setLanguage, setLanguagePreference, language } from './i18n.js'
-import { api } from './api.js'
+import { api, API } from './api.js'
 import { BASE_PACK, DownloadLinks, VoicebankDownloadLinks, useVoicebankSources, installVoicebankZip } from './base-pack.js'
 
 const GITHUB_URL = 'https://github.com/cloudoyx/any-audio'
+
+/**
+ * Sponsors shown in the settings header.
+ *
+ * A list rather than one hard-coded link: more than one sponsor is expected, and
+ * adding one should be a line here, not a change to the rendering. `logo` is a
+ * file name under `src/client/assets/`, served by the plugin's own asset route —
+ * an external image URL would be blocked by the host CSP (`img-src 'self'`).
+ */
+const SPONSORS = [
+  { id: 'x6', label: 'X6.AI', logo: 'sponsor-x6ai.png', url: 'https://console.x6.ai/register?code=8QcbHz4B' },
+]
+
+/** The sponsor strip: a quiet label and the logos, each opening in the browser. */
+function SponsorStrip() {
+  return h('div', { style: { display: 'flex', alignItems: 'center', gap: 8 } },
+    h('span', { style: { ...S.desc, fontSize: 11 } }, t('赞助')),
+    ...SPONSORS.map((item) => h('button', {
+      key: item.id,
+      type: 'button',
+      title: item.label,
+      onClick: () => window.open(item.url, '_blank', 'noopener,noreferrer'),
+      style: {
+        display: 'inline-flex', alignItems: 'center', padding: 0,
+        border: 'none', background: 'transparent', cursor: 'pointer', lineHeight: 0,
+      },
+    }, h('img', {
+      src: `${API}/assets/${item.logo}`,
+      alt: item.label,
+      style: { height: 28, width: 'auto', display: 'block' },
+    }))),
+  )
+}
 
 /** Category badge in front of a source name: VST3 blue, SF2 green. */
 function kindBadge(kind) {
@@ -1555,6 +1588,8 @@ function Page() {
     h('div', { style: { ...S.row, gap: 8 } },
       h(Btn, { onClick: () => window.open(GITHUB_URL, '_blank', 'noopener,noreferrer') }, 'GitHub'),
       h('span', { style: S.desc }, t('喜欢的话给个 Star ⭐')),
+      h('span', { style: { flex: 1 } }),
+      h(SponsorStrip),
     ),
     h('div', { style: S.tabs }, tabs.map(item => h('button', { key: item.id, type: 'button', onClick: () => setTab(item.id), style: S.tab(item.id === tab) }, item.label))),
     active.render(),

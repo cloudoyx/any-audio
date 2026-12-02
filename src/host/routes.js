@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { cp, mkdir, readFile, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { basename, dirname, join, resolve } from 'node:path'
+import { basename, dirname, extname, join, resolve } from 'node:path'
 import {
   FONT_EXTENSIONS,
   RECOMMENDED_FONTS,
@@ -1157,20 +1157,64 @@ function makeRoutes({ ctx, log, workspaceRoot }) {
    *
    * An `<img>` cannot send the client header, so this sits outside the gate the
    * same way the audio route does; the cross-site rejection above still applies.
+   *
+   * The name is matched against a whitelist rather than joined and normalised:
+   * this route reads from disk without the client header, so a `..` that slipped
+   * through would be a file read on any path the process can reach.
    */
+  const ASSET_TYPES = new Map([
+    ['.webp', 'image/webp'],
+    ['.png', 'image/png'],
+    ['.svg', 'image/svg+xml'],
+    ['.jpg', 'image/jpeg'],
+    ['.jpeg', 'image/jpeg'],
+  ])
+
+  /**
+   * Where the bundled pictures live, as seen from this module.
+   *
+   * Two candidates because this file is loaded two ways: straight from `src/`
+   * under DSH, and inlined into `bridge-bundle.mjs` under Codex / WorkBuddy.
+   * Bundling moves `import.meta.url` to the bundle, so `../client/assets/` stops
+   * pointing at the source tree — the second entry is the packaged layout
+   * (`runtime/<host>/bridge/` → `runtime/src/client/assets/`). Trying both keeps
+   * one code path for all three hosts instead of a build-time rewrite.
+   */
+  const ASSET_DIRS = [
+    new URL('../client/assets/', import.meta.url),
+    new URL('../../src/client/assets/', import.meta.url),
+  ]
+
+  async function readAsset(name) {
+    for (const dir of ASSET_DIRS) {
+      try {
+        return await readFile(new URL(name, dir))
+      } catch {
+        /* try the next layout */
+      }
+    }
+    return null
+  }
+
   async function assetRoute(res, name) {
-    try {
-      const buffer = await readFile(new URL(`../client/assets/${name}`, import.meta.url))
-      res.writeHead(200, {
-        'content-type': 'image/webp',
-        'content-length': buffer.length,
-        'cache-control': 'public, max-age=86400',
-      })
-      res.end(buffer)
-    } catch {
+    const type = ASSET_TYPES.get(extname(name).toLowerCase())
+    if (!type || !/^[A-Za-z0-9_-]+\.[A-Za-z0-9]+$/.test(name)) {
       res.writeHead(404, { 'content-type': 'text/plain' })
       res.end('asset not found')
+      return
     }
+    const buffer = await readAsset(name)
+    if (!buffer) {
+      res.writeHead(404, { 'content-type': 'text/plain' })
+      res.end('asset not found')
+      return
+    }
+    res.writeHead(200, {
+      'content-type': type,
+      'content-length': buffer.length,
+      'cache-control': 'public, max-age=86400',
+    })
+    res.end(buffer)
   }
 
   async function route(req, res) {
@@ -1185,8 +1229,8 @@ function makeRoutes({ ctx, log, workspaceRoot }) {
       await audioRoute(res, url.searchParams.get('id'))
       return
     }
-    if (method === 'GET' && path === `${PREFIX}/assets/hero.webp`) {
-      await assetRoute(res, 'hero.webp')
+    if (method === 'GET' && path.startsWith(`${PREFIX}/assets/`)) {
+      await assetRoute(res, path.slice(`${PREFIX}/assets/`.length))
       return
     }
     if (path.startsWith(`${PREFIX}/clipbay/`)) {
