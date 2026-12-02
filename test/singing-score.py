@@ -53,6 +53,43 @@ with tempfile.TemporaryDirectory() as tmp:
     fallback = ScoreConverter(set(phones.keys()), {"yan": "y En", "ye": "y E"})
     check("无字典时未知读音不臆造音素", fallback.phonemes_from_reading("yan") == [], "must not invent phonemes")
 
+    # ---- 英文歌词（PR #1）----
+    # 声库同时有 zh/ 与 en/ 同名音素时，中文读音不能借用英文音素。
+    mixed_phones = {
+        "AP": 1, "SP": 2,
+        "zh/y": 3, "zh/ian": 4,
+        "en/y": 5, "en/ian": 6, "en/hh": 7, "en/ah": 8, "en/sh": 9,
+    }
+    (bank / "dsdur" / "dsdict-en.yaml").write_text(
+        "- grapheme: hush\n  phonemes:\n  - en/hh\n  - en/ah\n  - en/sh\n",
+        encoding="utf-8",
+    )
+    word_dict = ScoreConverter._load_bank_word_dict(bank)
+    check("浅解析英文词典 hush", word_dict.get("hush") == ["en/hh", "en/ah", "en/sh"], str(word_dict))
+
+    en_conv = ScoreConverter(set(mixed_phones.keys()), {"yan": "y ian"}, word_dict=word_dict)
+    check(
+        "英文词 hush 映射为 en/hh en/ah en/sh",
+        en_conv.phonemes_from_word("hush") == ["en/hh", "en/ah", "en/sh"],
+        str(en_conv.phonemes_from_word("hush")),
+    )
+    check("英文词大小写不敏感", en_conv.phonemes_from_word("Hush") == ["en/hh", "en/ah", "en/sh"], "")
+    check("词典里没有的英文词返回空（由调用方报错）", en_conv.phonemes_from_word("zzzz") == [], "")
+
+    # 关键回归：中文读音只认 zh/。声库只有 en/ian 没有 zh/ian 时，必须整字不唱，
+    # 不能借用英文音素唱出错误的音却不报错。
+    only_en = {"AP": 1, "SP": 2, "zh/y": 3, "en/ian": 4}
+    strict = ScoreConverter(set(only_en.keys()), {"yan": "y ian"})
+    check(
+        "中文读音不借用英文音素（整字不唱）",
+        strict.phonemes_from_reading("yan") == [],
+        str(strict.phonemes_from_reading("yan")),
+    )
+
+    # 声库没有英文词典时，英文词明确返回空，不静默哑掉。
+    no_en = ScoreConverter(set(mixed_phones.keys()), {"yan": "y ian"}, word_dict={})
+    check("声库无英文词典时英文词返回空", no_en.phonemes_from_word("hush") == [], "")
+
 # 全量扫描（正式环境存在时）
 FORMAL_BANK = Path.home() / ".dsh" / "anyaudio" / "singing" / "voicebank" / "Qixuan_v2.7.0_DiffSinger_OpenUtau"
 if (FORMAL_BANK / "dsconfig.yaml").is_file():
@@ -71,6 +108,17 @@ if (FORMAL_BANK / "dsconfig.yaml").is_file():
         check(f"全量 {len(op)} 读音零不匹配（正式声库音素表）", len(miss) == 0, str(miss[:8]))
     except Exception as exc:  # noqa: BLE001
         print(f"SKIP 全量扫描（依赖不可用）：{exc}")
+
+# 正式声库的英文词典（存在时）：证明英文不是纸上功能。
+if (FORMAL_BANK / "dsdur" / "dsdict-en.yaml").is_file():
+    try:
+        conv = ScoreConverter.from_voicebank(FORMAL_BANK)
+        got = conv.phonemes_from_word("hush")
+        check("正式声库英文词 hush 有音素", got == ["en/hh", "en/ah", "en/sh"], str(got))
+        check("正式声库英文词大小写不敏感", conv.phonemes_from_word("Hush") == got, "")
+        check("正式声库英文词查不到时返回空", conv.phonemes_from_word("zzzznotaword") == [], "")
+    except Exception as exc:  # noqa: BLE001
+        print(f"SKIP 英文实库（依赖不可用）：{exc}")
 
 print(f"\n{PASS}/{PASS + FAIL} passed")
 sys.exit(1 if FAIL else 0)

@@ -2,9 +2,10 @@
 """外部音符 → DiffSinger 曲谱段落的转换。
 
 输入音符四字段：[起始秒, 时长秒, 音高(MIDI 或 null), 歌词]。
-只做中文：整串查拼音消歧多音字，按字取音素；声母前移到上一个音符末尾、
-韵母占满本音符；浊响音（m/n/l/r/y/w）留在音符开头；拖腔标连音；
-按休止切句并把每句时间轴归零（句间靠分段 + 段首短休止形成气口）。
+中文与英文都做：中文整串查拼音消歧多音字、按字取音素；英文整词查声库自带的
+dsdict-en.yaml。声母前移到上一个音符末尾、韵母占满本音符；浊响音（m/n/l/r/y/w）
+留在音符开头；拖腔标连音；按休止切句并把每句时间轴归零（句间靠分段 + 段首短休止
+形成气口）。
 
 依赖公开约定：pypinyin 查拼音，声库自带的 dsdict-zh.yaml 提供权威拼音→音素映射，
 diffsinger-utau 的 opencpop 词典作为兜底，*.phonemes.json 提供合法音素表。
@@ -45,7 +46,8 @@ class ScoreConverter:
     def __init__(self, phoneme_set, pinyin_dict, pinyin_fn=None, word_dict=None):
         self.phoneme_set = set(phoneme_set)
         self.pinyin_dict = pinyin_dict
-        # 英文词 → 音素（dsdict-en.yaml，268k 条）。空字典表示声库不支持英文。
+        # 英文词 → 音素（dsdict-en.yaml，26.8 万行，去重后约 9.9 万条可用）。
+        # 空字典表示声库不支持英文。
         self.word_dict = word_dict or {}
         self._pinyin = pinyin_fn or default_pinyin_fn
 
@@ -124,16 +126,23 @@ class ScoreConverter:
     def phrase_readings(self, run):
         return self._pinyin(run)
 
-    def map_phonemes(self, raw):
-        """裸音素按语言前缀补齐并对照声库音素表；有一个查不到就整字不唱。"""
+    def map_phonemes(self, raw, lang=None):
+        """裸音素按语言前缀补齐并对照声库音素表；有一个查不到就整字不唱。
+
+        `lang` 限定只试哪一种前缀：中文读音只认 zh/，英文词只认 en/。
+        不限定的话，一个查不到的中文音素会撞上同名的英文音素（en/zh、en/r
+        这类名字两边都有），唱出错误的音却不报错——静默错误比明确失败更难
+        发现，所以宁可整字不唱。
+        """
         if self.phoneme_set is None:
             return list(raw)
+        prefixes = (f"{lang}/",) if lang else ("zh/", "en/", "ja/")
         mapped = []
         for phoneme in raw:
             if phoneme in self.phoneme_set:
                 mapped.append(phoneme)
                 continue
-            for prefix in ("zh/", "en/", "ja/"):
+            for prefix in prefixes:
                 if prefix + phoneme in self.phoneme_set:
                     mapped.append(prefix + phoneme)
                     break
@@ -149,7 +158,7 @@ class ScoreConverter:
             return []
         # 声库字典的值可能是 list（权威）或空格串（opencpop 兜底）。
         phones = raw.split() if isinstance(raw, str) else list(raw)
-        return self.map_phonemes(phones)
+        return self.map_phonemes(phones, "zh")
 
     def phonemes_from_word(self, word):
         """英文词 → 音素。整词查 dsdict-en；查不到返回空列表，由调用方报错。"""
@@ -158,7 +167,7 @@ class ScoreConverter:
         raw = self.word_dict.get(word.lower())
         if not raw:
             return []
-        return self.map_phonemes(raw)
+        return self.map_phonemes(raw, "en")
 
     @staticmethod
     def split_onset(phones):

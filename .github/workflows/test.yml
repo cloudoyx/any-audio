@@ -23,3 +23,23 @@ jobs:
       - run: npm run test:settings
       - run: npm run test:ui
       - run: npm run test:vst3
+      # The two host adapters have their own suites; without these a change to
+      # the bridge or the MCP surface ships untested.
+      - run: npm run test:codex
+      - run: npm run test:workbuddy
+      # The clip bay suites are not in any npm script, so nothing else runs them.
+      # Collected first and reported together: a bare loop would stop at the
+      # first failure and hide the rest.
+      - name: clip bay suites
+        shell: pwsh
+        run: |
+          $failed = @()
+          Get-ChildItem test/clipbay-*.mjs | ForEach-Object {
+            node $_.FullName
+            if ($LASTEXITCODE -ne 0) { $failed += $_.Name }
+          }
+          if ($failed.Count -gt 0) { throw "clip bay suites failed: $($failed -join ', ')" }
+      # The singing engine is Python. The suite skips the parts that need the
+      # real voicebank and diffsinger_utau, so plain Python is enough here.
+      - name: singing engine
+        run: python -X utf8 test/singing-score.py
