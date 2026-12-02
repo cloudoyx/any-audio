@@ -334,7 +334,7 @@ function useComposerInset() {
   return inset
 }
 
-function ProjectShell({ root, projectId, onBack, inputActions, useInput }) {
+function ProjectShell({ root, projectId, onBack, inputActions, useInput, settingsEntry = 'none' }) {
   const { status, error, project, materials, dirty, hasDraft, reload, update, undo, redo, save, discard, canUndo, canRedo } = useProject(root, projectId)
   const transport = usePlayback(root, projectId)
   const setTransportProject = transport.setProject
@@ -1029,6 +1029,9 @@ export function ClipBayPanel({ useWorkspaces, sessionId, inputActions, useInput,
       onBack: () => setOpened(null),
       inputActions,
       useInput,
+      // The host capability is read once, by the panel; the shell draws the
+      // button that uses it. Passing it down keeps one fetch for both.
+      settingsEntry,
     })
   }
   return h(ProjectList, { root: workspace.path, onOpen: setOpened })

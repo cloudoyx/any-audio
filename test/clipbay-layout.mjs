@@ -230,5 +230,38 @@ test('the playhead follows the head width the person dragged', () => {
   assert.match(timeline, /useState\(HEAD_WIDTH\)/, 'the constant stays as the initial width')
 })
 
+test('a component only reads state its own function declared', () => {
+  // `settingsEntry` was added to ClipBayPanel but used inside ProjectShell: the
+  // two are different components, the bundler happily emitted the reference, and
+  // the only symptom was "ReferenceError: settingsEntry is not defined" after
+  // opening a project — the list rendered, the project did not. Types would have
+  // caught it; there are none here, so this is the check.
+  const shell = functionSource(panel, 'ProjectShell')
+  const panelFn = functionSource(panel, 'ClipBayPanel')
+  /** Names a function can see: its props, plus what it declares. */
+  const visible = (source) => {
+    const names = new Set()
+    const open = source.indexOf('({')
+    const close = source.indexOf('}', open)
+    if (open >= 0 && close > open) {
+      for (const part of source.slice(open + 2, close).split(',')) {
+        const name = part.split(/[:=]/)[0].trim()
+        if (name) names.add(name)
+      }
+    }
+    for (const match of source.matchAll(/(?:const|let)\s*\[([^\]]+)\]\s*=/g)) {
+      for (const part of match[1].split(',')) names.add(part.trim())
+    }
+    for (const match of source.matchAll(/(?:const|let)\s+([A-Za-z_$][\w$]*)/g)) names.add(match[1])
+    return names
+  }
+  const shellVisible = visible(shell)
+  const panelVisible = visible(panelFn)
+  assert.equal(panelVisible.has('settingsEntry'), true, 'settingsEntry must be declared in ClipBayPanel')
+  assert.equal(shellVisible.has('settingsEntry'), true, 'ProjectShell uses settingsEntry, so it must arrive as a prop')
+  // And it must actually be handed over at the call site.
+  assert.match(panelFn, /h\(ProjectShell,\s*\{[\s\S]*?settingsEntry,/, 'ClipBayPanel must pass settingsEntry down to ProjectShell')
+})
+
 console.log(`\n${passed} passed, ${failed} failed`)
 if (failed > 0) process.exitCode = 1
