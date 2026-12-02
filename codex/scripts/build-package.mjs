@@ -55,6 +55,9 @@ await copy(path.join(repo, 'src'), path.join(runtime, 'src'));
 // clipbay-routes 读 ../../lib/reverb-worklet.js（相对 runtime/src/host 就是 runtime/lib）。
 await copy(path.join(repo, 'lib'), path.join(runtime, 'lib'));
 await copy(path.join(repo, 'engine'), path.join(runtime, 'engine'));
+// Python 的字节码缓存是本地跑测试留下的，不进产物：它跟着解释器版本走，
+// 发出去对别人没用，还会让包体随每次本地测试变化。
+await rm(path.join(runtime, 'engine', '__pycache__'), { recursive: true, force: true });
 for (const file of ['home.mjs', 'capabilities.mjs', 'credentials.mjs']) {
   await copy(path.join(repo, 'codex', file), path.join(runtime, 'codex', file));
 }
