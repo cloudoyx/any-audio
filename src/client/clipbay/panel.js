@@ -364,6 +364,8 @@ function ProjectShell({ root, projectId, onBack, inputActions, useInput }) {
   const [exportFormat, setExportFormat] = useState('')
   const [exportNormalize, setExportNormalize] = useState(false)
   const [midiBusy, setMidiBusy] = useState(false)
+  const [rppBusy, setRppBusy] = useState(false)
+  const [rppNotice, setRppNotice] = useState(null)
   const [midiNotice, setMidiNotice] = useState(null)
   // Read the draft here, at the top level, so 添加到对话 only has to append to a
   // value it already has. Both the hook and its state are stable, so the read
@@ -424,6 +426,24 @@ function ProjectShell({ root, projectId, onBack, inputActions, useInput }) {
       setMidiBusy(false)
     }
   }, [root, projectId])
+
+  const exportRpp = useCallback(async () => {
+    setRppBusy(true)
+    setRppNotice(null)
+    try {
+      // 草稿先落盘：导出的应该是屏幕上这一版，不是上次保存的那一版。
+      if (dirty) await save()
+      const data = await api(
+        `/clipbay/rpp?root=${encodeURIComponent(root)}&project=${encodeURIComponent(projectId)}`,
+        { method: 'POST' },
+      )
+      setRppNotice({ text: t('已导出到 rpp/，可以使用 REAPER 打开') })
+    } catch (caught) {
+      setRppNotice({ tone: 'error', text: `${t('导出 RPP 失败')}：${caught.message}` })
+    } finally {
+      setRppBusy(false)
+    }
+  }, [root, projectId, dirty, save])
 
   // The transport schedules from the project it is handed, so it must see the
   // current arrangement rather than whatever was loaded when it mounted.
@@ -682,7 +702,27 @@ function ProjectShell({ root, projectId, onBack, inputActions, useInput }) {
         disabled: midiBusy,
         title: t('把所有音乐素材的谱面导出成 MIDI，一轨一个文件，落到项目的 midi/ 目录。'),
       }, midiBusy ? t('正在导出…') : t('导出 MIDI')),
+      h(Btn, {
+        onClick: () => void exportRpp(),
+        disabled: rppBusy,
+        title: t('把当前编排导出成 REAPER 工程文件，落在工程的 rpp/ 下。'),
+      }, rppBusy ? t('正在导出…') : t('导出 RPP')),
       h(Btn, { onClick: () => setHelpOpen(true) }, t('帮助')),
+      // 只有宿主声明了独立设置页才出现。开新标签页是必须的：设置页没有回剪辑台
+      // 的入口，当前页跳过去就等于回不来了（2026-12-02）。
+      settingsEntry === 'page'
+        ? h('a', {
+          href: '/settings',
+          target: '_blank',
+          rel: 'noopener',
+          title: t('在新标签页打开设置页，剪辑台保持不动。'),
+          style: {
+            display: 'inline-flex', alignItems: 'center', padding: '4px 10px',
+            border: `1px solid ${C.border}`, borderRadius: 6, fontSize: 12,
+            color: 'inherit', textDecoration: 'none', whiteSpace: 'nowrap',
+          },
+        }, t('设置'))
+        : null,
     ),
     hasDraft ? h(Notice, null, t('有未保存的修改：导出成品使用当前状态，Agent 读取的是上次保存的版本。')) : null,
     editError ? h(Notice, { tone: 'error' }, editError) : null,
@@ -691,6 +731,7 @@ function ProjectShell({ root, projectId, onBack, inputActions, useInput }) {
     exporter.error ? h(Notice, { tone: 'error' }, exporter.error) : null,
     exporter.job ? h(Notice, exporter.job.status === 'error' ? { tone: 'error' } : null, describeJob(exporter.job)) : null,
     midiNotice ? h(Notice, midiNotice.tone === 'error' ? { tone: 'error' } : null, midiNotice.text) : null,
+    rppNotice ? h(Notice, rppNotice.tone === 'error' ? { tone: 'error' } : null, rppNotice.text) : null,
     // The preview row: picture on the left, properties on the right, the way
     // 剪映 puts them.
     //
@@ -871,6 +912,7 @@ function HelpDrawer({ open, onClose, surface }) {
           item(t('「导出 MIDI」把每个乐器轨单独导成一个 .mid 文件，一轨一个，文件名就是轨道名，落在工程的 midi/ 下。')),
           item(t('MIDI 里只有音符、力度和表情，不带音量、声像、混响这些混音信息——拿到 Cubase、Reaper 里自己挂音源，平衡由你重新决定。')),
           item(t('表情在剪辑台里听不听得到，取决于这一轨的音源：SoundFont 能听到，VST3 音源要看它自己支不支持；MIDI 文件里一定带着。')),
+          item(t('「导出 RPP」把当前编排存成 REAPER 工程文件，落在工程的 rpp/ 下。轨道、片段位置、音量、声像、淡入淡出都在，音源和效果器不跟过去——进了 REAPER 自己挂。')),
         ),
       ),
       // Where the files live belongs in the guide, not in the code: a person who
@@ -911,6 +953,9 @@ export function ClipBayPanel({ useWorkspaces, sessionId, inputActions, useInput,
   // repaint: without it an English user could be left on the first frame's
   // Chinese for the whole visit (2026-11-10).
   const [preference, setPreference] = useState(null)
+  // 宿主是否给了一个可以直达的设置页地址（'page'）。默认不提供：DSH 的设置
+  // 是宿主自己的面板，插件没有地址可给，那边就不显示这个按钮。
+  const [settingsEntry, setSettingsEntry] = useState('none')
   const [, setLangTick] = useState(0)
   // One way in for every language change: adopt it, tell the document, repaint.
   const adoptLanguage = (next) => {
@@ -935,6 +980,7 @@ export function ClipBayPanel({ useWorkspaces, sessionId, inputActions, useInput,
         if (cancelled) return
         const value = setLanguagePreference(data.config?.ui?.language || 'auto')
         setPreference(value)
+        setSettingsEntry(data.settingsEntry === 'page' ? 'page' : 'none')
         adoptLanguage(detectLanguage(data.config))
       })
       .catch(() => {})

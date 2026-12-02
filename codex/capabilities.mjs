@@ -3,4 +3,6 @@
 // DSH 版不声明，因此不受影响。
 export const HOST_CAPABILITIES = {
   ttsProviders: ['edge', 'mimo'],
+  // 设置页是这个服务下的 /settings，剪辑台顶栏可以给一个直达入口。
+  settingsEntry: 'page',
 };

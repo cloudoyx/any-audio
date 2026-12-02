@@ -370,9 +370,20 @@ function makeRoutes({ ctx, log, workspaceRoot }) {
       }
     }
     if (!deepseekConfigured && process.env.DEEPSEEK_API_KEY) deepseekConfigured = true
+    // 剪辑台顶栏要不要给一个「设置」入口，由宿主自己声明。
+    // 'page' = 设置页是同一服务下的另一个页面，直接开新标签跳过去；
+    // 不声明 = 不提供（DSH 的设置页是宿主自己的面板，插件没有地址可给）。
+    let settingsEntry = 'none'
+    try {
+      const caps = ctx.get('hostCapabilities')
+      if (caps?.settingsEntry === 'page') settingsEntry = 'page'
+    } catch {
+      settingsEntry = 'none'
+    }
     return {
       ok: true,
       version: VERSION,
+      settingsEntry,
       config,
       configPath: configPath(),
       fonts,

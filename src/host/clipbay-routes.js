@@ -13,6 +13,7 @@
  *   GET  /clipbay/render?root=&project=&job= job status
  *   POST /clipbay/render/cancel             cancel a running export
  *   POST /clipbay/midi?root=&project=       write one MIDI per instrument track
+ *   POST /clipbay/rpp?root=&project=        write a REAPER project file
  *   GET  /clipbay/worklet                   the reverb AudioWorklet bundle
  *
  * The media routes must skip the custom client header: `<audio>` / `<video>`
@@ -28,6 +29,7 @@ import { MaterialError, deleteMaterial, findMaterial, materialPath } from '../pr
 import { ProjectSchemaError } from '../project/schema.js'
 import { exportProject } from '../project/render.js'
 import { exportProjectMidi } from '../audio/midi-export.js'
+import { exportProjectRpp } from '../project/rpp-export.js'
 import { deleteDraft, listProjects, projectExists, readDraft, readMaterialIndex, readProject, saveProject, writeDraft } from '../project/store.js'
 import { outputDir } from '../tools/shared.js'
 import { describeError, json, readJsonBody, serveFile } from './http.js'
@@ -342,6 +344,21 @@ async function handle(req, res, { url, method, path, ctx }) {
     return json(res, 200, { ok: true, ...result })
   }
 
+  if (path === '/clipbay/rpp') {
+    // A REAPER project holding the current arrangement: one track per track, one
+    // item per clip, no effects. The person opens it to re-voice and refine, so
+    // everything we add here is something they would have to remove first.
+    if (method !== 'POST') throw new RouteError(405, 'method not allowed')
+    const root = workspaceRootOf(ctx, url)
+    const projectId = projectIdOf(url, 'project')
+    await requireProject(root, projectId)
+    const project = await readProject(root, projectId)
+    const index = await readMaterialIndex(root, projectId)
+    const lookup = (materialId) => findMaterial(index, materialId)?.file ?? null
+    const result = await exportProjectRpp({ workspaceRoot: root, projectId, project, lookup })
+    return json(res, 200, { ok: true, ...result })
+  }
+
   if (path === '/clipbay/render/cancel') {
     if (method !== 'POST') throw new RouteError(405, 'method not allowed')
     const body = await readJsonBody(req)
@@ -379,7 +396,7 @@ async function handle(req, res, { url, method, path, ctx }) {
  * one fixed file from the plugin itself and accepts no path from the request.
  */
 export function needsClientHeader(path) {
-  return path === '/clipbay/projects' || path === '/clipbay/project' || path === '/clipbay/draft' || path === '/clipbay/render' || path === '/clipbay/render/cancel' || path === '/clipbay/midi' || path === '/clipbay/material'
+  return path === '/clipbay/projects' || path === '/clipbay/project' || path === '/clipbay/draft' || path === '/clipbay/render' || path === '/clipbay/render/cancel' || path === '/clipbay/midi' || path === '/clipbay/rpp' || path === '/clipbay/material'
 }
 
 /**
