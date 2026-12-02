@@ -69,7 +69,13 @@ await test('a clip lands at its timeline position with the right length and offs
   assert(/POSITION 0\.6$/m.test(lines), `position missing:\n${lines}`)
   assert(/LENGTH 12$/m.test(lines), `length must be outSec - inSec:\n${lines}`)
   assert(/SOFFS 1\.5$/m.test(lines), `source offset must be inSec:\n${lines}`)
-  assert(/VOLPAN 0\.15848931924611134 -0\.3 1 -1/m.test(lines), `gain/pan wrong:\n${lines}`)
+  // 增益按数值比，不按字符串比：`10 ** (dB/20)` 的最后几位在不同 Node 版本上
+  // 会差一个 ulp（本机 0.15848931924611134，CI 上是 ...132），写死字符串会在
+  // 换机器时假红。
+  const volpan = /VOLPAN (\S+) (\S+) 1 -1/.exec(lines)
+  assert(volpan, `no VOLPAN line:\n${lines}`)
+  assert(Math.abs(Number(volpan[1]) - dbToGain(-16)) < 1e-9, `gain wrong: ${volpan[1]}`)
+  assertEqual(Number(volpan[2]), -0.3, `pan wrong: ${volpan[2]}`)
   assert(/FILE "\.\.\/materials\/mat_x\.wav"/.test(lines), `the source must be relative to the rpp:\n${lines}`)
 })
 
