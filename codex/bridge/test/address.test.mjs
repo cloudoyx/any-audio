@@ -26,16 +26,21 @@ function closeServer(server) {
 test('端口被占用时顺延，并写出地址文件', async () => {
   const blocker = await occupy(0);
   const base = blocker.address().port;
-  const bridge = createBridge({ dataDir, portBase: base, portSpan: 4 });
+  const span = 4;
+  const bridge = createBridge({ dataDir, portBase: base, portSpan: span });
   const info = await bridge.start();
   try {
+    // 不写死「一定是 base+1」：CI 机器上相邻端口也可能被别的程序占着，那样桥会
+    // 继续往后顺延。要验的是「跳过被占的、落在第一个空闲的」，不是某个具体数字。
     assert.notEqual(info.port, base);
-    assert.equal(info.port, base + 1);
+    assert.ok(info.port >= base && info.port < base + span, `port ${info.port} outside ${base}..${base + span - 1}`);
+    assert.ok(info.skipped.includes(base), `skipped must include ${base}, got ${JSON.stringify(info.skipped)}`);
+    assert.equal(info.port, base + info.skipped.length, '落在跳过的那几个之后的第一个空闲端口');
     const address = readAddressFile(dataDir);
     assert.equal(address.port, info.port);
     assert.equal(address.host, '127.0.0.1');
     assert.equal(address.token, info.token);
-    assert.deepEqual(address.skipped, [base]);
+    assert.deepEqual(address.skipped, info.skipped);
     const file = path.join(dataDir, ADDRESS_FILE);
     assert.ok(statSync(file).isFile());
   } finally {

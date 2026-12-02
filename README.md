@@ -78,7 +78,7 @@ A traditional DAW is built for a person, with AI as an assistant. This one is th
 
 Person and agent share one timeline. Select a range, press "Add to conversation", and that range becomes a reference; write what you want changed after it and the agent knows exactly where you mean. The reverse works too: adjust one clip yourself until it sounds right, then have the agent apply that to the rest.
 
-Every instrument track can also be exported as a MIDI file, one per track, ready to open in Cubase, Reaper or another workstation to be re-voiced or refined there.
+Every instrument track can also be exported as a MIDI file, one per track, ready to open in Cubase, Reaper or another workstation to be re-voiced or refined there. The whole arrangement can also be written out as a REAPER project (`.rpp`): tracks, clip positions, volume, pan and fades come along; instruments and effects do not, so you load your own once you are in REAPER.
 
 ## Install
 
@@ -189,6 +189,8 @@ MiMo and DeepSeek are both opt-in: saving a key or signing in does not switch th
 
 The singing tool synthesises a real vocal on this machine from notes and lyrics and drops it onto its own vocal track in the clip bay — audition it, adjust its level, regenerate any line. The agent calls it automatically on singing requests; no need to name the tool.
 
+Lyrics can be Chinese or English. An English word is looked up whole in the voicebank's own English dictionary and sung as one syllable; a voicebank without that dictionary reports an explicit error rather than going silent.
+
 ### Installing the singing environment
 
 1. **Install the runtime (Step 1).** Open "Settings → AnyAudio → Singing → Install singing environment" to install the runtime and vocoder.
@@ -214,6 +216,7 @@ Measured speed: a three-minute song takes about 247 s on CPU and about 28.5 s on
 - **Chinese instruments are GM approximations** — `guzheng` maps to Koto, `dizi` to Flute, `erhu` to Fiddle; dedicated banks will do better.
 - **Singing quality depends on the voicebank and tuning** — the plugin only provides the install channel, interface and usage.
 - **Only the Qixuan voicebank is guaranteed** to work at a basic level; other banks are accepted through the open interface but loading and quality are not guaranteed, and need your own tuning.
+- **English lyrics do not support melisma** — when one English word spans several notes, the first note goes silent and the pitch drifts; Chinese handles the same shape fine. Use one syllable per note for English for now.
 
 ## Support the project
 
