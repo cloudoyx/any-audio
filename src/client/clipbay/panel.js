@@ -437,9 +437,9 @@ function ProjectShell({ root, projectId, onBack, inputActions, useInput, setting
         `/clipbay/rpp?root=${encodeURIComponent(root)}&project=${encodeURIComponent(projectId)}`,
         { method: 'POST' },
       )
-      setRppNotice({ text: t('已导出到 rpp/，可以使用 REAPER 打开') })
+      setRppNotice({ text: `${t('已导出到 {0} → {1}', data.file, data.dir)}${t('，可以用 REAPER 打开。')}` })
     } catch (caught) {
-      setRppNotice({ tone: 'error', text: `${t('导出 RPP 失败')}：${caught.message}` })
+      setRppNotice({ tone: 'error', text: `${t('导出工程失败')}：${caught.message}` })
     } finally {
       setRppBusy(false)
     }
@@ -706,7 +706,7 @@ function ProjectShell({ root, projectId, onBack, inputActions, useInput, setting
         onClick: () => void exportRpp(),
         disabled: rppBusy,
         title: t('把当前编排导出成 REAPER 工程文件，落在工程的 rpp/ 下。'),
-      }, rppBusy ? t('正在导出…') : t('导出 RPP')),
+      }, rppBusy ? t('正在导出…') : t('导出工程')),
       h(Btn, { onClick: () => setHelpOpen(true) }, t('帮助')),
       // 只有宿主声明了独立设置页才出现。开新标签页是必须的：设置页没有回剪辑台
       // 的入口，当前页跳过去就等于回不来了（2026-12-02）。
@@ -912,7 +912,7 @@ function HelpDrawer({ open, onClose, surface }) {
           item(t('「导出 MIDI」把每个乐器轨单独导成一个 .mid 文件，一轨一个，文件名就是轨道名，落在工程的 midi/ 下。')),
           item(t('MIDI 里只有音符、力度和表情，不带音量、声像、混响这些混音信息——拿到 Cubase、Reaper 里自己挂音源，平衡由你重新决定。')),
           item(t('表情在剪辑台里听不听得到，取决于这一轨的音源：SoundFont 能听到，VST3 音源要看它自己支不支持；MIDI 文件里一定带着。')),
-          item(t('「导出 RPP」把当前编排存成 REAPER 工程文件，落在工程的 rpp/ 下。轨道、片段位置、音量、声像、淡入淡出都在，音源和效果器不跟过去——进了 REAPER 自己挂。')),
+          item(t('「导出工程」把当前编排存成 REAPER 工程文件，落在工程的 rpp/ 下。轨道、片段位置、音量、声像、淡入淡出都在，音源和效果器不跟过去——进了 REAPER 自己挂。')),
         ),
       ),
       // Where the files live belongs in the guide, not in the code: a person who

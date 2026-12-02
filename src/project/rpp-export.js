@@ -254,5 +254,12 @@ export async function exportProjectRpp({ workspaceRoot, projectId, project, look
   await mkdir(dir, { recursive: true })
   const file = join(dir, `${title}.rpp`)
   await writeFile(file, text, 'utf8')
-  return { file: `${RPP_DIR}/${title}.rpp`.replace(/\\/g, '/'), bytes: Buffer.byteLength(text) }
+  // `dir` is the absolute folder, so the panel can say where the file went —
+  // the MIDI export reports its folder the same way, and "rpp/" alone does not
+  // tell anyone where to look.
+  return {
+    file: `${RPP_DIR}/${title}.rpp`.replace(/\\/g, '/'),
+    dir,
+    bytes: Buffer.byteLength(text),
+  }
 }
