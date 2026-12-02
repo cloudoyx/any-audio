@@ -3,6 +3,8 @@ dist/
 dist-codex/
 codex/bridge/public/editor.js
 codex/bridge/public/settings.js
+workbuddy/bridge/public/editor.js
+workbuddy/bridge/public/settings.js
 .venv/
 __pycache__/
 *.pyc
