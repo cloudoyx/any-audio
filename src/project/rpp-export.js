@@ -23,6 +23,39 @@ export const RPP_DIR = 'rpp'
 /** Written into the header verbatim; REAPER only reads it as "last saved by". */
 const REAPER_VERSION = '"7.56/win64"'
 
+/**
+ * Horizontal zoom for the opening view.
+ *
+ * REAPER stores this as pixels per second, which is why an empty project uses a
+ * large number (100) and a long one uses a small number. We do not know the
+ * window width at export time, so we assume a typical arrange width and fit the
+ * whole project into it with a little room to spare — the person can always
+ * scroll out, but opening on an empty hour of timeline is what makes an export
+ * look broken.
+ */
+export const ASSUMED_VIEWPORT_PX = 3000
+
+export function zoomForDuration(durationSec) {
+  const seconds = Number(durationSec)
+  // A project shorter than this still opens on a usable stretch rather than
+  // filling the window with half a second.
+  const span = Math.max(Number.isFinite(seconds) && seconds > 0 ? seconds : 0, 20) * 1.08
+  const zoom = ASSUMED_VIEWPORT_PX / span
+  return Math.max(0.05, Math.min(200, Math.round(zoom * 1e6) / 1e6))
+}
+
+/** Longest clip end, which is what "how long is this project" means here. */
+export function projectDuration(project) {
+  let end = 0
+  for (const track of project?.tracks ?? []) {
+    for (const clip of track?.items ?? []) {
+      const stop = (Number(clip?.startSec) || 0) + Math.max(0, (Number(clip?.outSec) || 0) - (Number(clip?.inSec) || 0))
+      if (Number.isFinite(stop) && stop > end) end = stop
+    }
+  }
+  return end
+}
+
 /** `10^(dB/20)`: RPP stores a multiplier where the clip bay stores decibels. */
 export function dbToGain(db) {
   const value = Number(db)
@@ -54,14 +87,15 @@ export function newGuid() {
 }
 
 /**
- * Present-marker math. `fade` is `[start, length]` and a fade of zero still has
- * to be written as the seven-field line REAPER expects, with the leading flag
- * saying whether there is one at all.
+ * Fade line. Field 1 is the curve type and field 2 is the length in seconds —
+ * there is no separate "has a fade" flag, a fade of zero seconds *is* no fade.
+ * Writing the length into the wrong field is invisible in the file and turns
+ * every fade into nothing.
  */
 function fadeLine(kind, seconds) {
   const length = Number(seconds)
-  if (!Number.isFinite(length) || length <= 0) return `      ${kind} 0 0 0 0 0 0 0`
-  return `      ${kind} 1 0 ${sec(length)} 1 0 0 0`
+  const value = Number.isFinite(length) && length > 0 ? length : 0
+  return `      ${kind} 1 ${sec(value)} 0 1 0 0 0`
 }
 
 /**
@@ -124,7 +158,10 @@ export function trackBlock(track, { fileFor }) {
     '    PLAYOFFS 0 1',
     '    ISBUS 0 0',
     '    BUSCOMP 0 0 0 0 0',
-    '    FREEMODE 2',
+    // No FREEMODE, no FIXEDLANES, no ITEMLANES, no YPOS on the items: that
+    // whole family is REAPER 7's fixed item lanes, and a track without those
+    // lines is an ordinary single-lane track that plays one item after another
+    // — which is exactly what the clip bay is.
     '    SEL 0',
     '    REC 0 0 0 0 0 0 0 0',
     '    TRACKHEIGHT 86 0 1 0 0 0 0',
@@ -134,7 +171,6 @@ export function trackBlock(track, { fileFor }) {
     '    PERF 0',
     '    MIDIOUT -1',
     '    MAINSEND 1 0',
-    '    ITEMLANES 1',
   ]
   for (const clip of track?.items ?? []) {
     const file = fileFor(clip)
@@ -154,6 +190,7 @@ export function trackBlock(track, { fileFor }) {
  */
 export function buildRpp(project, { lookup, sampleRate }) {
   const stamp = Math.floor(Date.now() / 1000)
+  const duration = projectDuration(project)
   const lines = [
     `<REAPER_PROJECT 0.1 ${REAPER_VERSION} ${stamp} 0`,
     '  <NOTES 0 2',
@@ -171,7 +208,7 @@ export function buildRpp(project, { lookup, sampleRate }) {
     '  TIMEMODE 0 5 0 30 0 0 0 0',
     '  PANMODE 3',
     '  CURSOR 0',
-    '  ZOOM 1 0 0',
+    `  ZOOM ${zoomForDuration(duration)} 0 0`,
     '  VZOOMEX 6 0',
     '  USE_REC_CFG 0',
     '  RECMODE 1',

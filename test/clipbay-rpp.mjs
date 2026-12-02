@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url'
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
 
-const { buildRpp, dbToGain, rppString, newGuid, itemBlock, exportProjectRpp } =
+const { buildRpp, dbToGain, rppString, newGuid, itemBlock, exportProjectRpp, zoomForDuration, projectDuration, ASSUMED_VIEWPORT_PX } =
   await import(`file:///${join(root, 'src/project/rpp-export.js').replace(/\\/g, '/')}`)
 
 let passed = 0
@@ -73,11 +73,53 @@ await test('a clip lands at its timeline position with the right length and offs
   assert(/FILE "\.\.\/materials\/mat_x\.wav"/.test(lines), `the source must be relative to the rpp:\n${lines}`)
 })
 
-await test('a fade of zero and a fade of some seconds are different lines', async () => {
+await test('a fade carries its length in the field REAPER reads it from', async () => {
+  // Field 1 is the curve type and field 2 is the length; there is no separate
+  // "has a fade" flag, so a zero-second fade is simply a fade of zero length.
   const none = itemBlock({ startSec: 0, inSec: 0, outSec: 1, fadeInSec: 0, label: 'x' }, { file: 'a.wav' }).join('\n')
-  assert(/FADEIN 0 0 0 0 0 0 0/.test(none), `a zero fade must lead with 0:\n${none}`)
+  assert(/FADEIN 1 0 0 1 0 0 0/.test(none), `a zero fade keeps the length field at 0:\n${none}`)
   const some = itemBlock({ startSec: 0, inSec: 0, outSec: 1, fadeInSec: 0.25, label: 'x' }, { file: 'a.wav' }).join('\n')
-  assert(/FADEIN 1 0 0\.25 1 0 0 0/.test(some), `a real fade must lead with 1 and carry its length:\n${some}`)
+  assert(/FADEIN 1 0\.25 0 1 0 0 0/.test(some), `the length must sit in field 2:\n${some}`)
+})
+
+await test('a plain track carries no lane mode at all', async () => {
+  // FREEMODE / FIXEDLANES / ITEMLANES / YPOS belong to REAPER 7's fixed item
+  // lanes. A track without them is an ordinary single-lane track, which is
+  // what the clip bay is; writing any of them turns on a lane the person then
+  // has to turn off.
+  const text = buildRpp(
+    { name: 'p', tracks: [{ name: 't', items: [{ material: 'a', startSec: 0, inSec: 0, outSec: 1, label: 'x' }] }] },
+    { lookup: () => 'materials/a.wav', sampleRate: 48000 },
+  )
+  for (const field of ['FREEMODE', 'FIXEDLANES', 'ITEMLANES', 'LANENAME', 'LANEREC', 'YPOS']) {
+    assert(!new RegExp(`^\\s*${field} `, 'm').test(text), `${field} must not appear on a plain track`)
+  }
+})
+
+await test('the opening zoom fits the whole project instead of an empty hour', async () => {
+  // REAPER's ZOOM is pixels per second: 1 means a ~3000px window shows 50
+  // minutes, which is what a too-small value looked like in the wild.
+  const twelve = zoomForDuration(12)
+  assert(twelve > 100, `a 12-second project must open close in, got ${twelve}`)
+  const long = zoomForDuration(600)
+  assert(long < twelve, 'a longer project must open further out')
+  // The whole project has to fit, with room to spare but not an empty screen.
+  const shown = ASSUMED_VIEWPORT_PX / twelve
+  assert(shown >= 12, `the project must fit in the opening view, shows ${shown}s of 12s`)
+  assert(shown <= 12 * 3, `a short project must not open on an empty screen, shows ${shown}s of 12s`)
+  // Nothing to place yet must still open on something usable, not on 0 or NaN.
+  const empty = zoomForDuration(0)
+  assert(Number.isFinite(empty) && empty > 0, `an empty project still needs a sane zoom, got ${empty}`)
+})
+
+await test('project duration is the furthest clip end, not the last track length', async () => {
+  assertEqual(projectDuration({ tracks: [] }), 0, 'no tracks means nothing to show')
+  assertEqual(
+    projectDuration({ tracks: [{ items: [{ startSec: 0, inSec: 0, outSec: 3 }] }, { items: [{ startSec: 10, inSec: 2, outSec: 5 }] }] }),
+    13,
+    'the clip that ends last decides the length',
+  )
+  assertEqual(projectDuration({ tracks: [{ items: [{ startSec: 4, inSec: 1, outSec: 1 }] }] }), 4, 'a zero-length clip still sits at its position')
 })
 
 await test('every track block is closed and carries its own id', async () => {
