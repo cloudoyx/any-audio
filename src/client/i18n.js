@@ -424,7 +424,7 @@ export const EN = {
   '在新标签页打开设置页，剪辑台保持不动。': 'Opens Settings in a new tab and leaves the clip bay where it is.',
   '导出工程': 'Export project',
   '导出工程失败': 'Project export failed',
-  '已导出到 {0} → {1}': 'Exported to {0} → {1}',
+  '已导出 1 个 RPP 文件 → {0}': 'Exported 1 RPP file → {0}',
   '，可以用 REAPER 打开。': ' — you can open it in REAPER.',
   '把当前编排导出成 REAPER 工程文件，落在工程的 rpp/ 下。': 'Writes the current arrangement as a REAPER project into the project’s rpp/ folder.',
   '「导出工程」把当前编排存成 REAPER 工程文件，落在工程的 rpp/ 下。轨道、片段位置、音量、声像、淡入淡出都在，音源和效果器不跟过去——进了 REAPER 自己挂。': '“Export project” writes the current arrangement as a REAPER project into the project’s rpp/ folder. Tracks, clip positions, volume, pan and fades come along; instruments and effects do not — load your own once you are in REAPER.',

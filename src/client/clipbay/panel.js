@@ -437,7 +437,7 @@ function ProjectShell({ root, projectId, onBack, inputActions, useInput, setting
         `/clipbay/rpp?root=${encodeURIComponent(root)}&project=${encodeURIComponent(projectId)}`,
         { method: 'POST' },
       )
-      setRppNotice({ text: `${t('已导出到 {0} → {1}', data.file, data.dir)}${t('，可以用 REAPER 打开。')}` })
+      setRppNotice({ text: `${t('已导出 1 个 RPP 文件 → {0}', data.dir)}${t('，可以用 REAPER 打开。')}` })
     } catch (caught) {
       setRppNotice({ tone: 'error', text: `${t('导出工程失败')}：${caught.message}` })
     } finally {
