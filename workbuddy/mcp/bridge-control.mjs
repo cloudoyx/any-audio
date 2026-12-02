@@ -10,7 +10,8 @@ import { fileURLToPath } from 'node:url';
 import { readAddressFile } from '../bridge/address.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const BRIDGE_CANDIDATES = [path.join(HERE, '..', 'bridge', 'main.mjs'), path.join(HERE, '..', 'bridge', 'bridge-bundle.mjs')];
+// 打包后只有单文件版能跑（node_modules 已删），所以优先用它；开发态没有这个文件，自然回落到 main.mjs。
+const BRIDGE_CANDIDATES = [path.join(HERE, '..', 'bridge', 'bridge-bundle.mjs'), path.join(HERE, '..', 'bridge', 'main.mjs')];
 const BRIDGE_MAIN = BRIDGE_CANDIDATES.find((file) => existsSync(file)) ?? BRIDGE_CANDIDATES[0];
 const LOCK_NAME = 'start.lock';
 const LAUNCHER_LOG = 'launcher.log';
