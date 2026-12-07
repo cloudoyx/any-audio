@@ -14,6 +14,13 @@ export const CONFIG_VERSION = 1
 
 export const DEFAULTS = {
   version: CONFIG_VERSION,
+  tools: {
+    music: true,
+    sfx: true,
+    tts: true,
+    sing: true,
+    sources: true,
+  },
   ui: {
     language: 'auto',
     onboardedVersion: 0,
@@ -88,6 +95,7 @@ const EDGE_VOICES = [
   'en-US-AriaNeural', 'en-US-JennyNeural', 'en-US-GuyNeural',
   'ja-JP-NanamiNeural',
 ]
+const TOOL_IDS = ['music', 'sfx', 'tts', 'sing', 'sources']
 export const TTS_PROVIDER_IDS = PROVIDERS
 export { EDGE_VOICES }
 
@@ -152,6 +160,20 @@ export function normalizeConfig(input) {
   const issues = []
   const raw = isPlainObject(input) ? input : {}
   if (!isPlainObject(input)) issues.push('config is not a JSON object; defaults are used')
+
+  const toolsRaw = isPlainObject(raw.tools) ? raw.tools : {}
+  const tools = {}
+  for (const id of TOOL_IDS) {
+    const value = toolsRaw[id]
+    if (value === undefined) {
+      tools[id] = true
+    } else if (typeof value === 'boolean') {
+      tools[id] = value
+    } else {
+      issues.push(`tools.${id} must be a boolean; using true`)
+      tools[id] = true
+    }
+  }
 
   const uiRaw = isPlainObject(raw.ui) ? raw.ui : {}
   const language = UI_LANGUAGES.includes(uiRaw.language) ? uiRaw.language : DEFAULTS.ui.language
@@ -259,6 +281,7 @@ export function normalizeConfig(input) {
     issues,
     config: {
       version: CONFIG_VERSION,
+      tools,
       ui: {
         language,
         onboardedVersion,

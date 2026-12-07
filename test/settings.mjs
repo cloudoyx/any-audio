@@ -200,6 +200,17 @@ server.listen(0, '127.0.0.1', async () => {
     assert(saved.config.music.sampleRate === 8000, 'sampleRate must clamp')
   })
 
+  await step('tool switches round-trip and a non-boolean falls back to true', async () => {
+    const saved = await post('/config', { patch: { tools: { tts: false, sing: 'no' } } })
+    assert(saved.ok, saved.error)
+    assert(saved.config.tools.tts === false, 'tts switch not saved')
+    assert(saved.config.tools.sing === true, 'a non-boolean switch must fall back to true')
+    assert(saved.config.tools.music === true, 'an omitted switch must stay enabled')
+    assert(saved.config.tools.project === undefined, 'there must be no project switch')
+    const again = await get('/state')
+    assert(again.config.tools.tts === false, 'tts switch not persisted')
+  })
+
   await step('config reset restores defaults', async () => {
     const reset = await post('/config/reset', {})
     assert(reset.ok, reset.error)

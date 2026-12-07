@@ -716,6 +716,6 @@ export const musicToolDefinition = finalizeTool({
   },
 })
 
-export function registerMusicTool(ctx) {
-  ctx.tools.register(musicToolDefinition)
+export function registerMusicTool(ctx, options = {}) {
+  ctx.tools.register(musicToolDefinition, options)
 }

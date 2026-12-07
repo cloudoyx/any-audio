@@ -274,6 +274,6 @@ export const singToolDefinition = finalizeTool({
   },
 })
 
-export function registerSingTool(ctx) {
-  ctx.tools.register(singToolDefinition)
+export function registerSingTool(ctx, options = {}) {
+  ctx.tools.register(singToolDefinition, options)
 }

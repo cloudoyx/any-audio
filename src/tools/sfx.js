@@ -818,6 +818,6 @@ export const sfxToolDefinition = finalizeTool({
   },
 })
 
-export function registerSfxTool(ctx) {
-  ctx.tools.register(sfxToolDefinition)
+export function registerSfxTool(ctx, options = {}) {
+  ctx.tools.register(sfxToolDefinition, options)
 }

@@ -34,7 +34,7 @@ const mod = entry.factory((id) => {
   throw new Error(`unexpected require(${JSON.stringify(id)})`)
 })
 
-const { FontsTab, FxLibTab, TtsTab, SingingTab, Guide, NarrationStep, SingingStep, VoicebankDownloadLinks, VOICEBANK_SOURCES, installVoicebankZip, ONBOARDING_VERSION, onboardedVersion, primeOnboardingConfig, primeOnboardingTts } = mod.__test
+const { FontsTab, FxLibTab, TtsTab, SingingTab, AdvancedTab, ToolSwitches, Guide, NarrationStep, SingingStep, VoicebankDownloadLinks, VOICEBANK_SOURCES, installVoicebankZip, ONBOARDING_VERSION, onboardedVersion, primeOnboardingConfig, primeOnboardingTts } = mod.__test
 const { jobFailure, setLanguage } = mod.__test
 
 // The page renders in the machine's language by default, and a CI runner is
@@ -631,6 +631,48 @@ step('the diagnostics tab is gone and its actions live under Advanced', () => {
   assert.ok(!source.includes('诊断'), 'the diagnostics tab must be gone')
   assert.ok(source.includes('重新播放引导'), 'replay must still be reachable')
   assert.ok(source.includes('音源搜索目录'), 'the font folders must still be reachable')
+})
+
+step('the advanced tab shows five tool switches that save on their own', () => {
+  const state = { config: { tools: { music: true, sfx: true, tts: false, sing: false, sources: true } } }
+  const tree = ToolSwitches({ state, reload: () => {}, notify: () => {} })
+  const labels = []
+  walk(tree, (element) => { if (typeof element.props?.label === 'string') labels.push(element.props.label) })
+  for (const label of ['音乐（anyaudio_music）', '音效（anyaudio_sfx）', '配音（anyaudio_tts）', '唱歌（anyaudio_sing）', '音源（anyaudio_sources）']) {
+    assert.ok(labels.includes(label), `the switch for ${label} is missing`)
+  }
+  assert.ok(!labels.some((label) => label.includes('project')), 'there must be no project switch')
+  const checkboxes = []
+  const collect = (element) => {
+    if (typeof element?.type === 'function') {
+      try {
+        const rendered = element.type(element.props)
+        const inputs = []
+        const findInputs = (node) => {
+          if (Array.isArray(node)) { node.forEach(findInputs); return }
+          if (!node || typeof node !== 'object') return
+          if (node.type === 'input' && node.props?.type === 'checkbox') inputs.push(node)
+          if (node.children) findInputs(node.children)
+        }
+        findInputs(rendered)
+        checkboxes.push(...inputs)
+      } catch { /* a component may need hooks */ }
+    }
+  }
+  walk(tree, collect)
+  assert.equal(checkboxes.length, 5, `expected five switches, got ${checkboxes.length}`)
+  assert.deepEqual(checkboxes.map((box) => box.props.checked), [true, true, false, false, true])
+  assert.equal(typeof checkboxes[2].props.onChange, 'function', 'a toggle must save immediately')
+
+  const settingsSource = readFileSync(join(root, 'src', 'client', 'settings.js'), 'utf8')
+  assert.ok(/api\('\/config', \{ method: 'POST', body: \{ patch: \{ tools: \{ \[id\]: checked \} \} \} \}\)/.test(settingsSource), 'a toggle must patch only the tools section')
+
+  const advanced = AdvancedTab({ state: { ...state, fonts: { directories: [] } }, reload: () => {}, notify: () => {} })
+  let hasSwitches = false
+  walk(advanced, (element) => { if (element.type === ToolSwitches) hasSwitches = true })
+  assert.ok(hasSwitches, 'the switches must live inside the Advanced tab')
+  assert.ok(findClickable(advanced, '保存'), 'the raw JSON card keeps its own save button')
+  assert.equal(findClickable(tree, '保存'), null, 'the tool block must not add a second save button')
 })
 
 step('the narration page is one engine picker, one voice picker and a default line', () => {
