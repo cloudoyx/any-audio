@@ -1481,7 +1481,9 @@ await test('a disabled tool carries a when condition that hides it', async () =>
   assert(typeof when === 'function', 'a registered tool must carry a when condition')
   assert(await when({}) === false, 'sing should be hidden when its switch is off')
   assert(await toolOptions.get('anyaudio_music').when({}) === true, 'music stays visible')
-  assert(await toolOptions.get('anyaudio_project').when({}) === true, 'project is always visible')
+  // The project carries no `when` at all: it has no switch, and the tools that
+  // need a projectId break if it can ever disappear.
+  assert(toolOptions.get('anyaudio_project').when === undefined, 'project registers unconditionally, with no when')
 
   // The prompt must shrink in step with the tool list.
   const { apply } = await import('../src/index.js')
@@ -1501,9 +1503,14 @@ await test('a failed config read keeps the tool visible', async () => {
   const previous = process.env.ANYAUDIO_CONFIG
   process.env.ANYAUDIO_CONFIG = join(tmpDir, 'missing-dir', 'config.json')
   try {
-    for (const name of ['anyaudio_music', 'anyaudio_sfx', 'anyaudio_tts', 'anyaudio_sing', 'anyaudio_sources', 'anyaudio_project']) {
-      assert(await toolOptions.get(name).when({}) === true, `${name} must fail open when config cannot be read`)
+    // The five switchable tools must all fail open; project has no `when`, so it
+    // is registered whatever the config says.
+    for (const name of ['anyaudio_music', 'anyaudio_sfx', 'anyaudio_tts', 'anyaudio_sing', 'anyaudio_sources']) {
+      const when = toolOptions.get(name).when
+      assert(typeof when === 'function', `${name} must carry a when condition`)
+      assert(when({}) === true, `${name} must fail open when config cannot be read`)
     }
+    assert(toolOptions.get('anyaudio_project').when === undefined, 'project never depends on config')
   } finally {
     process.env.ANYAUDIO_CONFIG = previous
   }

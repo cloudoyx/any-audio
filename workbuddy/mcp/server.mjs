@@ -4,7 +4,7 @@ import '../home.mjs';
 import { createInterface } from 'node:readline';
 import { TOOLS } from './tools.mjs';
 import { engineTools } from './engine-tools.mjs';
-import { filterEnabledTools, readToolSwitchesSync } from '../../src/tools/switches.js';
+import { enabledTools, isToolNameEnabled, readToolSwitches } from '../../src/tools/switches.js';
 
 const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
 const TOOL_LIST = [...TOOLS, ...engineTools()];
@@ -14,15 +14,14 @@ const TOOL_LIST = [...TOOLS, ...engineTools()];
  *
  * The MCP hosts have no per-step activation mechanism, so the switches are read
  * here instead: a tool the person switched off is left out of `tools/list`,
- * which is what keeps it out of the model's context. A failed config read keeps
- * every tool — the server must never go dark because a file could not be read.
+ * which is what keeps it out of the model's context. The rules come from
+ * src/tools/switches.js — the same ones DSH applies through `when`.
  *
  * Synchronous on purpose: `tools/list` is answered inside one JSON-RPC turn, and
  * answering it from a Promise left the client with an empty tool list.
  */
 function visibleTools() {
-  const { config } = readToolSwitchesSync();
-  return filterEnabledTools(TOOL_LIST, config);
+  return enabledTools(TOOL_LIST);
 }
 
 function send(message) {
@@ -39,8 +38,7 @@ async function callTool(name, args) {
   // A switched-off tool is still callable by name, so say why instead of
   // running it: the person turned it off, and the model has to be told once
   // rather than retry against a tool it cannot see.
-  const { config } = readToolSwitchesSync();
-  if (config && !filterEnabledTools([tool], config).length) {
+  if (!isToolNameEnabled(readToolSwitches(), name)) {
     return {
       content: [{
         type: 'text',

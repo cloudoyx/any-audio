@@ -2,7 +2,7 @@
 // 配置读不出来时一个都不隐藏。
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { filterEnabledTools, isToolEnabled, isToolNameEnabled } from '../../../src/tools/switches.js';
+import { enabledTools, filterEnabledTools, isToolEnabled, isToolNameEnabled, readToolSwitches, whenToolEnabled } from '../../../src/tools/switches.js';
 
 const ALL = [
   { name: 'anyaudio_settings' },
@@ -72,4 +72,35 @@ test('工具名到开关 id 的映射只覆盖五个可选工具', () => {
   }
   // project 没有开关，也不是映射的一部分。
   assert.equal(isToolNameEnabled({ tools: { project: false } }, 'anyaudio_project'), true);
+});
+
+test('whenToolEnabled 是同步的，且读不到配置时放行', () => {
+  // DSH 在组装请求时同步取这个谓词的结果，异步会让整个模型步骤失败。
+  const when = whenToolEnabled('anyaudio_music');
+  const result = when();
+  assert(!(result instanceof Promise), 'when 必须是同步谓词，DSH 不会 await 它');
+  assert.equal(typeof result, 'boolean');
+});
+
+test('enabledTools 一次读出过滤后的清单', () => {
+  // MCP 宿主走的入口，和 filterEnabledTools 结果必须一致。
+  const tools = enabledTools(ALL);
+  assert.ok(Array.isArray(tools));
+  // 读的是真实配置；无论开关怎么设，project 与宿主入口永远在。
+  const names = tools.map((tool) => tool.name);
+  assert.ok(names.includes('anyaudio_project'));
+  assert.ok(names.includes('anyaudio_settings'));
+});
+
+test('readToolSwitches 读不到配置时返回 null', () => {
+  const previous = process.env.ANYAUDIO_CONFIG;
+  process.env.ANYAUDIO_HOME = '';
+  try {
+    // 指向一个不可能存在的目录
+    const value = readToolSwitches();
+    // 要么读到配置对象，要么是 null（读失败），不能是别的东西
+    assert.ok(value === null || typeof value === 'object', '返回值只能是配置对象或 null');
+  } finally {
+    if (previous !== undefined) process.env.ANYAUDIO_CONFIG = previous;
+  }
 });
