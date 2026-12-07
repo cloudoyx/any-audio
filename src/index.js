@@ -4,6 +4,7 @@ import { registerAnyAudioRoutes } from './host/routes.js'
 import { registerTimelineExpansion } from './host/timeline-ref.js'
 import { registerAllTools } from './tools/index.js'
 import { setCredentialResolver } from './tools/tts.js'
+import { setTtsHostServices } from './audio/tts-providers.js'
 import { setSfxHostServices } from './tools/sfx.js'
 import { setWorkingDirectoryService } from './tools/shared.js'
 
@@ -196,6 +197,7 @@ export function apply(ctx, config = {}) {
           const { dispose } = registerAnyAudioRoutes(ctx, { log })
           if (typeof ctx.effect === 'function' && typeof dispose === 'function') ctx.effect(() => dispose, 'any-audio: settings routes')
         }
+        setTtsHostServices({ supportedProviders: null })
         setCredentialResolver(async (ref) => {
           const credentials = safeGet(ctx, 'credentials')
           if (!credentials?.resolve) return null

@@ -6,7 +6,6 @@ import { enabledTools, filterEnabledTools, isToolEnabled, isToolNameEnabled, rea
 
 const ALL = [
   { name: 'anyaudio_settings' },
-  { name: 'anyaudio_generate_voice' },
   { name: 'anyaudio_open_editor' },
   { name: 'anyaudio_music' },
   { name: 'anyaudio_sfx' },
@@ -31,10 +30,9 @@ test('关掉的工具不出现在清单里', () => {
 test('project 与宿主专属入口不受开关影响', () => {
   const config = { tools: { music: false, sfx: false, tts: false, sing: false, sources: false } };
   const visible = names(filterEnabledTools(ALL, config));
-  // 五个都关了，剩下的就是永远在的那四个。
+  // 五个都关了，剩下的就是永远在的那三个。
   assert.deepEqual(visible, [
     'anyaudio_settings',
-    'anyaudio_generate_voice',
     'anyaudio_open_editor',
     'anyaudio_project',
   ]);

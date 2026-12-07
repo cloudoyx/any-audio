@@ -1,6 +1,6 @@
 {
   "name": "anyaudio",
-  "version": "0.6.1-local.1",
+  "version": "0.6.1-local.3",
   "description": "AnyAudio：和 Agent 一起做音频。配音、音乐、音效、歌声都落进一份可编辑的多轨剪辑台，人在浏览器里改，Agent 读回同一份工程继续改。",
   "author": { "name": "AnyAudio" },
   "license": "MIT",

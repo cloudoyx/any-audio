@@ -1,13 +1,15 @@
-// 把 DSH 那四个工具原样接进来：它们的定义就是 {name, description, parameters, execute}，
+// 把 DSH 的工具原样接进来：它们的定义就是 {name, description, parameters, execute}，
 // 区别只在"工作空间从哪来"——DSH 从宿主会话取，这里从参数取。
 import { musicToolDefinition } from '../../src/tools/music.js';
 import { sfxToolDefinition } from '../../src/tools/sfx.js';
 import { singToolDefinition } from '../../src/tools/sing.js';
 import { sourcesToolDefinition } from '../../src/tools/sources.js';
 import { projectToolDefinition } from '../../src/tools/project.js';
+import { ttsToolDefinition } from '../../src/tools/tts.js';
 import { readiness } from './readiness.mjs';
 import { ensureBridge } from './bridge-control.mjs';
 import { collectReminders } from './reminders.mjs';
+import { ttsFailureResponse } from '../../src/audio/tts-providers.js';
 import path from 'node:path';
 
 const DEFINITIONS = [
@@ -16,6 +18,7 @@ const DEFINITIONS = [
   { definition: sfxToolDefinition, engine: null },
   { definition: singToolDefinition, engine: 'singing' },
   { definition: sourcesToolDefinition, engine: null },
+  { definition: ttsToolDefinition, engine: null },
 ];
 
 // 这两样没有兜底：缺了就真的做不了。
@@ -33,8 +36,8 @@ const MISSING = {
 // 缺资源时怎么回话：只给设置页链接，替用户装或问"要不要装"都不对。
 const NEXT = '把 settingsUrl 作为可点击链接发给用户，请他自己在设置页里安装或配置后再继续；不要代为安装，不要弹出"是否同意安装"的选项，也不要先写谱或做别的前置工作。';
 
-// 工具描述里就把顺序钉死：先看环境，缺了先给链接，再谈创作。
-const PREFLIGHT = '开工前先调用 anyaudio_settings 检查环境（音源 / 音效库 / 歌声运行时）。缺资源时把返回的 settingsUrl 当链接给用户，让用户自己去设置页配置；不要先写谱、不要代为安装、不要问"是否同意安装"。 ';
+// 开工前先看环境，缺了只给设置页链接，不替用户装或改配置。
+const PREFLIGHT = '开工前先调用 anyaudio_settings 检查环境（配音 / 音源 / 音效库 / 歌声运行时）。缺资源时把返回的 settingsUrl 当链接给用户，让用户自己去设置页配置；不要先写谱、不要代为安装、不要问"是否同意安装"。 ';
 
 function withWorkspace(parameters) {
   const base = parameters && typeof parameters === 'object' ? parameters : { type: 'object', properties: {} };
@@ -78,6 +81,28 @@ export function engineTools() {
         };
       }
 
+      // 配音的失败条件由引擎层统一判定：宿主不支持 / 缺密钥 / 音色归属错误，
+      // 各自给出 code/message，且只给设置页链接。engine 必须留 null，
+      // 否则会掉进没有 tts 项的 MISSING 表，门禁也会在参数解析前拦死 Edge。
+      if (definition.name === 'anyaudio_tts') {
+        const ready = await readiness();
+        const item = ready.items.tts;
+        if (item?.unavailable) {
+          return {
+            ...ttsFailureResponse('unsupported', { provider: ready.provider }),
+            next: '把 settingsUrl 作为可点击链接发给用户，请他自己在设置页换引擎；不要代为修改配置。',
+            settingsUrl: await settingsLink(root),
+          };
+        }
+        if (item?.state === 'missing') {
+          return {
+            ...ttsFailureResponse('missing_key', { provider: ready.provider }),
+            next: '把 settingsUrl 作为可点击链接发给用户，请他自己在设置页填密钥；不要代为修改配置。',
+            settingsUrl: await settingsLink(root),
+          };
+        }
+      }
+
       // 硬缺失：缺环境就别让它崩在渲染里，直接说缺什么、去哪配。
       if (engine) {
         const ready = await readiness();
@@ -87,6 +112,10 @@ export function engineTools() {
       }
 
       const result = await definition.execute(args, { agent: { workspaceRoot: root } });
+      // 音色归属错误在引擎层判定（DSH 没有设置页 URL）；MCP 宿主补上链接。
+      if (definition.name === 'anyaudio_tts' && result && result.ok === false && !result.settingsUrl) {
+        result.settingsUrl = await settingsLink(root);
+      }
       const reminders = await collectReminders(root, ['tts', 'sfx']);
       if (reminders.length > 0 && result && typeof result === 'object') result.reminders = reminders;
       return result;

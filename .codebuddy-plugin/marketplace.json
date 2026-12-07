@@ -4,7 +4,7 @@
   "plugins": [
     {
       "name": "anyaudio",
-      "version": "0.6.1-local.1",
+      "version": "0.6.1-local.3",
       "source": "./dist/anyaudio",
       "description": "AnyAudio 音频工作台：生成音频并放进可编辑的多轨剪辑台，人在浏览器里改，Agent 读回同一份工程。"
     }

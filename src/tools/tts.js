@@ -1,7 +1,7 @@
 import { mkdir, rm } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { readConfig } from '../config.js'
-import { EDGE_VOICES, MIMO_VOICES, DEEPSEEK_VOICES, TTS_PROVIDERS, deepSeekIgnoredControls, providerInfo, resolveVoice, synthesizeSpeech, voiceDisplayName } from '../audio/tts-providers.js'
+import { EDGE_VOICES, MIMO_VOICES, DEEPSEEK_VOICES, TTS_PROVIDERS, TTS_FAILURE, deepSeekIgnoredControls, describeTtsFailure, providerForVoice, providerInfo, resolveTtsCredential, resolveVoice, setTtsHostServices, synthesizeSpeech, ttsProvidersForHost, voiceDisplayName, VoiceProviderMismatch } from '../audio/tts-providers.js'
 import { encodeWav, peakOf, rmsOf, toDb } from '../audio/wav.js'
 import { attachMaterialFile } from '../project/attach.js'
 import { projectDir } from '../project/paths.js'
@@ -12,18 +12,22 @@ let credentialResolver = null
 /** Wired by the plugin; tests can inject their own resolver. */
 export function setCredentialResolver(resolver) {
   credentialResolver = resolver
+  // The engine reads host credentials through this shared service so DSH and
+  // both MCP hosts use exactly the same path, including the `{ value }` shape.
+  setTtsHostServices({ credentialResolver: resolver })
 }
 
 async function resolveProviderKey(ref, envName) {
   const env = process.env[envName]
   if (env && env.trim()) return env.trim()
-  if (!credentialResolver) return null
-  try {
-    const resolved = await credentialResolver(ref)
-    return resolved?.value ?? null
-  } catch {
-    return null
+  if (credentialResolver) {
+    try {
+      const resolved = await credentialResolver(ref)
+      const value = resolved?.value ?? null
+      if (value) return value
+    } catch {}
   }
+  return resolveTtsCredential(ref)
 }
 
 async function resolveMimoKey() {
@@ -159,11 +163,16 @@ function styleFromLegacy({ rate, pitch }) {
  */
 export function resolveProviders(items, fallbackProvider, { explicitFallback = false } = {}) {
   const switches = []
+  const offered = new Set(ttsProvidersForHost())
   for (const item of items) {
     const named = item.provider !== undefined && item.provider !== null && String(item.provider).trim() !== ''
     const chosen = String(named ? item.provider : fallbackProvider)
     if (!providerInfo(chosen)) {
       throw new Error(`unknown TTS provider "${chosen}"; use ${Object.keys(TTS_PROVIDERS).join(' or ')}`)
+    }
+    if (!offered.has(chosen)) {
+      const failure = describeTtsFailure(TTS_FAILURE.unsupported, { provider: chosen })
+      throw Object.assign(new Error(failure.message), { ok: false, ...failure })
     }
     item.provider = chosen
     const wanted = typeof item.voice === 'string' ? item.voice.trim() : ''
@@ -256,7 +265,25 @@ export const ttsToolDefinition = finalizeTool({
     const items = resolveItems(args)
     if (items.length === 1 && !items[0].text) throw new Error('anyaudio_tts needs "text" or a non-empty "items" array')
 
-    const { switches } = resolveProviders(items, provider, { explicitFallback: args.provider !== undefined && args.provider !== null })
+    let resolution
+    try {
+      resolution = resolveProviders(items, provider, { explicitFallback: args.provider !== undefined && args.provider !== null })
+    } catch (error) {
+      if (error instanceof VoiceProviderMismatch) {
+        const voice = (items.find((item) => item.voice?.trim())?.voice ?? '').trim()
+        const failure = describeTtsFailure(TTS_FAILURE.voiceMismatch, {
+          voice,
+          voiceProvider: providerForVoice(voice),
+        })
+        return { ok: false, ...failure }
+      }
+      if (error.ok === false && error.code && error.message && error.next) {
+        return error
+      }
+      throw error
+    }
+    const { switches } = resolution
+    const offered = new Set(ttsProvidersForHost())
     const needsMimoKey = items.some((item) => item.provider === 'mimo' && item.text)
     const mimoKey = needsMimoKey ? await resolveMimoKey() : null
     const needsDeepSeekKey = items.some((item) => item.provider === 'deepseek' && item.text)
@@ -274,6 +301,11 @@ export const ttsToolDefinition = finalizeTool({
       const label = items.length > 1 ? `item #${index + 1}` : 'text'
       const itemProvider = item.provider
       const itemInfo = providerInfo(itemProvider)
+      if (!offered.has(itemProvider)) {
+        const failure = describeTtsFailure(TTS_FAILURE.unsupported, { provider: itemProvider })
+        warnings.push(`${label}: ${failure.message} ${failure.next}`)
+        continue
+      }
       if (!item.text) {
         warnings.push(`${label} has no text and was skipped`)
         continue
@@ -281,11 +313,13 @@ export const ttsToolDefinition = finalizeTool({
       if (itemProvider === 'mimo' && !mimoKey) {
         // One item asking for an engine it cannot reach must not sink the batch:
         // report it and keep synthesising the rest.
-        warnings.push(`${label} (mimo) was skipped: MiMo TTS needs an API key. Save one in Settings → AnyAudio (stored in the DSH credential store) or set MIMO_API_KEY. This plugin supports normal Open Platform API keys, not Token Plan keys.`)
+        const failure = describeTtsFailure(TTS_FAILURE.missingKey, { provider: 'MiMo' })
+        warnings.push(`${label}: ${failure.message} ${failure.next}`)
         continue
       }
       if (itemProvider === 'deepseek' && !deepseekKey) {
-        warnings.push(`${label} (deepseek) was skipped: DeepSeek TTS uses the account DSH signs in with, and none was found on this machine. Sign in to DSH with a DeepSeek account, or set DEEPSEEK_API_KEY.`)
+        const failure = describeTtsFailure(TTS_FAILURE.missingKey, { provider: 'DeepSeek' })
+        warnings.push(`${label}: ${failure.message} ${failure.next}`)
         continue
       }
       if (item.text.length > 4000) warnings.push(`${label}: ${item.text.length} characters — the service may truncate long input`)

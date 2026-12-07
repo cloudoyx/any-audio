@@ -5,6 +5,17 @@ import { createInterface } from 'node:readline';
 import { TOOLS } from './tools.mjs';
 import { engineTools } from './engine-tools.mjs';
 import { enabledTools, isToolNameEnabled, readToolSwitches } from '../../src/tools/switches.js';
+import { setCredentialResolver } from '../../src/tools/tts.js';
+import { setTtsHostServices } from '../../src/audio/tts-providers.js';
+import { HOST_CAPABILITIES } from '../capabilities.mjs';
+import { getCredential } from '../credentials.mjs';
+
+// 宿主能力只回答两件事：支持哪些配音引擎、密钥从哪读。判定与文案在引擎层。
+setTtsHostServices({ supportedProviders: HOST_CAPABILITIES.ttsProviders });
+setCredentialResolver(async (ref) => {
+  const value = await getCredential(ref);
+  return value ? { value } : null;
+});
 
 const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
 const TOOL_LIST = [...TOOLS, ...engineTools()];
