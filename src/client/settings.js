@@ -1434,6 +1434,32 @@ function FxLibTab({ state, reload, notify }) {
   )
 }
 
+const TOOL_SWITCHES = [
+  { id: 'music', label: () => t('音乐（anyaudio_music）'), desc: () => t('模型可用乐谱生成音乐') },
+  { id: 'sfx', label: () => t('音效（anyaudio_sfx）'), desc: () => t('本地音效库 + 线上 CC0 回退；已装的音效包不会删除，重新打开即可使用') },
+  { id: 'tts', label: () => t('配音（anyaudio_tts）'), desc: () => t('关闭后模型不再配音；已生成的配音不会删除') },
+  { id: 'sing', label: () => t('唱歌（anyaudio_sing）'), desc: () => t('关闭后模型不再唱歌；已装的声库不会删除') },
+  { id: 'sources', label: () => t('音源（anyaudio_sources）'), desc: () => t('查询与安装音源；关闭后需到设置页安装音源') },
+]
+
+function ToolSwitches({ state, reload, notify }) {
+  const values = state?.config?.tools || {}
+  async function toggle(id, checked) {
+    try {
+      await api('/config', { method: 'POST', body: { patch: { tools: { [id]: checked } } } })
+      await reload()
+    } catch (error) {
+      notify(error.message, 'error')
+    }
+  }
+  return h(Card, { title: t('工具开关'), desc: t('关掉用不上的工具，模型就看不到它，也不再为它占用上下文。下一轮对话生效。') },
+    TOOL_SWITCHES.map(item => h('div', { key: item.id, style: { ...S.row, alignItems: 'flex-start', flexDirection: 'column', gap: 2, marginBottom: 8 } },
+      h(Switch, { checked: values[item.id] !== false, onChange: checked => void toggle(item.id, checked), label: item.label(), title: item.desc() }),
+      h('span', { style: S.desc }, item.desc()),
+    )),
+  )
+}
+
 function AdvancedTab({ state, reload, notify }) {
   const [text, setText] = useState('')
   const [busy, setBusy] = useState('')
@@ -1484,6 +1510,7 @@ function AdvancedTab({ state, reload, notify }) {
     }
   }
   return h(Fragment, null,
+    h(ToolSwitches, { state, reload, notify }),
     h(Card, { title: t('高级：原始配置'), desc: t('整个配置文件就是这一份 JSON，机器上所有 profile 共用。未知字段会在保存时被丢弃。') },
       h('textarea', { value: text, onChange: event => setText(event.target.value), rows: 18, style: { ...S.input, resize: 'vertical', fontFamily: 'ui-monospace, Consolas, monospace', fontSize: 12 } }),
       h('div', { style: S.row },
@@ -1597,4 +1624,4 @@ function Page() {
   )
 }
 
-export { Page, FontsTab, FxLibTab, TtsTab, SingingTab }
+export { Page, FontsTab, FxLibTab, TtsTab, SingingTab, AdvancedTab, ToolSwitches }

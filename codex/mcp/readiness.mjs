@@ -93,7 +93,7 @@ export async function readiness() {
   let ttsState = 'ready';
   let ttsUnavailable = false;
   if (!providerOffered(provider)) {
-    // 配置里选的是这个宿主不提供的引擎（例如这个宿主不提供的引擎）。
+    // 配置里选的是这个宿主不提供的引擎（例如 WorkBuddy 的 DeepSeek）。
     ttsState = 'missing';
     ttsUnavailable = true;
   } else if (provider !== 'edge') {

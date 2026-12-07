@@ -117,6 +117,90 @@ export function voicesOf(providerId) {
 export class VoiceProviderMismatch extends Error {}
 
 /**
+ * Host hooks for TTS availability, credentials and user-facing failures.
+ *
+ * The synthesis path itself stays host-agnostic. A host only answers two
+ * questions — which engines it offers and where a key comes from — while the
+ * three user-facing failure cases are decided here, once, for all three hosts.
+ */
+let hostTtsServices = {
+  supportedProviders: null, // null = every engine above is available
+  credentialResolver: null,
+}
+
+export function setTtsHostServices(services = {}) {
+  hostTtsServices = { ...hostTtsServices, ...services }
+}
+
+export function resetTtsHostServices() {
+  hostTtsServices = { supportedProviders: null, credentialResolver: null }
+}
+
+export function ttsProvidersForHost() {
+  const all = Object.keys(TTS_PROVIDERS)
+  const supported = hostTtsServices.supportedProviders
+  if (!Array.isArray(supported)) return all
+  return all.filter((id) => supported.includes(id))
+}
+
+export const TTS_FAILURE = {
+  unsupported: 'unsupported',
+  missingKey: 'missing_key',
+  voiceMismatch: 'voice_mismatch',
+}
+
+const SETTINGS_HINT = '请到设置页（Settings → AnyAudio）修改配音配置后再继续。'
+const SETTINGS_URL = '/settings'
+
+/** Only point at the settings page; never ask the model to change config for the person. */
+export function ttsFailureResponse(kind, detail = {}) {
+  const failure = describeTtsFailure(kind, detail)
+  return failure ? { ok: false, ...failure, settingsUrl: SETTINGS_URL } : null
+}
+
+/**
+ * Classify the three preflight failures a host can hit. Kept here so DSH and
+ * both MCP hosts say the same thing for the same condition.
+ */
+export function describeTtsFailure(kind, detail = {}) {
+  const provider = detail.provider ? String(detail.provider) : ''
+  const voice = detail.voice ? String(detail.voice) : ''
+  if (kind === TTS_FAILURE.unsupported) {
+    return {
+      code: 'tts_provider_unavailable',
+      message: `当前配音引擎${provider ? `「${provider}」` : ''}在这个宿主不可用。`,
+      next: SETTINGS_HINT,
+    }
+  }
+  if (kind === TTS_FAILURE.missingKey) {
+    return {
+      code: 'tts_missing_key',
+      message: `当前配音引擎${provider ? `「${provider}」` : ''}还没有配置密钥。`,
+      next: SETTINGS_HINT,
+    }
+  }
+  if (kind === TTS_FAILURE.voiceMismatch) {
+    return {
+      code: 'tts_voice_provider_mismatch',
+      message: `音色「${voice}」属于${detail.voiceProvider ? `「${detail.voiceProvider}」` : '另一个引擎'}，不能和当前配音引擎一起使用。`,
+      next: SETTINGS_HINT,
+    }
+  }
+  return null
+}
+
+export async function resolveTtsCredential(ref) {
+  const resolver = hostTtsServices.credentialResolver
+  if (!resolver) return null
+  try {
+    const resolved = await resolver(ref)
+    return resolved?.value ?? null
+  } catch {
+    return null
+  }
+}
+
+/**
  * Decide which engine and voice a request actually means.
  *
  * A voice name belongs to exactly one engine. When the two disagree the answer

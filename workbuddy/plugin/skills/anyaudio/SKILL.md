@@ -10,7 +10,7 @@ description: AnyAudio 音频工作台。需要生成或编辑音频（配音、�
 ## 工具一览
 
 - 工程：`anyaudio_project`（`mode`: `create` 建、`add_material` 放素材、`read` 看结构、`update` 按 id 改、`render` 导出）
-- 制作：`anyaudio_music`（编曲）/ `anyaudio_sfx`（音效）/ `anyaudio_sing`（歌声）/ `anyaudio_generate_voice`（配音）
+- 制作：`anyaudio_music`（编曲）/ `anyaudio_sfx`（音效）/ `anyaudio_sing`（歌声）/ `anyaudio_tts`（配音）
 - 素材：`anyaudio_sources`（已安装的音源 / VST3 / 音效包）
 - 入口：`anyaudio_open_editor`（剪辑台）、`anyaudio_settings`（配置页）
 
@@ -53,5 +53,5 @@ description: AnyAudio 音频工作台。需要生成或编辑音频（配音、�
 
 - `workspaceRoot` 一律传当前任务的工作空间绝对路径。
 - 不要凭猜测写 itemId，先读。
-- 用户说“我改过了”时重新 `anyaudio_read` 再回答，不要用旧数据。
+- 用户说“我改过了”时重新用 `anyaudio_project` 的 `mode:"read"` 读一遍再回答，不要用旧数据。
 - 生成类的工作（渲染整轨、导出）如果超过几分钟，先告诉用户大概要等多久。

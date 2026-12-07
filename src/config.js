@@ -1,4 +1,5 @@
 import { mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises'
+import { readFileSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { storagePath } from './storage.js'
@@ -14,6 +15,13 @@ export const CONFIG_VERSION = 1
 
 export const DEFAULTS = {
   version: CONFIG_VERSION,
+  tools: {
+    music: true,
+    sfx: true,
+    tts: true,
+    sing: true,
+    sources: true,
+  },
   ui: {
     language: 'auto',
     onboardedVersion: 0,
@@ -88,6 +96,7 @@ const EDGE_VOICES = [
   'en-US-AriaNeural', 'en-US-JennyNeural', 'en-US-GuyNeural',
   'ja-JP-NanamiNeural',
 ]
+const TOOL_IDS = ['music', 'sfx', 'tts', 'sing', 'sources']
 export const TTS_PROVIDER_IDS = PROVIDERS
 export { EDGE_VOICES }
 
@@ -152,6 +161,20 @@ export function normalizeConfig(input) {
   const issues = []
   const raw = isPlainObject(input) ? input : {}
   if (!isPlainObject(input)) issues.push('config is not a JSON object; defaults are used')
+
+  const toolsRaw = isPlainObject(raw.tools) ? raw.tools : {}
+  const tools = {}
+  for (const id of TOOL_IDS) {
+    const value = toolsRaw[id]
+    if (value === undefined) {
+      tools[id] = true
+    } else if (typeof value === 'boolean') {
+      tools[id] = value
+    } else {
+      issues.push(`tools.${id} must be a boolean; using true`)
+      tools[id] = true
+    }
+  }
 
   const uiRaw = isPlainObject(raw.ui) ? raw.ui : {}
   const language = UI_LANGUAGES.includes(uiRaw.language) ? uiRaw.language : DEFAULTS.ui.language
@@ -259,6 +282,7 @@ export function normalizeConfig(input) {
     issues,
     config: {
       version: CONFIG_VERSION,
+      tools,
       ui: {
         language,
         onboardedVersion,
@@ -401,6 +425,45 @@ export async function readConfig() {
   let issues = []
   try {
     parsed = JSON.parse(await readFile(path, 'utf8'))
+  } catch (error) {
+    parsed = {}
+    issues.push(`existing config could not be parsed (${error instanceof Error ? error.message : String(error)}); defaults are used`)
+  }
+  const normalized = normalizeConfig(parsed)
+  issues = [...issues, ...normalized.issues]
+  cache = { path, mtimeMs: info.mtimeMs, size: info.size, value: { config: normalized.config, issues } }
+  return { path, config: normalized.config, issues, exists: true, mtimeMs: info.mtimeMs }
+}
+
+/**
+ * Read the shared config synchronously.
+ *
+ * The system prompt renders its text during request assembly, where DSH calls a
+ * section's `text` function and uses the return value immediately — it never
+ * awaits one, so an async function here would hand the harness a Promise and
+ * break every conversation. This entry point exists for exactly that caller and
+ * shares `cache` with {@link readConfig}, so a normal settings read and a prompt
+ * render never parse the file twice.
+ *
+ * A missing or unreadable file is not an error: DEFAULTS are returned, which is
+ * the same answer `readConfig` gives.
+ */
+export function readConfigSync() {
+  const path = configPath()
+  let info = null
+  try {
+    info = statSync(path)
+  } catch {
+    const normalized = normalizeConfig(DEFAULTS)
+    return { path, config: normalized.config, issues: [], exists: false, mtimeMs: 0 }
+  }
+  if (cache.path === path && cache.mtimeMs === info.mtimeMs && cache.size === info.size && cache.value) {
+    return { path, config: cache.value.config, issues: cache.value.issues, exists: true, mtimeMs: info.mtimeMs }
+  }
+  let parsed
+  let issues = []
+  try {
+    parsed = JSON.parse(readFileSync(path, 'utf8'))
   } catch (error) {
     parsed = {}
     issues.push(`existing config could not be parsed (${error instanceof Error ? error.message : String(error)}); defaults are used`)

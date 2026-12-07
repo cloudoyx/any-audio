@@ -10,7 +10,7 @@ description: AnyAudio 音频工作台的总入口。任何配音、编曲/配乐
 ## 工具一览
 
 - 工程：`anyaudio_project`（`mode`: `create` 建、`add_material` 放素材、`read` 看结构、`update` 按 id 改、`render` 导出）
-- 制作：`anyaudio_music`（编曲）/ `anyaudio_sfx`（音效）/ `anyaudio_sing`（歌声）/ `anyaudio_generate_voice`（配音）
+- 制作：`anyaudio_music`（编曲）/ `anyaudio_sfx`（音效）/ `anyaudio_sing`（歌声）/ `anyaudio_tts`（配音）
 - 素材：`anyaudio_sources`（已安装的音源 / VST3 / 音效包）
 - 入口：`anyaudio_open_editor`（剪辑台）、`anyaudio_settings`（配置页）
 

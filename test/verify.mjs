@@ -48,8 +48,9 @@ process.env.ANYAUDIO_STATE = join(tmpDir, 'state.json')
 process.env.ANYAUDIO_CONFIG = join(tmpDir, 'config.json')
 const exec = { agent: { workspaceRoot: repoRoot } }
 const tools = new Map()
+const toolOptions = new Map()
 registerAllTools({
-  tools: { register: (definition) => tools.set(definition.name, definition) },
+  tools: { register: (definition, options = {}) => { tools.set(definition.name, definition); toolOptions.set(definition.name, options) } },
   logger: { info: () => {} },
   get: () => undefined,
 })
@@ -1052,14 +1053,19 @@ await test('the system prompt keeps the rules that decide whether a project surv
   // which is injected every turn.
   const { apply } = await import('../src/index.js')
   let text = null
+  let section = null
   const ctx = {
-    get: (id) => (id === 'systemPrompt' ? { section: (value) => { text = value.text } } : undefined),
+    get: (id) => (id === 'systemPrompt' ? { section: (value) => { section = value } } : undefined),
     tools: { register: () => {} },
     logger: { info: () => {} },
   }
   apply(ctx, { routes: false })
-  for (let attempt = 0; attempt < 40 && !text; attempt++) await new Promise((resolve) => setTimeout(resolve, 25))
-  assert(text, 'the prompt section was not registered')
+  for (let attempt = 0; attempt < 40 && !section; attempt++) await new Promise((resolve) => setTimeout(resolve, 25))
+  assert(section, 'the prompt section was not registered')
+  // No `await`: the harness reads `section.text(context)` synchronously during
+  // request assembly. See the "prompt section text is synchronous" test.
+  text = section.text({})
+  assert(text, 'the prompt text was not produced')
 
   // One assertion per rule, so deleting a rule fails here rather than showing up
   // as a bad project three turns later.
@@ -1074,20 +1080,55 @@ await test('the system prompt keeps the rules that decide whether a project surv
   assert(!/one track per narration line/i.test(text), 'the old wording that caused this must not come back')
 })
 
+await test('the prompt section text is synchronous, because the harness never awaits it', async () => {
+  // This is the regression that broke every conversation once: DSH calls a
+  // section's `text` function during request assembly and uses the return value
+  // immediately (`typeof text === "function" ? text(context) : text`, then
+  // `text.indexOf("{{")`). An async function returns a Promise, so that scan
+  // throws and the whole turn fails — for old sessions too, not just new ones.
+  //
+  // Every other prompt test calls `await section.text({})`, which happily awaits
+  // a Promise and therefore cannot catch this. Assert the contract directly.
+  const { apply } = await import('../src/index.js')
+  let section = null
+  const ctx = {
+    get: (id) => (id === 'systemPrompt' ? { section: (value) => { section = value } } : undefined),
+    tools: { register: () => {} },
+    logger: { info: () => {} },
+  }
+  apply(ctx, { routes: false })
+  for (let attempt = 0; attempt < 40 && !section; attempt++) await new Promise((resolve) => setTimeout(resolve, 25))
+  assert(section, 'the prompt section was not registered')
+  assert(typeof section.text === 'function', 'the prompt text is a function, so it can follow the tool switches')
+
+  // Call it exactly the way the harness does: no await.
+  const text = section.text({})
+  assert(!(text instanceof Promise), 'section.text must not return a Promise: the harness uses the value directly')
+  assert(typeof text === 'string' && text.length > 0, 'section.text must return the prompt string itself')
+  // The failure this guards against is `text.indexOf is not a function`.
+  assert(typeof text.indexOf === 'function', 'the returned value must be a string the harness can scan')
+  text.indexOf('{{')
+})
+
 await test('the prompt says rebalancing is a clip field, not a second render', async () => {
   // Improvement plan 03, I-42. The "render four times" loop was not the Agent
   // being careless: the guidance told it that per-track gainDb was the balance
   // knob, and the only way to change that was to render the score again.
   const { apply } = await import('../src/index.js')
   let text = null
+  let section = null
   const ctx = {
-    get: (id) => (id === 'systemPrompt' ? { section: (value) => { text = value.text } } : undefined),
+    get: (id) => (id === 'systemPrompt' ? { section: (value) => { section = value } } : undefined),
     tools: { register: () => {} },
     logger: { info: () => {} },
   }
   apply(ctx, { routes: false })
-  for (let attempt = 0; attempt < 40 && !text; attempt++) await new Promise((resolve) => setTimeout(resolve, 25))
-  assert(text, 'the prompt section was not registered')
+  for (let attempt = 0; attempt < 40 && !section; attempt++) await new Promise((resolve) => setTimeout(resolve, 25))
+  assert(section, 'the prompt section was not registered')
+  // No `await`: the harness reads `section.text(context)` synchronously during
+  // request assembly. See the "prompt section text is synchronous" test.
+  text = section.text({})
+  assert(text, 'the prompt text was not produced')
   assert(/change the balance with clip gain/i.test(text), 'the rule has to be stated, not implied')
   assert(/not by rendering the material again/i.test(text), 'and it has to name the wrong path it replaces')
   assert(/re-generating a whole score/i.test(text), 'including the exact waste it is meant to stop')
@@ -1431,6 +1472,48 @@ await test('an unknown instrument names what is close instead of pointing at a l
   // A legal name is untouched.
   const { resolveInstrument } = await import('../src/audio/score.js')
   assert(resolveInstrument('piano').program === 0, 'a known instrument still resolves')
+})
+
+await test('a disabled tool carries a when condition that hides it', async () => {
+  const { updateConfig } = await import('../src/config.js')
+  await updateConfig({ tools: { sing: false } })
+  const when = toolOptions.get('anyaudio_sing')?.when
+  assert(typeof when === 'function', 'a registered tool must carry a when condition')
+  assert(await when({}) === false, 'sing should be hidden when its switch is off')
+  assert(await toolOptions.get('anyaudio_music').when({}) === true, 'music stays visible')
+  // The project carries no `when` at all: it has no switch, and the tools that
+  // need a projectId break if it can ever disappear.
+  assert(toolOptions.get('anyaudio_project').when === undefined, 'project registers unconditionally, with no when')
+
+  // The prompt must shrink in step with the tool list.
+  const { apply } = await import('../src/index.js')
+  let section = null
+  apply({ get: (id) => (id === 'systemPrompt' ? { section: (value) => { section = value } } : undefined), tools: { register: () => {} }, logger: { info: () => {} } }, { routes: false, skill: false, timeline: false })
+  // Synchronous call, the way the harness reads it (see the dedicated test).
+  const text = section.text({})
+  assert(!(text instanceof Promise), 'section.text must not return a Promise')
+  assert(!/- anyaudio_sing —/.test(text), 'the singing prompt must disappear with its switch')
+  assert(/- anyaudio_music —/.test(text), 'other tools keep their prompts')
+
+  await updateConfig({ tools: { sing: true } })
+  assert(await when({}) === true, 'sing returns when the switch is on again')
+})
+
+await test('a failed config read keeps the tool visible', async () => {
+  const previous = process.env.ANYAUDIO_CONFIG
+  process.env.ANYAUDIO_CONFIG = join(tmpDir, 'missing-dir', 'config.json')
+  try {
+    // The five switchable tools must all fail open; project has no `when`, so it
+    // is registered whatever the config says.
+    for (const name of ['anyaudio_music', 'anyaudio_sfx', 'anyaudio_tts', 'anyaudio_sing', 'anyaudio_sources']) {
+      const when = toolOptions.get(name).when
+      assert(typeof when === 'function', `${name} must carry a when condition`)
+      assert(when({}) === true, `${name} must fail open when config cannot be read`)
+    }
+    assert(toolOptions.get('anyaudio_project').when === undefined, 'project never depends on config')
+  } finally {
+    process.env.ANYAUDIO_CONFIG = previous
+  }
 })
 
 if (!hadAnyAudioDir) {
