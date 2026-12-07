@@ -437,8 +437,11 @@ server.listen(0, '127.0.0.1', async () => {
   const { createProject } = await import('../src/project/store.js')
   const renderProjectId = (await createProject(root, { name: 'settings-render-check' })).id
   const renderFont = async () => {
+    // Every track names a source now (it is a required score field); this step
+    // checks which bank the *default* resolves to, so the source is a plain
+    // installed one and the saved default still decides what renders.
     const rendered = await musicToolDefinition.execute(
-      { projectId: renderProjectId, score: { tracks: [{ name: 'a', instrument: 'strings', notes: [[0, 0.5, 'C4', 90]] }] }, durationSec: 0.6, output: '.anyaudio/test-tmp/default-check.wav' },
+      { projectId: renderProjectId, score: { tracks: [{ name: 'a', instrument: 'strings', source: 'generaluser', notes: [[0, 0.5, 'C4', 90]] }] }, durationSec: 0.6, output: '.anyaudio/test-tmp/default-check.wav' },
       testExec,
     )
     return rendered
