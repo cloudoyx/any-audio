@@ -7,7 +7,7 @@
  * an MCP server has no such mechanism and filters its own `tools/list`, which
  * is why the decision lives here instead of inside one host's entry point.
  */
-import { readConfig } from '../config.js'
+import { readConfig, readConfigSync } from '../config.js'
 
 /** Config ids of the five switchable tools, in the order they are listed. */
 export const TOGGLEABLE_TOOL_IDS = ['music', 'sfx', 'tts', 'sing', 'sources']
@@ -37,18 +37,31 @@ export function isToolNameEnabled(config, name) {
 }
 
 /**
- * Read the switches for a caller that cannot await, or for one that wants the
- * whole list at once. A failed read means "everything on": hiding a tool the
- * person never turned off is worse than showing an extra one, and on the DSH
- * side a throwing `when` would abort the model step outright.
+ * Read the switches for a caller that cannot await.
+ *
+ * MCP servers answer `tools/list` inside a synchronous JSON-RPC turn; making the
+ * handler async let Codex's client see an empty tool list, so the switches are
+ * read synchronously here. `readConfigSync` shares the cache with the async
+ * reader, and a failed read means "everything on" — hiding a tool the person
+ * never turned off is worse than showing an extra one.
  */
-export async function readToolSwitches() {
+export function readToolSwitchesSync() {
   try {
-    const { config } = await readConfig()
+    const { config } = readConfigSync()
     return { config, failed: false }
   } catch {
     return { config: null, failed: true }
   }
+}
+
+/**
+ * Read the switches for a caller that can await.
+ *
+ * Same answer as {@link readToolSwitchesSync}; kept apart so callers state which
+ * contract they need instead of awaiting a value that is always ready.
+ */
+export async function readToolSwitches() {
+  return readToolSwitchesSync()
 }
 
 /** Keep only the tools whose switch is on; a failed read keeps every tool. */

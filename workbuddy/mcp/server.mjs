@@ -4,7 +4,7 @@ import '../home.mjs';
 import { createInterface } from 'node:readline';
 import { TOOLS } from './tools.mjs';
 import { engineTools } from './engine-tools.mjs';
-import { filterEnabledTools, readToolSwitches } from '../../src/tools/switches.js';
+import { filterEnabledTools, readToolSwitchesSync } from '../../src/tools/switches.js';
 
 const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
 const TOOL_LIST = [...TOOLS, ...engineTools()];
@@ -16,9 +16,12 @@ const TOOL_LIST = [...TOOLS, ...engineTools()];
  * here instead: a tool the person switched off is left out of `tools/list`,
  * which is what keeps it out of the model's context. A failed config read keeps
  * every tool — the server must never go dark because a file could not be read.
+ *
+ * Synchronous on purpose: `tools/list` is answered inside one JSON-RPC turn, and
+ * answering it from a Promise left the client with an empty tool list.
  */
-async function visibleTools() {
-  const { config } = await readToolSwitches();
+function visibleTools() {
+  const { config } = readToolSwitchesSync();
   return filterEnabledTools(TOOL_LIST, config);
 }
 
@@ -36,7 +39,7 @@ async function callTool(name, args) {
   // A switched-off tool is still callable by name, so say why instead of
   // running it: the person turned it off, and the model has to be told once
   // rather than retry against a tool it cannot see.
-  const { config } = await readToolSwitches();
+  const { config } = readToolSwitchesSync();
   if (config && !filterEnabledTools([tool], config).length) {
     return {
       content: [{
@@ -82,18 +85,16 @@ function handle(raw) {
   if (method === 'notifications/initialized' || method === 'initialized') return;
 
   if (method === 'tools/list') {
-    visibleTools().then((tools) => {
-      send({
-        jsonrpc: '2.0',
-        id,
-        result: {
-          tools: tools.map((tool) => ({
-            name: tool.name,
-            description: tool.description,
-            inputSchema: tool.inputSchema,
-          })),
-        },
-      });
+    send({
+      jsonrpc: '2.0',
+      id,
+      result: {
+        tools: visibleTools().map((tool) => ({
+          name: tool.name,
+          description: tool.description,
+          inputSchema: tool.inputSchema,
+        })),
+      },
     });
     return;
   }
