@@ -1,5 +1,5 @@
 import { readFile } from 'node:fs/promises'
-import { readConfig } from './config.js'
+import { readConfig, readConfigSync } from './config.js'
 import { registerAnyAudioRoutes } from './host/routes.js'
 import { registerTimelineExpansion } from './host/timeline-ref.js'
 import { registerAllTools } from './tools/index.js'
@@ -70,10 +70,20 @@ Rules that decide whether the deliverable is worth keeping — these are not sty
 - Change the balance with clip gain, not by rendering the material again. A material is finished the moment it exists; a clip's gainDb, pan and fx are playback settings that never re-render anything. Re-generating a whole score to move one number throws away every track's audio to change one field.
 - Normalisation happens once, on the first export, and is then frozen. Do not re-normalise a later export: it would cancel the level changes the person made by hand.`
 
-async function promptSectionText() {
+/**
+ * Build the prompt section text for the current tool switches.
+ *
+ * This MUST stay synchronous. DSH calls a section's `text` function while it
+ * assembles a request and reads the return value directly — it does not await
+ * it. An async function here hands the harness a Promise, and its first
+ * `text.indexOf(...)` throws, which breaks request assembly for every
+ * conversation, not just this one. `readConfigSync` keeps that contract while
+ * still honouring the switches.
+ */
+function promptSectionText() {
   const enabled = { sources: true, music: true, tts: true, sing: true, sfx: true, project: true }
   try {
-    const { config } = await readConfig()
+    const { config } = readConfigSync()
     for (const id of Object.keys(enabled)) {
       if (id !== 'project' && config.tools?.[id] === false) enabled[id] = false
     }

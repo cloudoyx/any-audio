@@ -1062,7 +1062,9 @@ await test('the system prompt keeps the rules that decide whether a project surv
   apply(ctx, { routes: false })
   for (let attempt = 0; attempt < 40 && !section; attempt++) await new Promise((resolve) => setTimeout(resolve, 25))
   assert(section, 'the prompt section was not registered')
-  text = await section.text({})
+  // No `await`: the harness reads `section.text(context)` synchronously during
+  // request assembly. See the "prompt section text is synchronous" test.
+  text = section.text({})
   assert(text, 'the prompt text was not produced')
 
   // One assertion per rule, so deleting a rule fails here rather than showing up
@@ -1076,6 +1078,36 @@ await test('the system prompt keeps the rules that decide whether a project surv
   assert(/no direct ffmpeg/i.test(text), 'the finished file comes from render only')
   assert(/do not re-normalise/i.test(text), 'normalisation happens once')
   assert(!/one track per narration line/i.test(text), 'the old wording that caused this must not come back')
+})
+
+await test('the prompt section text is synchronous, because the harness never awaits it', async () => {
+  // This is the regression that broke every conversation once: DSH calls a
+  // section's `text` function during request assembly and uses the return value
+  // immediately (`typeof text === "function" ? text(context) : text`, then
+  // `text.indexOf("{{")`). An async function returns a Promise, so that scan
+  // throws and the whole turn fails — for old sessions too, not just new ones.
+  //
+  // Every other prompt test calls `await section.text({})`, which happily awaits
+  // a Promise and therefore cannot catch this. Assert the contract directly.
+  const { apply } = await import('../src/index.js')
+  let section = null
+  const ctx = {
+    get: (id) => (id === 'systemPrompt' ? { section: (value) => { section = value } } : undefined),
+    tools: { register: () => {} },
+    logger: { info: () => {} },
+  }
+  apply(ctx, { routes: false })
+  for (let attempt = 0; attempt < 40 && !section; attempt++) await new Promise((resolve) => setTimeout(resolve, 25))
+  assert(section, 'the prompt section was not registered')
+  assert(typeof section.text === 'function', 'the prompt text is a function, so it can follow the tool switches')
+
+  // Call it exactly the way the harness does: no await.
+  const text = section.text({})
+  assert(!(text instanceof Promise), 'section.text must not return a Promise: the harness uses the value directly')
+  assert(typeof text === 'string' && text.length > 0, 'section.text must return the prompt string itself')
+  // The failure this guards against is `text.indexOf is not a function`.
+  assert(typeof text.indexOf === 'function', 'the returned value must be a string the harness can scan')
+  text.indexOf('{{')
 })
 
 await test('the prompt says rebalancing is a clip field, not a second render', async () => {
@@ -1093,7 +1125,9 @@ await test('the prompt says rebalancing is a clip field, not a second render', a
   apply(ctx, { routes: false })
   for (let attempt = 0; attempt < 40 && !section; attempt++) await new Promise((resolve) => setTimeout(resolve, 25))
   assert(section, 'the prompt section was not registered')
-  text = await section.text({})
+  // No `await`: the harness reads `section.text(context)` synchronously during
+  // request assembly. See the "prompt section text is synchronous" test.
+  text = section.text({})
   assert(text, 'the prompt text was not produced')
   assert(/change the balance with clip gain/i.test(text), 'the rule has to be stated, not implied')
   assert(/not by rendering the material again/i.test(text), 'and it has to name the wrong path it replaces')
@@ -1453,7 +1487,9 @@ await test('a disabled tool carries a when condition that hides it', async () =>
   const { apply } = await import('../src/index.js')
   let section = null
   apply({ get: (id) => (id === 'systemPrompt' ? { section: (value) => { section = value } } : undefined), tools: { register: () => {} }, logger: { info: () => {} } }, { routes: false, skill: false, timeline: false })
-  const text = await section.text({})
+  // Synchronous call, the way the harness reads it (see the dedicated test).
+  const text = section.text({})
+  assert(!(text instanceof Promise), 'section.text must not return a Promise')
   assert(!/- anyaudio_sing —/.test(text), 'the singing prompt must disappear with its switch')
   assert(/- anyaudio_music —/.test(text), 'other tools keep their prompts')
 
