@@ -4,9 +4,23 @@ import '../home.mjs';
 import { createInterface } from 'node:readline';
 import { TOOLS } from './tools.mjs';
 import { engineTools } from './engine-tools.mjs';
+import { filterEnabledTools, readToolSwitches } from '../../src/tools/switches.js';
 
 const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
 const TOOL_LIST = [...TOOLS, ...engineTools()];
+
+/**
+ * The tools this request may see.
+ *
+ * The MCP hosts have no per-step activation mechanism, so the switches are read
+ * here instead: a tool the person switched off is left out of `tools/list`,
+ * which is what keeps it out of the model's context. A failed config read keeps
+ * every tool — the server must never go dark because a file could not be read.
+ */
+async function visibleTools() {
+  const { config } = await readToolSwitches();
+  return filterEnabledTools(TOOL_LIST, config);
+}
 
 function send(message) {
   process.stdout.write(JSON.stringify(message) + '\n');
@@ -19,6 +33,19 @@ function text(value) {
 async function callTool(name, args) {
   const tool = TOOL_LIST.find((candidate) => candidate.name === name);
   if (!tool) return { content: [{ type: 'text', text: `unknown tool: ${name}` }], isError: true };
+  // A switched-off tool is still callable by name, so say why instead of
+  // running it: the person turned it off, and the model has to be told once
+  // rather than retry against a tool it cannot see.
+  const { config } = await readToolSwitches();
+  if (config && !filterEnabledTools([tool], config).length) {
+    return {
+      content: [{
+        type: 'text',
+        text: `「${name}」已在 AnyAudio 设置页里被关闭。不要重试；这个任务确实需要它的话，请用户去设置页打开。`,
+      }],
+      isError: true,
+    };
+  }
   try {
     const result = await tool.run(args ?? {});
     // 硬缺失：工具明确说"缺什么 + 去哪配"，按失败上报，但内容里带着入口。
@@ -55,16 +82,18 @@ function handle(raw) {
   if (method === 'notifications/initialized' || method === 'initialized') return;
 
   if (method === 'tools/list') {
-    send({
-      jsonrpc: '2.0',
-      id,
-      result: {
-        tools: TOOL_LIST.map((tool) => ({
-          name: tool.name,
-          description: tool.description,
-          inputSchema: tool.inputSchema,
-        })),
-      },
+    visibleTools().then((tools) => {
+      send({
+        jsonrpc: '2.0',
+        id,
+        result: {
+          tools: tools.map((tool) => ({
+            name: tool.name,
+            description: tool.description,
+            inputSchema: tool.inputSchema,
+          })),
+        },
+      });
     });
     return;
   }
