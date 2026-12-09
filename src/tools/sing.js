@@ -110,7 +110,8 @@ export const singToolDefinition = finalizeTool({
         type: 'array',
         description: 'Song notes in four-field form: [startSec, durSec, midi|null, lyric]. startSec and durSec are numbers, midi is an integer or null for a rest, lyric is a string (empty = melisma continuing the previous character). Absolutely positioned in seconds; the tool zeroes each phrase before sending it to the engine.',
         items: {
-          oneOf: [{ type: 'number' }, { type: 'string' }, { type: 'null' }],
+          type: 'array',
+          items: { oneOf: [{ type: 'number' }, { type: 'string' }, { type: 'null' }] },
         },
       },
       projectId: { type: 'string', description: 'The clip bay project this singing belongs to. Required: run anyaudio_project mode:"create" first when the task has no project yet.' },
