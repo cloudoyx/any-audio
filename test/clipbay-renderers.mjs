@@ -37,7 +37,7 @@ const ctx = {
   logger: () => {},
   tools: { register: (definition) => tools.set(definition.name, definition) },
 }
-await registerAllTools(ctx, () => {})
+await registerAllTools(ctx, () => {}, { switches: false })
 
 let passed = 0
 let failed = 0

@@ -2,7 +2,7 @@
 // 配置读不出来时一个都不隐藏。
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { enabledTools, filterEnabledTools, isToolEnabled, isToolNameEnabled, readToolSwitches, whenToolEnabled } from '../../../src/tools/switches.js';
+import { enabledTools, filterEnabledTools, isToolEnabled, isToolNameEnabled, readToolSwitches } from '../../../src/tools/switches.js';
 
 const ALL = [
   { name: 'anyaudio_settings' },
@@ -70,14 +70,6 @@ test('工具名到开关 id 的映射只覆盖五个可选工具', () => {
   }
   // project 没有开关，也不是映射的一部分。
   assert.equal(isToolNameEnabled({ tools: { project: false } }, 'anyaudio_project'), true);
-});
-
-test('whenToolEnabled 是同步的，且读不到配置时放行', () => {
-  // DSH 在组装请求时同步取这个谓词的结果，异步会让整个模型步骤失败。
-  const when = whenToolEnabled('anyaudio_music');
-  const result = when();
-  assert(!(result instanceof Promise), 'when 必须是同步谓词，DSH 不会 await 它');
-  assert.equal(typeof result, 'boolean');
 });
 
 test('enabledTools 一次读出过滤后的清单', () => {

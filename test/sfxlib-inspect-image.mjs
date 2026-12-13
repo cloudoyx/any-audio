@@ -137,7 +137,7 @@ registerAllTools({
   tools: { register: (definition) => tools.set(definition.name, definition) },
   logger: { info: () => {} },
   get: () => undefined,
-})
+}, () => {}, { switches: false })
 const sfx = tools.get('anyaudio_sfx')
 const exec = { agent: { workspaceRoot: root, options: { provider: 'test', model: 'test-model' } } }
 

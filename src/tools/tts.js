@@ -459,7 +459,6 @@ export const ttsToolDefinition = finalizeTool({
   },
 })
 
-export function registerTtsTool(ctx, options = {}) {
-  ctx.tools.register(ttsToolDefinition, options)
+export function registerTtsTool(ctx) {
+  return ctx.tools.register(ttsToolDefinition)
 }
-

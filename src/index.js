@@ -1,8 +1,8 @@
 import { readFile } from 'node:fs/promises'
-import { readConfig, readConfigSync } from './config.js'
+import { onConfigChange, readConfig, readConfigSync } from './config.js'
 import { registerAnyAudioRoutes } from './host/routes.js'
 import { registerTimelineExpansion } from './host/timeline-ref.js'
-import { registerAllTools } from './tools/index.js'
+import { registerAllTools, TOOL_REGISTRARS } from './tools/index.js'
 import { setCredentialResolver } from './tools/tts.js'
 import { setTtsHostServices } from './audio/tts-providers.js'
 import { setSfxHostServices } from './tools/sfx.js'
@@ -173,7 +173,24 @@ export function apply(ctx, config = {}) {
         // the direct lookup above stays as the fallback
       }
     }
-    if (options.tools) log(`registered tools: ${registerAllTools(ctx, log)}`)
+    if (options.tools) {
+      const registry = registerAllTools(ctx, log)
+      log(`registered tools: ${registry.count} of ${TOOL_REGISTRARS.length}`)
+      const stopWatching = onConfigChange(() => {
+        const { added, removed } = registry.sync()
+        if (added || removed) log(`tool switches changed: +${added} -${removed}, now ${registry.active().join(', ')}`)
+      })
+      if (typeof ctx.effect === 'function') {
+        try {
+          ctx.effect(() => () => {
+            stopWatching()
+            registry.dispose()
+          }, 'any-audio: tool switches')
+        } catch {
+          // Without the effect the host still owns the registrations on unload.
+        }
+      }
+    }
     if (options.skill) void installSkill(ctx, log)
     if (options.prompt) installPromptSection(ctx, log)
     if (options.timeline) {

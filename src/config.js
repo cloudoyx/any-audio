@@ -405,6 +405,35 @@ function normalizeHzText(value, fallback) {
 
 let cache = { path: null, mtimeMs: 0, size: 0, value: null }
 
+const configListeners = new Set()
+
+/**
+ * Observe successful config writes.
+ *
+ * `updateConfig` and `resetConfig` are the only writers, so a listener here sees
+ * every change the settings page makes. The tool switches use it to swap their
+ * own registration: DSH no longer decides per step whether a tool takes part, so
+ * a tool that is switched off has to leave the registry itself.
+ *
+ * A listener that throws must not fail the write that fired it, so failures are
+ * swallowed here rather than returned to the settings page.
+ */
+export function onConfigChange(listener) {
+  if (typeof listener !== 'function') return () => {}
+  configListeners.add(listener)
+  return () => configListeners.delete(listener)
+}
+
+function notifyConfigChange(config) {
+  for (const listener of [...configListeners]) {
+    try {
+      listener(config)
+    } catch {
+      // A broken observer must not fail the write it observed.
+    }
+  }
+}
+
 /**
  * Read the shared config. A missing file is normal: defaults are returned and
  * saved lazily by the first write (the settings page), never by a tool call.
@@ -492,6 +521,7 @@ export async function updateConfig(patch) {
   const path = configPath()
   await writeConfigFile(path, normalized.config)
   cache = { path, mtimeMs: 0, size: 0, value: null }
+  notifyConfigChange(normalized.config)
   return { path, config: normalized.config, issues: normalized.issues }
 }
 
@@ -500,6 +530,7 @@ export async function resetConfig() {
   const path = configPath()
   await writeConfigFile(path, normalized.config)
   cache = { path, mtimeMs: 0, size: 0, value: null }
+  notifyConfigChange(normalized.config)
   return { path, config: normalized.config }
 }
 

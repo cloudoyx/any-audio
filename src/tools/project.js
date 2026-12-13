@@ -709,6 +709,6 @@ export const projectToolDefinition = finalizeTool({
   },
 })
 
-export function registerProjectTool(ctx, options = {}) {
-  ctx.tools.register(projectToolDefinition, options)
+export function registerProjectTool(ctx) {
+  return ctx.tools.register(projectToolDefinition)
 }

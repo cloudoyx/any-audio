@@ -23,10 +23,10 @@ const TOOL_LIST = [...TOOLS, ...engineTools()];
 /**
  * The tools this request may see.
  *
- * The MCP hosts have no per-step activation mechanism, so the switches are read
- * here instead: a tool the person switched off is left out of `tools/list`,
- * which is what keeps it out of the model's context. The rules come from
- * src/tools/switches.js — the same ones DSH applies through `when`.
+ * The MCP hosts have no registry to withdraw from, so the switches are read here
+ * instead: a tool the person switched off is left out of `tools/list`, which is
+ * what keeps it out of the model's context. The rules come from
+ * src/tools/switches.js — the same ones DSH applies to its own registry.
  *
  * Synchronous on purpose: `tools/list` is answered inside one JSON-RPC turn, and
  * answering it from a Promise left the client with an empty tool list.

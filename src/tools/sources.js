@@ -395,7 +395,6 @@ export const sourcesToolDefinition = finalizeTool({
   },
 })
 
-export function registerSourcesTool(ctx, options = {}) {
-  ctx.tools.register(sourcesToolDefinition, options)
+export function registerSourcesTool(ctx) {
+  return ctx.tools.register(sourcesToolDefinition)
 }
-

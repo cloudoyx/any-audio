@@ -6,10 +6,10 @@
  * for DSH, `%LOCALAPPDATA%\AnyAudio\<host>` for the MCP hosts). Only the way each
  * host applies it differs, because their host contracts differ:
  *
- * - DSH registers with `ctx.tools.register(definition, { when })`, which it
- *   evaluates once per model step — so it needs one predicate per tool.
- * - An MCP server has no such mechanism and filters its own `tools/list`, so it
- *   needs the surviving list.
+ * - DSH keeps a tool out of the registry entirely: `registerAllTools` registers
+ *   only the enabled tools and re-registers when a write changes a switch (see
+ *   `onConfigChange`), because the host no longer takes a per-step predicate.
+ * - An MCP server filters its own `tools/list` on every request.
  *
  * Both paths call {@link isToolNameEnabled} / {@link isToolEnabled} below, so the
  * rules cannot drift apart.
@@ -59,22 +59,6 @@ export function readToolSwitches() {
     return readConfigSync().config
   } catch {
     return null
-  }
-}
-
-/**
- * The `when` predicate for one tool, for a host that supports conditional
- * registration (DSH). A failed read enables the tool rather than failing the
- * model step: DSH turns a throwing `when` into TOOL_ACTIVATION_FAILED, which
- * aborts the whole turn instead of just hiding one tool.
- */
-export function whenToolEnabled(name) {
-  return () => {
-    try {
-      return isToolNameEnabled(readToolSwitches(), name)
-    } catch {
-      return true
-    }
   }
 }
 

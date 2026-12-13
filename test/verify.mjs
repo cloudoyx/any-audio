@@ -48,12 +48,11 @@ process.env.ANYAUDIO_STATE = join(tmpDir, 'state.json')
 process.env.ANYAUDIO_CONFIG = join(tmpDir, 'config.json')
 const exec = { agent: { workspaceRoot: repoRoot } }
 const tools = new Map()
-const toolOptions = new Map()
 registerAllTools({
-  tools: { register: (definition, options = {}) => { tools.set(definition.name, definition); toolOptions.set(definition.name, options) } },
+  tools: { register: (definition) => tools.set(definition.name, definition) },
   logger: { info: () => {} },
   get: () => undefined,
-})
+}, () => {}, { switches: false })
 const { createProject, readProject } = await import('../src/project/store.js')
 
 /** A project holding one score snapshot; `materials` stems share it, the way a
@@ -1474,21 +1473,28 @@ await test('an unknown instrument names what is close instead of pointing at a l
   assert(resolveInstrument('piano').program === 0, 'a known instrument still resolves')
 })
 
-await test('a disabled tool carries a when condition that hides it', async () => {
+await test('a switched-off tool leaves the registry instead of carrying a condition', async () => {
   const { updateConfig } = await import('../src/config.js')
+  const registered = new Map()
+  const registry = registerAllTools({
+    get: () => undefined,
+    logger: { info: () => {} },
+    tools: { register: (definition) => { registered.set(definition.name, definition); return () => registered.delete(definition.name) } },
+  }, () => {})
+  assert(registered.has('anyaudio_music') && registered.has('anyaudio_sing'), 'every enabled tool starts registered')
+
   await updateConfig({ tools: { sing: false } })
-  const when = toolOptions.get('anyaudio_sing')?.when
-  assert(typeof when === 'function', 'a registered tool must carry a when condition')
-  assert(await when({}) === false, 'sing should be hidden when its switch is off')
-  assert(await toolOptions.get('anyaudio_music').when({}) === true, 'music stays visible')
-  // The project carries no `when` at all: it has no switch, and the tools that
-  // need a projectId break if it can ever disappear.
-  assert(toolOptions.get('anyaudio_project').when === undefined, 'project registers unconditionally, with no when')
+  registry.sync()
+  assert(!registered.has('anyaudio_sing'), 'a switched-off tool must leave the registry')
+  assert(registered.has('anyaudio_music'), 'other tools stay registered')
+  // The project carries no switch: the tools that need a projectId break if it
+  // can ever disappear.
+  assert(registered.has('anyaudio_project'), 'project has no switch and must never disappear')
 
   // The prompt must shrink in step with the tool list.
   const { apply } = await import('../src/index.js')
   let section = null
-  apply({ get: (id) => (id === 'systemPrompt' ? { section: (value) => { section = value } } : undefined), tools: { register: () => {} }, logger: { info: () => {} } }, { routes: false, skill: false, timeline: false })
+  apply({ get: (id) => (id === 'systemPrompt' ? { section: (value) => { section = value } } : undefined), tools: { register: () => () => {} }, logger: { info: () => {} } }, { routes: false, skill: false, timeline: false })
   // Synchronous call, the way the harness reads it (see the dedicated test).
   const text = section.text({})
   assert(!(text instanceof Promise), 'section.text must not return a Promise')
@@ -1496,24 +1502,47 @@ await test('a disabled tool carries a when condition that hides it', async () =>
   assert(/- anyaudio_music —/.test(text), 'other tools keep their prompts')
 
   await updateConfig({ tools: { sing: true } })
-  assert(await when({}) === true, 'sing returns when the switch is on again')
+  registry.sync()
+  assert(registered.has('anyaudio_sing'), 'the tool returns when the switch is on again')
+  registry.dispose()
+  assert(registered.size === 0, 'dispose empties the registry')
 })
 
-await test('a failed config read keeps the tool visible', async () => {
+await test('a failed config read keeps every tool registered', async () => {
   const previous = process.env.ANYAUDIO_CONFIG
   process.env.ANYAUDIO_CONFIG = join(tmpDir, 'missing-dir', 'config.json')
   try {
-    // The five switchable tools must all fail open; project has no `when`, so it
-    // is registered whatever the config says.
-    for (const name of ['anyaudio_music', 'anyaudio_sfx', 'anyaudio_tts', 'anyaudio_sing', 'anyaudio_sources']) {
-      const when = toolOptions.get(name).when
-      assert(typeof when === 'function', `${name} must carry a when condition`)
-      assert(when({}) === true, `${name} must fail open when config cannot be read`)
+    const registered = new Set()
+    const registry = registerAllTools({
+      get: () => undefined,
+      logger: { info: () => {} },
+      tools: { register: (definition) => { registered.add(definition.name); return () => registered.delete(definition.name) } },
+    }, () => {})
+    for (const name of ['anyaudio_music', 'anyaudio_sfx', 'anyaudio_tts', 'anyaudio_sing', 'anyaudio_sources', 'anyaudio_project']) {
+      assert(registered.has(name), `${name} must fail open when config cannot be read`)
     }
-    assert(toolOptions.get('anyaudio_project').when === undefined, 'project never depends on config')
+    registry.dispose()
   } finally {
     process.env.ANYAUDIO_CONFIG = previous
   }
+})
+
+await test('a settings write re-syncs the registry without a restart', async () => {
+  const { apply } = await import('../src/index.js')
+  const { updateConfig } = await import('../src/config.js')
+  const registered = new Set()
+  apply({
+    get: () => undefined,
+    logger: { info: () => {} },
+    effect: (run) => { run() },
+    tools: { register: (definition) => { registered.add(definition.name); return () => registered.delete(definition.name) } },
+  }, { skill: false, prompt: false, routes: false, timeline: false })
+  assert(registered.has('anyaudio_sing'), 'the tool starts registered')
+  await updateConfig({ tools: { sing: false } })
+  assert(!registered.has('anyaudio_sing'), 'the config write itself removes the tool')
+  await updateConfig({ tools: { sing: true } })
+  assert(registered.has('anyaudio_sing'), 'and the next write puts it back')
+  assert(registered.has('anyaudio_project'), 'project is untouched by switches')
 })
 
 if (!hadAnyAudioDir) {
@@ -1523,4 +1552,3 @@ if (!hadAnyAudioDir) {
 
 console.log(`\n${passed} passed, ${failed} failed`)
 if (failed > 0) process.exit(1)
-
