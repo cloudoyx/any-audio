@@ -12,6 +12,9 @@
  *      registerPianoRoll({
  *        // 能不能编辑这条轨。不实现就用默认规则（轨上有 sing 素材即可）。
  *        canEdit(track, materialById) { … return boolean },
+ *        // 要不要由剪辑台把你画进剪辑台容器里（推荐）。给了就渲染在剪辑台内部，
+ *        // 收起时有 onClose；不给就自己用 portal 画。
+ *        Render({ context, onClose }) { … },
  *        // 打开卷帘窗。剪辑台把上下文原样交给你：
  *        open({ root, projectId, project, track, materials, selection, onEdit, transport }),
  *        // 关掉卷帘窗（剪辑台收起自己时调用，可选）

@@ -29,6 +29,7 @@ import { FxEditor } from './fx-editor.js'
 import { buildMention, appendToDraft } from './mention.js'
 import { CREATION_ENTRIES, ENTRY_ICONS, draftWithEntry, entryText } from './entries.js'
 import { tr } from './copy.js'
+import { currentPianoRoll } from './roll-hook.js'
 import {
   moveClip, trimClip, splitClip, deleteClip, duplicateClip,
   setClipGain, setClipPan, setClipFades, setClipMuted, assertWithinLimits,
@@ -474,6 +475,10 @@ function ProjectShell({ root, projectId, onBack, inputActions, useInput, setting
   // does not reserve the space at all.
   const [videoCollapsed, setVideoCollapsed] = useState(false)
   const [previewBig, setPreviewBig] = useState(false)
+  // 卷帘窗: the panel owns "which track's score is open" and renders whatever the
+  // registered editor wants to draw. Null means nothing is open, and a build with
+  // no editor registered can never reach this state (no button is drawn either).
+  const [rollState, setRollState] = useState(null)
   // Export moved into a menu on the title row (方案 §3). Format and normalisation
   // are not lost — they are inside it, next to the three things it can write.
   const [exportOpen, setExportOpen] = useState(false)
@@ -948,6 +953,7 @@ function ProjectShell({ root, projectId, onBack, inputActions, useInput, setting
           selection,
           onSelect: selectClip,
           onClipOpen: () => { setDockOpen(true); setDockView('clip') },
+          onOpenScore: openScore,
           onUndo: undo,
           onRedo: redo,
           range,
@@ -1086,6 +1092,16 @@ function ProjectShell({ root, projectId, onBack, inputActions, useInput, setting
         ),
       ),
     ) : null,
+    // 卷帘窗, mounted by whichever editor registered itself. It fills the clip bay
+    // (the panel root is `position: relative`), so it covers the tracks without
+    // covering the session list — 方案 §4's 「临时隐藏其他轨」 is the editor's job,
+    // this is only the slot it draws into.
+    rollState?.roll?.Render
+      ? h(rollState.roll.Render, {
+        context: rollState.context,
+        onClose: () => setRollState(null),
+      })
+      : null,
     // The enlarged picture floats over the clip bay only, and it is the same
     // transport: opening it does not touch the position, and closing it does not
     // stop the sound (方案 §3: 「窗内放大预览可关闭，播放不停止」).
@@ -1290,6 +1306,21 @@ export function ClipBayPanel({ useWorkspaces, sessionId, inputActions, useInput,
       void copyEntry(text, caught)
     }
   }, [draft, filled, inputActions, copyEntry])
+
+  /**
+   * 改谱: hand the track to the registered 卷帘窗 and render what it returns.
+   *
+   * The editor is a separate session's work, so this surface knows nothing about
+   * its internals: it passes the context it has (project, track, sing clips,
+   * transport, the same edit entry point) and mounts `Render` if the editor
+   * declares one. An editor that draws itself through a portal can omit `Render`.
+   */
+  const openScore = useCallback((context) => {
+    const roll = currentPianoRoll()
+    if (!roll) return
+    setRollState({ roll, context })
+    roll.open?.(context)
+  }, [])
 
   // A different Session is a different workspace, and an open project belongs to
   // the old one — close it rather than let the shell keep writing to a folder the

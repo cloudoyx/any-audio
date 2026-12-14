@@ -353,7 +353,7 @@ function TrackRow({ track, peaksById, scale, active, headWidth, rowHeight, style
   )
 }
 
-export function Timeline({ root, projectId, project, materials, transport, onEdit, selection, onSelect, onClipOpen, onUndo, onRedo, range, onRange, onClearSelection, scale = 60, onScale, rowHeight = TRACK_HEIGHT }) {
+export function Timeline({ root, projectId, project, materials, transport, onEdit, selection, onSelect, onClipOpen, onOpenScore, onUndo, onRedo, range, onRange, onClearSelection, scale = 60, onScale, rowHeight = TRACK_HEIGHT }) {
   const [activeTrackId, setActiveTrackId] = useState(project.tracks[0]?.id ?? null)
   const [headWidth, setHeadWidth] = useState(HEAD_WIDTH)
   const peaksById = usePeaks(root, projectId, materials)
@@ -701,7 +701,9 @@ export function Timeline({ root, projectId, project, materials, transport, onEdi
             showScoreEntry: Boolean(roll) && (roll.canEdit
               ? Boolean(roll.canEdit(track, materialById))
               : canEditScore(track, materialById)),
-            onOpenScore: () => roll?.open({
+            // The context is built here, where the arrangement and the transport
+            // already are; the panel decides what to do with it.
+            onOpenScore: () => onOpenScore?.({
               root,
               projectId,
               project,

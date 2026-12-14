@@ -109,14 +109,25 @@ test('the head draws 改谱 only when a roll is registered and the track is a si
 })
 
 test('open() receives everything the editor needs', () => {
-  assert.match(timeline, /roll\?\.open\(\{/, 'the timeline calls the hook')
+  assert.match(timeline, /onOpenScore: \(\) => onOpenScore\?\.\(\{/, 'the timeline builds the context and hands it up')
   for (const field of ['root', 'projectId', 'project', 'track', 'materials', 'targets', 'selection', 'onEdit', 'transport']) {
     assert.match(
-      timeline.slice(timeline.indexOf('onOpenScore: () => roll?.open('), timeline.indexOf('onOpenScore: () => roll?.open(') + 400),
+      timeline.slice(timeline.indexOf('onOpenScore: () => onOpenScore?.('), timeline.indexOf('onOpenScore: () => onOpenScore?.(') + 400),
       new RegExp(`\\b${field}[,:]`),
       `open() must be handed ${field}`,
     )
   }
+})
+
+test('the panel mounts an editor that wants to draw inside the clip bay', () => {
+  // The editor is another session's module; the clip bay only provides the slot.
+  // An editor that prefers to draw itself through a portal simply omits `Render`.
+  const panel = readFileSync(join(root, 'src', 'client', 'clipbay', 'panel.js'), 'utf8').replace(/\r\n/g, '\n')
+  assert.match(panel, /const openScore = useCallback\(\(context\) => \{/, 'the panel receives the context')
+  assert.match(panel, /const roll = currentPianoRoll\(\)/, 'and reads the registration')
+  assert.match(panel, /roll\.open\?\.\(context\)/, 'it calls open')
+  assert.match(panel, /rollState\?\.roll\?\.Render/, 'and renders Render when the editor declares one')
+  assert.match(panel, /onClose: \(\) => setRollState\(null\)/, 'with a close that clears the slot')
 })
 
 test('the hook module stays importable without a browser', () => {
