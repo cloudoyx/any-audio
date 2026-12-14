@@ -436,12 +436,50 @@ try {
     assert.equal(requests.filter((entry) => /send|message/i.test(entry.suffix)).length, 0, 'nothing was sent')
   })
 
+  await test('dragging a note follows the actual piano keys in both directions', async () => {
+    const grid = await page.locator('canvas').last().boundingBox()
+    const view = JSON.parse(await page.locator('[data-roll-view]').getAttribute('data-roll-view'))
+    const x = grid.x + (1.5 - view.fromSec) * view.pxPerSec
+    const center = async midi => {
+      const key = await page.locator('[data-roll-key="' + midi + '"]').boundingBox()
+      return key.y + key.height / 2
+    }
+    for (const [target, name] of [[58, 'A♯3'], [62, 'D4']]) {
+      await page.mouse.move(x, await center(60))
+      await page.mouse.down()
+      await page.mouse.move(x, await center(target), { steps: 4 })
+      await page.mouse.up()
+      await page.locator('b').filter({ hasText: name }).first().waitFor({ timeout: 2000 })
+      await page.getByRole('button', { name: '撤销', exact: true }).click()
+    }
+    for (const [button, name] of [['−', 'B3'], ['＋', 'C4']]) {
+      await page.getByRole('button', { name: button, exact: true }).click()
+      await page.locator('b').filter({ hasText: name }).first().waitFor({ timeout: 2000 })
+    }
+  })
+
   await test('piano mode plays without a voicebank', async () => {
     await page.getByRole('button', { name: '钢琴', exact: true }).click()
     await page.getByRole('button', { name: '播放', exact: true }).click()
     await page.waitForTimeout(350)
     assert.ok(await page.getByRole('button', { name: '暂停', exact: true }).isVisible())
     await page.getByRole('button', { name: '暂停', exact: true }).click()
+  })
+
+  await test('Space on the accompaniment switch plays only the roll and keeps the switch unchanged', async () => {
+    const box = page.locator('input[type="checkbox"]')
+    const before = await box.isChecked()
+    await page.evaluate(() => {
+      window.__backgroundSpaces = 0
+      window.addEventListener('keydown', e => { if (e.code === 'Space') window.__backgroundSpaces++ })
+    })
+    await box.focus()
+    await page.keyboard.press('Space')
+    await page.getByRole('button', { name: '暂停', exact: true }).waitFor({ timeout: 2000 })
+    await page.keyboard.press('Space')
+    await page.getByRole('button', { name: '播放', exact: true }).waitFor({ timeout: 2000 })
+    assert.equal(await box.isChecked(), before)
+    assert.equal(await page.evaluate(() => window.__backgroundSpaces), 0)
   })
 
   await test('double-clicking empty grid adds a note, undo and redo work', async () => {

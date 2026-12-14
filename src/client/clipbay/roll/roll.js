@@ -1205,7 +1205,7 @@ export function SingRoll({
       const typing = target && ((target.tagName === 'INPUT' && !['checkbox', 'radio', 'button', 'range'].includes(target.type)) ||
         target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)
       if (event.isComposing || event.keyCode === 229) return
-      if (event.code === 'Space' && !typing) {
+      if ((event.code === 'Space' || event.key === ' ') && !typing) {
         event.preventDefault()
         event.stopImmediatePropagation()
         if (!event.repeat) togglePlay()
@@ -1732,9 +1732,9 @@ export function SingRoll({
         selectedNote
             ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 8 } },
               h('div', { style: { display: 'flex', alignItems: 'center', gap: 6 } },
-                h(Btn, { onClick: () => commit((current) => updateNote(current, selectedNote.id, { midi: selectedNote.midi + 1 })) }, '−'),
+                h(Btn, { onClick: () => commit((current) => updateNote(current, selectedNote.id, { midi: Math.max(0, selectedNote.midi - 1) })) }, '−'),
                 h('b', { style: { flex: 1, textAlign: 'center', fontSize: 16 } }, pitchName(selectedNote.midi)),
-                h(Btn, { onClick: () => commit((current) => updateNote(current, selectedNote.id, { midi: selectedNote.midi - 1 })) }, '＋')),
+                h(Btn, { onClick: () => commit((current) => updateNote(current, selectedNote.id, { midi: Math.min(127, selectedNote.midi + 1) })) }, '＋')),
               h('span', { style: { fontSize: 11, color: mutedText } }, tr('移调', 'Transpose')),
               h(LyricField, {
                 note: selectedNote,
