@@ -280,6 +280,43 @@ await test('the saved score gives MIDI export its notes and lyrics without quant
   assert.deepEqual(notes.map((note) => note.lyric), ['一', '二'])
 })
 
+await test('contiguous notes keep the old timing and the tool defaults', async () => {
+  const projectId = await freshProject('sing-score-defaults')
+  const result = await singToolDefinition.execute({
+    projectId,
+    notes: [[0, 0.5, 60, '啊'], [0.5, 0.5, 62, '哦']],
+  }, exec)
+  const dir = projectDir(repoRoot, projectId)
+  const score = await readScoreFile(dir, result.attached.materialId)
+  const index = await readMaterialIndex(repoRoot, projectId)
+  const material = index.materials.find((entry) => entry.id === result.attached.materialId)
+  const wav = await readMaterialWav(projectId, material.id)
+
+  assert.equal(result.attached.trackName, '演唱', 'default track name is unchanged')
+  assert.equal(result.attached.startSec, 0, 'default clip position is unchanged')
+  assert.ok(score.voicebank, 'the configured default voicebank is recorded')
+  assert.equal(score.voicebank, result.voicebank, 'the score stores the same voicebank the take used')
+  assert.equal(score.device, 'cpu', 'the device the engine actually used is recorded')
+  assert.equal(score.phrases.length, 1)
+  assert.equal(score.notes[0].start, 0)
+  assert.equal(score.notes[1].start, 0.5)
+  assert.ok(Math.abs(wav.rmsAt(0.1, 0.2)) > 0.05, 'contiguous notes start at zero, with no inserted rest')
+  assert.ok(score.durationSec < 1.6, `no phantom silence was inserted (${score.durationSec}s)`)
+})
+
+await test('startSec still moves the clip without moving the score time base', async () => {
+  const projectId = await freshProject('sing-score-startsec')
+  const result = await singToolDefinition.execute({
+    projectId,
+    notes: [[0, 0.5, 60, '啊'], [2, 0.5, 62, '哦']],
+    startSec: 12,
+  }, exec)
+  assert.equal(result.attached.startSec, 12)
+  const score = await readScoreFile(projectDir(repoRoot, projectId), result.attached.materialId)
+  assert.equal(score.notes[0].start, 0, 'score stays material-relative')
+  assert.equal(score.notes[1].start, 2)
+})
+
 // ---------------------------------------------------------------------------
 console.log(`\n${passed}/${passed + failed} passed`)
 await rm(scratch, { recursive: true, force: true })
