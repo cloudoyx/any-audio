@@ -693,6 +693,21 @@ function ProjectShell({ root, projectId, onBack, inputActions, useInput, setting
     if (request.kind === 'delete' || request.kind === 'track-delete') setSelection(null)
   }, [project, selection, transport.positionSec, update])
 
+  /**
+   * 改谱: hand the track to the registered 卷帘窗 and render what it returns.
+   *
+   * The editor is a separate session's work, so this surface knows nothing about
+   * its internals: it passes the context it has (project, track, sing clips,
+   * transport, the same edit entry point) and mounts `Render` if the editor
+   * declares one. An editor that draws itself through a portal can omit `Render`.
+   */
+  const openScore = useCallback((context) => {
+    const roll = currentPianoRoll()
+    if (!roll) return
+    setRollState({ roll, context })
+    roll.open?.(context)
+  }, [])
+
   // Starting playback needs a resumed AudioContext, which the browser only allows
   // after a gesture; the play button is that gesture.
   if (status === 'loading') {
@@ -1306,21 +1321,6 @@ export function ClipBayPanel({ useWorkspaces, sessionId, inputActions, useInput,
       void copyEntry(text, caught)
     }
   }, [draft, filled, inputActions, copyEntry])
-
-  /**
-   * 改谱: hand the track to the registered 卷帘窗 and render what it returns.
-   *
-   * The editor is a separate session's work, so this surface knows nothing about
-   * its internals: it passes the context it has (project, track, sing clips,
-   * transport, the same edit entry point) and mounts `Render` if the editor
-   * declares one. An editor that draws itself through a portal can omit `Render`.
-   */
-  const openScore = useCallback((context) => {
-    const roll = currentPianoRoll()
-    if (!roll) return
-    setRollState({ roll, context })
-    roll.open?.(context)
-  }, [])
 
   // A different Session is a different workspace, and an open project belongs to
   // the old one — close it rather than let the shell keep writing to a folder the

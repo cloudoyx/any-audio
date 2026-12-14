@@ -123,6 +123,14 @@ test('the panel mounts an editor that wants to draw inside the clip bay', () => 
   // The editor is another session's module; the clip bay only provides the slot.
   // An editor that prefers to draw itself through a portal simply omits `Render`.
   const panel = readFileSync(join(root, 'src', 'client', 'clipbay', 'panel.js'), 'utf8').replace(/\r\n/g, '\n')
+  // It has to live in ProjectShell and nowhere else: declared in ClipBayPanel and
+  // used in ProjectShell is a ReferenceError at render time with a green build
+  // (this exact mistake shipped once here — the clip bay went blank after opening
+  // a project).
+  const shellAt = panel.indexOf('function ProjectShell(')
+  const drawerAt = panel.indexOf('function HelpDrawer(')
+  const declaredAt = panel.indexOf('const openScore = useCallback(')
+  assert.ok(declaredAt > shellAt && declaredAt < drawerAt, 'openScore is declared inside ProjectShell')
   assert.match(panel, /const openScore = useCallback\(\(context\) => \{/, 'the panel receives the context')
   assert.match(panel, /const roll = currentPianoRoll\(\)/, 'and reads the registration')
   assert.match(panel, /roll\.open\?\.\(context\)/, 'it calls open')
