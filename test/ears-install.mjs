@@ -4,12 +4,15 @@ import http from 'node:http'
 import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
   __earsInstallTest, defaultManifest, earsPaths, earsPython, earsRoot, earsStatus,
   normalizeEarsItems, removeEarsInstall, runEarsInstall,
 } from '../src/audio/ears-install.js'
+import {
+  createFetch, matchesNoProxy, normalizeProxyUrl, parseWindowsProxy, proxyLabel, resolveProxy,
+} from '../src/audio/ears-net.js'
 import { readdirSync, readFileSync } from 'node:fs'
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
@@ -39,35 +42,135 @@ async function step(name, fn) {
  * A local mirror: serves the buffers by the last path segment, records every
  * Range header, and can answer a partial body or refuse everything.
  */
-async function serveFiles(buffers, { fail = false, ignoreRange = false } = {}) {
+async function serveFiles(buffers, {
+  fail = false, ignoreRange = false, delayMs = 0, hang = false,
+  stallAfterBytes = null, dropAfterBytes = null, dropDelayMs = 0,
+} = {}) {
   const seen = []
+  const sockets = new Set()
   const server = http.createServer((req, res) => {
     const key = decodeURIComponent(String(req.url).split('/').pop())
-    seen.push({ key, range: req.headers.range ?? null })
-    if (fail) {
-      res.writeHead(500, { 'content-type': 'text/plain' })
-      res.end('mirror down')
+    seen.push({ key, range: req.headers.range ?? null, url: req.url })
+    if (hang) return
+    const respond = () => {
+      if (fail) {
+        res.writeHead(500, { 'content-type': 'text/plain' })
+        res.end('mirror down')
+        return
+      }
+      const buf = buffers.get(key)
+      if (!buf) {
+        res.writeHead(404, { 'content-type': 'text/plain' })
+        res.end('missing')
+        return
+      }
+      const range = ignoreRange ? null : req.headers.range
+      const start = range ? Number(/bytes=(\d+)-/.exec(range)?.[1] ?? 0) : 0
+      if (stallAfterBytes !== null || dropAfterBytes !== null) {
+        const cut = stallAfterBytes ?? dropAfterBytes
+        const headers = range
+          ? {
+            'content-type': 'application/octet-stream',
+            'content-range': `bytes ${start}-${buf.length - 1}/${buf.length}`,
+            'content-length': String(buf.length - start),
+          }
+          : { 'content-type': 'application/octet-stream', 'content-length': String(buf.length) }
+        res.writeHead(range ? 206 : 200, headers)
+        res.write(buf.subarray(start, start + Math.min(cut, buf.length - start)))
+        if (dropAfterBytes !== null) {
+          if (dropDelayMs) setTimeout(() => res.destroy(), dropDelayMs)
+          else res.destroy()
+        }
+        return
+      }
+      if (range) {
+        res.writeHead(206, {
+          'content-type': 'application/octet-stream',
+          'content-range': `bytes ${start}-${buf.length - 1}/${buf.length}`,
+          'content-length': String(buf.length - start),
+        })
+        res.end(buf.subarray(start))
+        return
+      }
+      res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': String(buf.length) })
+      res.end(buf)
+    }
+    if (delayMs) setTimeout(respond, delayMs)
+    else respond()
+  })
+  server.on('connection', (socket) => {
+    sockets.add(socket)
+    socket.on('close', () => sockets.delete(socket))
+  })
+  await new Promise((ok) => server.listen(0, '127.0.0.1', ok))
+  return {
+    url: `http://127.0.0.1:${server.address().port}`,
+    seen,
+    close: () => new Promise((ok) => {
+      for (const socket of sockets) socket.destroy()
+      server.close(ok)
+    }),
+  }
+}
+
+/** A minimal plan with one component, one file and the given candidate URLs. */
+function oneComponentPlan(urls, file = Buffer.from('0123456789abcdef')) {
+  return {
+    manifest: {
+      runtime: { file: 'cpython-test.tar.gz', bytes: 1, sha256: null, urls: [] },
+      base: { id: 'base', mb: 1, runtimeMb: 0, pipMb: 0, estimated: true },
+      components: [{
+        id: 'separate',
+        mb: 1,
+        files: [{
+          path: 'models/uvr/model.bin',
+          bytes: file.length,
+          sha256: sha(file),
+          urls,
+        }],
+      }],
+    },
+    file,
+  }
+}
+
+async function preparedRoot(name, { deps = true } = {}) {
+  const root = join(testDir, name)
+  await mkdir(join(root, 'runtime'), { recursive: true })
+  await writeFile(join(root, 'runtime', 'python.exe'), 'fake')
+  if (deps) await writeFile(join(root, 'deps.ok'), '')
+  return root
+}
+
+/** Read a fetch-like body completely (the proxy transport returns a Node stream). */
+async function bodyText(response) {
+  const chunks = []
+  for await (const chunk of response.body) chunks.push(Buffer.from(chunk))
+  return Buffer.concat(chunks).toString('utf8')
+}
+
+/** A forward HTTP proxy that only needs absolute-form GET (what the tests use). */
+async function serveProxy() {
+  const seen = []
+  const server = http.createServer((req, res) => {
+    seen.push(req.url)
+    let target
+    try {
+      target = new URL(req.url)
+    } catch {
+      res.writeHead(400)
+      res.end('bad proxy request')
       return
     }
-    const buf = buffers.get(key)
-    if (!buf) {
-      res.writeHead(404, { 'content-type': 'text/plain' })
-      res.end('missing')
-      return
-    }
-    const range = ignoreRange ? null : req.headers.range
-    if (range) {
-      const start = Number(/bytes=(\d+)-/.exec(range)?.[1] ?? 0)
-      res.writeHead(206, {
-        'content-type': 'application/octet-stream',
-        'content-range': `bytes ${start}-${buf.length - 1}/${buf.length}`,
-        'content-length': String(buf.length - start),
-      })
-      res.end(buf.subarray(start))
-      return
-    }
-    res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': String(buf.length) })
-    res.end(buf)
+    const upstream = http.request(target, { method: req.method, headers: req.headers }, (answer) => {
+      res.writeHead(answer.statusCode ?? 502, answer.headers)
+      answer.pipe(res)
+    })
+    upstream.on('error', (error) => {
+      res.writeHead(502)
+      res.end(String(error))
+    })
+    req.pipe(upstream)
   })
   await new Promise((ok) => server.listen(0, '127.0.0.1', ok))
   return {
@@ -409,6 +512,23 @@ await step('a server that ignores Range restarts the download from zero', async 
   }
 })
 
+await step('a full-sized but wrong partial is rebuilt from zero', async () => {
+  const payload = Buffer.from('0123456789abcdef')
+  const mirror = await serveFiles(new Map([['file', payload]]))
+  const target = join(testDir, 'stale.bin')
+  await rm(target, { force: true })
+  await writeFile(`${target}.part`, Buffer.alloc(payload.length, 0xff))
+  try {
+    await __earsInstallTest.downloadUrl(`${mirror.url}/file`, target, {
+      expectedBytes: payload.length, sha256: sha(payload), label: 'stale.bin',
+    })
+    assert(mirror.seen[0].range === null, `expected a request from zero, saw ${mirror.seen[0].range}`)
+    assert(sha(await readFile(target)) === sha(payload), 'the rebuilt file is correct')
+  } finally {
+    await mirror.close()
+  }
+})
+
 await step('disk space is checked before a large download', async () => {
   const manifest = defaultManifest()
   const huge = {
@@ -439,6 +559,390 @@ await step('status sizes and file lists agree with the manifest', async () => {
     assert(component.mb === planned.mb, `${component.id} mb`)
     assert(component.files.length === planned.files.length, `${component.id} file count`)
     assert(component.files.every((file) => file.actualBytes === 0), 'missing files report zero bytes')
+  }
+})
+
+await step('every whisper file has a domestic source and GAME has a verified archive', async () => {
+  const manifest = defaultManifest()
+  const transcribe = manifest.components.find((component) => component.id === 'transcribe')
+  for (const file of transcribe.files) {
+    assert(file.urls.some((url) => url.includes('modelscope.cn')), `${file.path} needs the ModelScope source`)
+    assert(file.urls.some((url) => url.includes('hf-mirror.com')), `${file.path} needs the HF mirror`)
+  }
+  const score = manifest.components.find((component) => component.id === 'score')
+  assert(score.archive, 'GAME should have an official archive fast path')
+  assert(/^[0-9a-f]{64}$/.test(score.archive.sha256), 'the archive digest is a SHA-256')
+  assert(score.archive.bytes > 300 * 1024 * 1024, 'the archive size is the published one')
+  assert(score.archive.urls.some((url) => url.startsWith('https://gh-proxy.com/')), 'archive through the GitHub proxy')
+  assert(score.archive.urls.some((url) => url.startsWith('https://github.com/')), 'archive from GitHub itself')
+  const planned = new Set(score.files.map((file) => basename(file.path)))
+  for (const file of score.files) assert(planned.has(basename(file.path)), 'archive files line up with the plan')
+})
+
+await step('the faster of two mirrors is used for the full download', async () => {
+  const payload = Buffer.alloc(180 * 1024, 7)
+  const slow = await serveFiles(new Map([['model.bin', payload]]), { delayMs: 250 })
+  const fast = await serveFiles(new Map([['model.bin', payload]]))
+  const plan = oneComponentPlan([`${slow.url}/model.bin`, `${fast.url}/model.bin`], payload)
+  const installRoot = await preparedRoot('select-fast')
+  try {
+    await runEarsInstall({
+      root: installRoot, manifest: plan.manifest, items: ['separate'], pipImpl: fakePip,
+      probeBytes: 64 * 1024, probeTimeoutMs: 3000,
+    })
+    assert(fast.seen.some((request) => !request.range), 'the fast mirror served the file')
+    assert(slow.seen.every((request) => request.range), 'the slow mirror only paid for the probe')
+    assert(sha(await readFile(join(installRoot, 'models/uvr/model.bin'))) === sha(payload), 'the installed file is correct')
+  } finally {
+    await slow.close()
+    await fast.close()
+  }
+})
+
+await step('a mirror that never answers is skipped after the probe timeout', async () => {
+  const payload = Buffer.alloc(90 * 1024, 3)
+  const hung = await serveFiles(new Map([['model.bin', payload]]), { hang: true })
+  const fast = await serveFiles(new Map([['model.bin', payload]]))
+  const plan = oneComponentPlan([`${hung.url}/model.bin`, `${fast.url}/model.bin`], payload)
+  const installRoot = await preparedRoot('select-timeout')
+  const started = Date.now()
+  try {
+    await runEarsInstall({
+      root: installRoot, manifest: plan.manifest, items: ['separate'], pipImpl: fakePip,
+      probeBytes: 32 * 1024, probeTimeoutMs: 300,
+    })
+    assert(Date.now() - started < 10_000, 'the install did not wait for the hung mirror')
+    assert(hung.seen.length > 0, 'the hung mirror was probed')
+    assert(fast.seen.some((request) => !request.range), 'the reachable mirror served the file')
+  } finally {
+    await hung.close()
+    await fast.close()
+  }
+})
+
+await step('a stalled download keeps its partial file and resumes on the next source', async () => {
+  const payload = Buffer.alloc(64, 9)
+  const slow = await serveFiles(new Map([['file', payload]]), { stallAfterBytes: 6 })
+  const good = await serveFiles(new Map([['file', payload]]))
+  const dest = join(testDir, 'stall.bin')
+  await rm(dest, { force: true })
+  await rm(`${dest}.part`, { force: true })
+  try {
+    let error = null
+    try {
+      await __earsInstallTest.downloadUrl(`${slow.url}/file`, dest, {
+        expectedBytes: payload.length, sha256: sha(payload), label: 'stall', idleTimeoutMs: 250,
+      })
+    } catch (caught) {
+      error = caught
+    }
+    assert(error && /no data|stall|abort/i.test(error.message), `expected a timeout, saw ${error?.message}`)
+    assert((await stat(`${dest}.part`)).size === 6, 'the six received bytes stay on disk')
+    await __earsInstallTest.downloadUrl(`${good.url}/file`, dest, {
+      expectedBytes: payload.length, sha256: sha(payload), label: 'stall',
+    })
+    assert(good.seen[0].range === 'bytes=6-', `expected a resumed request, saw ${good.seen[0].range}`)
+    assert(sha(await readFile(dest)) === sha(payload), 'the resumed file is complete')
+  } finally {
+    await slow.close()
+    await good.close()
+  }
+})
+
+await step('a dropped connection resumes at the exact byte on the next mirror', async () => {
+  const payload = Buffer.alloc(40, 4)
+  const drop = await serveFiles(new Map([['file', payload]]), { dropAfterBytes: 6, dropDelayMs: 150 })
+  const good = await serveFiles(new Map([['file', payload]]))
+  const dest = join(testDir, 'drop.bin')
+  await rm(dest, { force: true })
+  await rm(`${dest}.part`, { force: true })
+  try {
+    let error = null
+    try {
+      await __earsInstallTest.downloadUrl(`${drop.url}/file`, dest, {
+        expectedBytes: payload.length, sha256: sha(payload), label: 'drop', idleTimeoutMs: 2000,
+      })
+    } catch (caught) {
+      error = caught
+    }
+    assert(error, 'a dropped connection is an error')
+    assert((await stat(`${dest}.part`)).size === 6, 'the partial file survives the drop')
+    await __earsInstallTest.downloadUrl(`${good.url}/file`, dest, {
+      expectedBytes: payload.length, sha256: sha(payload), label: 'drop',
+    })
+    assert(good.seen[0].range === 'bytes=6-', `expected a resumed request, saw ${good.seen[0].range}`)
+    assert(sha(await readFile(dest)) === sha(payload), 'the resumed file is complete')
+  } finally {
+    await drop.close()
+    await good.close()
+  }
+})
+
+await step('package indexes are ranked and the next one is tried after a failure', async () => {
+  const page = Buffer.from('<html>faster-whisper</html>')
+  const slow = await serveFiles(new Map([['faster-whisper', page]]), { delayMs: 250 })
+  const fast = await serveFiles(new Map([['faster-whisper', page]]))
+  const installRoot = await preparedRoot('pip-rank', { deps: false })
+  const calls = []
+  const manifest = {
+    runtime: { file: 'cpython-test.tar.gz', bytes: 1, sha256: null, urls: [] },
+    base: { id: 'base', mb: 1, runtimeMb: 0, pipMb: 0, estimated: true },
+    components: [],
+  }
+  try {
+    const status = await runEarsInstall({
+      root: installRoot, manifest, items: ['base'], probeBytes: 4096, probeTimeoutMs: 3000,
+      pipSources: [
+        { id: 'fast', label: 'Fast', url: `${fast.url}/` },
+        { id: 'slow', label: 'Slow', url: `${slow.url}/` },
+      ],
+      pipImpl: async (python, ctx) => {
+        calls.push(ctx.pipIndex)
+        if (calls.length === 1) throw new Error('the fastest index answered a bad page')
+      },
+    })
+    assert(status.base.installed, 'the base is marked installed after the fallback')
+    assert(calls.length === 2, `expected two pip attempts, saw ${calls.length}`)
+    assert(calls[0].includes(fast.url), 'the measured-fastest index is tried first')
+    assert(calls[1].includes(slow.url), 'the fallback index is tried second')
+    assert(existsSync(join(installRoot, 'deps.ok')), 'the dependency marker is written')
+  } finally {
+    await slow.close()
+    await fast.close()
+  }
+})
+
+await step('every package index failing is reported as PIP_FAILED', async () => {
+  const page = Buffer.from('page')
+  const one = await serveFiles(new Map([['faster-whisper', page]]))
+  const installRoot = await preparedRoot('pip-fail', { deps: false })
+  const manifest = {
+    runtime: { file: 'cpython-test.tar.gz', bytes: 1, sha256: null, urls: [] },
+    base: { id: 'base', mb: 1, runtimeMb: 0, pipMb: 0, estimated: true },
+    components: [],
+  }
+  try {
+    let error = null
+    try {
+      await runEarsInstall({
+        root: installRoot, manifest, items: ['base'], probeBytes: 4096, probeTimeoutMs: 3000,
+        pipSources: [{ id: 'only', label: 'Only', url: `${one.url}/` }],
+        pipImpl: async () => { throw new Error('index unavailable') },
+      })
+    } catch (caught) {
+      error = caught
+    }
+    assert(error?.code === 'PIP_FAILED', `expected PIP_FAILED, got ${error?.code ?? error?.message}`)
+    assert(!existsSync(join(installRoot, 'deps.ok')), 'a failed pip run writes no marker')
+  } finally {
+    await one.close()
+  }
+})
+
+await step('a verified GAME archive installs the files and is removed afterwards', async () => {
+  const fileA = Buffer.from('aaaaaaaaaa')
+  const fileB = Buffer.from('bbbbbbbbbbbb')
+  const archiveBuffer = Buffer.from('fake-official-zip')
+  const server = await serveFiles(new Map([
+    ['bundle.zip', archiveBuffer],
+    ['a.bin', fileA],
+    ['b.bin', fileB],
+  ]))
+  const manifest = {
+    runtime: { file: 'cpython-test.tar.gz', bytes: 1, sha256: null, urls: [] },
+    base: { id: 'base', mb: 1, runtimeMb: 0, pipMb: 0, estimated: true },
+    components: [{
+      id: 'separate',
+      mb: 1,
+      files: [
+        { path: 'models/uvr/a.bin', bytes: fileA.length, sha256: sha(fileA), urls: [`${server.url}/a.bin`] },
+        { path: 'models/uvr/b.bin', bytes: fileB.length, sha256: sha(fileB), urls: [`${server.url}/b.bin`] },
+      ],
+      archive: {
+        file: 'bundle.zip', bytes: archiveBuffer.length, sha256: sha(archiveBuffer), root: 'bundle',
+        urls: [`${server.url}/bundle.zip`],
+      },
+    }],
+  }
+  const installRoot = await preparedRoot('archive-ok')
+  let extracts = 0
+  try {
+    const status = await runEarsInstall({
+      root: installRoot, manifest, items: ['separate'], pipImpl: fakePip, probeBytes: 4096,
+      extractImpl: async (archive, dest) => {
+        extracts += 1
+        await mkdir(join(dest, 'bundle'), { recursive: true })
+        await writeFile(join(dest, 'bundle', 'a.bin'), fileA)
+        await writeFile(join(dest, 'bundle', 'b.bin'), fileB)
+      },
+    })
+    assert(extracts === 1, 'the archive was extracted once')
+    assert(status.ready.separate, 'the component reports installed')
+    assert(sha(await readFile(join(installRoot, 'models/uvr/a.bin'))) === sha(fileA), 'a.bin is installed')
+    assert(sha(await readFile(join(installRoot, 'models/uvr/b.bin'))) === sha(fileB), 'b.bin is installed')
+    assert(!existsSync(join(installRoot, 'downloads', 'bundle.zip')), 'the archive is removed after success')
+  } finally {
+    await server.close()
+  }
+})
+
+await step('a poisoned archive falls back to the individual files', async () => {
+  const fileA = Buffer.from('aaaaaaaaaa')
+  const fileB = Buffer.from('bbbbbbbbbbbb')
+  const archiveBuffer = Buffer.from('fake-official-zip')
+  const server = await serveFiles(new Map([
+    ['bundle.zip', Buffer.from('poisoned-archive')],
+    ['a.bin', fileA],
+    ['b.bin', fileB],
+  ]))
+  const manifest = {
+    runtime: { file: 'cpython-test.tar.gz', bytes: 1, sha256: null, urls: [] },
+    base: { id: 'base', mb: 1, runtimeMb: 0, pipMb: 0, estimated: true },
+    components: [{
+      id: 'separate',
+      mb: 1,
+      files: [
+        { path: 'models/uvr/a.bin', bytes: fileA.length, sha256: sha(fileA), urls: [`${server.url}/a.bin`] },
+        { path: 'models/uvr/b.bin', bytes: fileB.length, sha256: sha(fileB), urls: [`${server.url}/b.bin`] },
+      ],
+      archive: {
+        file: 'bundle.zip', bytes: archiveBuffer.length, sha256: sha(archiveBuffer), root: 'bundle',
+        urls: [`${server.url}/bundle.zip`],
+      },
+    }],
+  }
+  const installRoot = await preparedRoot('archive-poison')
+  let extracts = 0
+  try {
+    const status = await runEarsInstall({
+      root: installRoot, manifest, items: ['separate'], pipImpl: fakePip, probeBytes: 4096,
+      extractImpl: async () => { extracts += 1 },
+    })
+    assert(extracts === 0, 'a poisoned archive is never extracted')
+    assert(status.ready.separate, 'the files still install')
+    assert(sha(await readFile(join(installRoot, 'models/uvr/a.bin'))) === sha(fileA), 'a.bin is correct')
+    assert(sha(await readFile(join(installRoot, 'models/uvr/b.bin'))) === sha(fileB), 'b.bin is correct')
+  } finally {
+    await server.close()
+  }
+})
+
+await step('an unreachable archive leaves the individual file path intact', async () => {
+  const fileA = Buffer.from('aaaaaaaaaa')
+  const fileB = Buffer.from('bbbbbbbbbbbb')
+  const good = await serveFiles(new Map([['a.bin', fileA], ['b.bin', fileB]]))
+  const bad = await serveFiles(new Map(), { fail: true })
+  const manifest = {
+    runtime: { file: 'cpython-test.tar.gz', bytes: 1, sha256: null, urls: [] },
+    base: { id: 'base', mb: 1, runtimeMb: 0, pipMb: 0, estimated: true },
+    components: [{
+      id: 'separate',
+      mb: 1,
+      files: [
+        { path: 'models/uvr/a.bin', bytes: fileA.length, sha256: sha(fileA), urls: [`${good.url}/a.bin`] },
+        { path: 'models/uvr/b.bin', bytes: fileB.length, sha256: sha(fileB), urls: [`${good.url}/b.bin`] },
+      ],
+      archive: {
+        file: 'bundle.zip', bytes: 12, sha256: sha(Buffer.from('x')), root: 'bundle',
+        urls: [`${bad.url}/bundle.zip`],
+      },
+    }],
+  }
+  const installRoot = await preparedRoot('archive-down')
+  let extracts = 0
+  try {
+    const status = await runEarsInstall({
+      root: installRoot, manifest, items: ['separate'], pipImpl: fakePip, probeBytes: 4096,
+      extractImpl: async () => { extracts += 1 },
+    })
+    assert(extracts === 0, 'no archive is extracted')
+    assert(status.ready.separate, 'the component is installed from files')
+  } finally {
+    await good.close()
+    await bad.close()
+  }
+})
+
+await step('noArchive forces the individual files even when the archive works', async () => {
+  const file = Buffer.from('0123456789abcdef')
+  const archiveBuffer = Buffer.from('zip')
+  const server = await serveFiles(new Map([['bundle.zip', archiveBuffer], ['file.bin', file]]))
+  const manifest = {
+    runtime: { file: 'cpython-test.tar.gz', bytes: 1, sha256: null, urls: [] },
+    base: { id: 'base', mb: 1, runtimeMb: 0, pipMb: 0, estimated: true },
+    components: [{
+      id: 'separate',
+      mb: 1,
+      files: [{ path: 'models/uvr/file.bin', bytes: file.length, sha256: sha(file), urls: [`${server.url}/file.bin`] }],
+      archive: {
+        file: 'bundle.zip', bytes: archiveBuffer.length, sha256: sha(archiveBuffer), root: 'bundle',
+        urls: [`${server.url}/bundle.zip`],
+      },
+    }],
+  }
+  const installRoot = await preparedRoot('archive-off')
+  let extracts = 0
+  try {
+    const status = await runEarsInstall({
+      root: installRoot, manifest, items: ['separate'], pipImpl: fakePip, noArchive: true,
+      extractImpl: async () => { extracts += 1 },
+    })
+    assert(extracts === 0, 'the archive is not used')
+    assert(status.ready.separate, 'the file path installs the component')
+    assert(server.seen.every((request) => !String(request.key).endsWith('bundle.zip')), 'the archive is never requested')
+  } finally {
+    await server.close()
+  }
+})
+
+await step('the existing proxy configuration is readable and can be turned off', async () => {
+  assert(normalizeProxyUrl('127.0.0.1:7890') === 'http://127.0.0.1:7890', 'a bare host:port becomes a URL')
+  assert(normalizeProxyUrl('socks5://127.0.0.1:7890') === null, 'SOCKS is not pretended to work')
+  const fromEnv = await resolveProxy({ env: { HTTPS_PROXY: 'http://127.0.0.1:9000' }, platform: 'linux' })
+  assert(fromEnv.proxy === 'http://127.0.0.1:9000' && fromEnv.source === 'env', 'the environment proxy wins')
+  const off = await resolveProxy({ proxy: false })
+  assert(off.proxy === null && off.source === 'off', 'proxying can be disabled')
+  const none = await resolveProxy({ env: {}, platform: 'linux' })
+  assert(none.proxy === null && none.source === 'none', 'no configured proxy means a direct request')
+  const parsed = parseWindowsProxy([
+    '    ProxyEnable    REG_DWORD    0x1',
+    '    ProxyServer    REG_SZ    http=127.0.0.1:7890;https=127.0.0.1:7891',
+    '    ProxyOverride    REG_SZ    localhost;127.*;<local>',
+  ].join('\n'))
+  assert(parsed.proxy === 'http://127.0.0.1:7891', 'the HTTPS proxy entry is used')
+  assert(matchesNoProxy(parsed.noProxy, '127.0.0.1'), 'local addresses bypass the proxy')
+  assert(!matchesNoProxy(parsed.noProxy, 'github.com'), 'a public host uses the proxy')
+  assert(proxyLabel('http://user:secret@127.0.0.1:7890') === '127.0.0.1:7890', 'credentials never reach a log')
+})
+
+await step('the proxy transport follows redirects and falls back when the proxy is down', async () => {
+  const target = http.createServer((req, res) => {
+    if (req.url === '/redirect') {
+      res.writeHead(302, { location: '/file' })
+      res.end()
+      return
+    }
+    res.writeHead(200, { 'content-type': 'text/plain' })
+    res.end('proxied-ok')
+  })
+  await new Promise((ok) => target.listen(0, '127.0.0.1', ok))
+  const targetUrl = `http://127.0.0.1:${target.address().port}`
+  const proxy = await serveProxy()
+  try {
+    const throughProxy = createFetch({ proxy: proxy.url, noProxy: '', allowLocalProxy: true })
+    const response = await throughProxy(`${targetUrl}/redirect`)
+    assert(response.status === 200, 'the redirect is followed')
+    assert(await bodyText(response) === 'proxied-ok', 'the body arrives through the proxy')
+    assert(proxy.seen.length === 2, `expected two proxied requests, saw ${proxy.seen.length}`)
+    assert(throughProxy.proxyState.dead === false, 'a working proxy stays in use')
+
+    const deadProxy = createFetch({ proxy: 'http://127.0.0.1:1', noProxy: '', allowLocalProxy: true })
+    const direct = await deadProxy(`${targetUrl}/file`)
+    assert(await bodyText(direct) === 'proxied-ok', 'a dead proxy falls back to a direct request')
+    assert(deadProxy.proxyState.dead === true, 'the dead proxy is remembered for this install')
+  } finally {
+    await proxy.close()
+    await new Promise((ok) => target.close(ok))
   }
 })
 

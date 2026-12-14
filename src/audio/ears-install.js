@@ -36,16 +36,24 @@ import { mkdir, mkdtemp, open, readdir, rename, rm, stat, statfs, writeFile } fr
 import { basename, dirname, join, resolve } from 'node:path'
 import { platform, tmpdir } from 'node:os'
 import { storagePath } from '../storage.js'
+import {
+  createFetch, formatDuration, formatSpeed, probeUrl, proxyLabel, resolveProxy,
+} from './ears-net.js'
 
 const GITHUB = 'https://github.com'
 const GH_PROXIES = ['https://gh-proxy.com/', 'https://ghproxy.net/']
 const HF = 'https://huggingface.co'
 const HF_MIRROR = 'https://hf-mirror.com'
+const MODELSCOPE = 'https://modelscope.cn/models/pengzhendong/faster-whisper-small/resolve/master'
 
-// GAME 1.0.3 medium (the official ONNX export, mirrored unmodified) and
+// GAME 1.0.3 Large FP32 (the weights the accepted baseline ran on; the HF repo
+// is named game-large-onnx even though the install directory says medium) and
 // faster-whisper small (multilingual, so one engine covers zh and en).
 const GAME_REPO = `aaatmy/game-large-onnx`
 const GAME_REV = 'e586efdb3c20fc3dbb41c28ee9d0186116498334'
+const GAME_ZIP = `${GITHUB}/openvpi/GAME/releases/download/v1.0.3/GAME-1.0.3-large-onnx.zip`
+const GAME_ZIP_SHA = '8a5480539fe7d995800dc0efe149b83a1cd4f4e4a36aa2a1f7665f1765dcac08'
+const GAME_ZIP_BYTES = 361619205
 const WHISPER_REPO = 'Systran/faster-whisper-small'
 const WHISPER_REV = '536b0662742c02347bc0e980a01041f333bce120'
 
@@ -55,6 +63,22 @@ const WHISPER_REV = '536b0662742c02347bc0e980a01041f333bce120'
  * FunASR — pitch comes from GAME, the f0 curve from Praat, text from Whisper.
  */
 export const PIP_INDEX = 'https://pypi.tuna.tsinghua.edu.cn/simple/'
+/**
+ * Package indexes are probed in parallel on every base install and ranked by
+ * measured throughput, so a mirror that is slow on one network is skipped on
+ * that network. All are well-known public PyPI mirrors; the official index is
+ * the last fallback.
+ */
+export const PIP_INDEXES = [
+  { id: 'huawei', label: 'Huawei Cloud', url: 'https://repo.huaweicloud.com/repository/pypi/simple/' },
+  { id: 'tuna', label: 'TUNA', url: 'https://pypi.tuna.tsinghua.edu.cn/simple/' },
+  { id: 'ustc', label: 'USTC', url: 'https://pypi.mirrors.ustc.edu.cn/simple/' },
+  { id: 'aliyun', label: 'Aliyun', url: 'https://mirrors.aliyun.com/pypi/simple/' },
+  { id: 'tencent', label: 'Tencent Cloud', url: 'https://mirrors.cloud.tencent.com/pypi/simple/' },
+  { id: 'bfsu', label: 'BFSU', url: 'https://mirrors.bfsu.edu.cn/pypi/web/simple/' },
+  { id: 'pypi', label: 'PyPI', url: 'https://pypi.org/simple/' },
+]
+const PIP_PROBE_PACKAGE = 'faster-whisper'
 export const PIP_SPECS = [
   'numpy==2.2.6',
   'scipy==1.15.3',
@@ -90,19 +114,20 @@ export function defaultManifest() {
   const uvrFile = `${GITHUB}/TRvlvr/model_repo/releases/download/all_public_uvr_models/${uvr}`
   const whisper = (file) => `${HF}/${WHISPER_REPO}/resolve/${WHISPER_REV}/${file}`
   const whisperMirror = (file) => `${HF_MIRROR}/${WHISPER_REPO}/resolve/${WHISPER_REV}/${file}`
+  const whisperCn = (file) => `${MODELSCOPE}/${file}`
   const game = (file) => `${HF}/${GAME_REPO}/resolve/${GAME_REV}/${file}`
   const gameMirror = (file) => `${HF_MIRROR}/${GAME_REPO}/resolve/${GAME_REV}/${file}`
 
   const separate = [
-    { ...modelFile('models/uvr/UVR-MDX-NET-Voc_FT.onnx', 66762490, '534b2070fcc7df514b13ef660dc8cbb328679c2374d04354a5c42bb14ecce111'), urls: [GH_PROXIES[0] + uvrFile, uvrFile] },
+    { ...modelFile('models/uvr/UVR-MDX-NET-Voc_FT.onnx', 66762490, '534b2070fcc7df514b13ef660dc8cbb328679c2374d04354a5c42bb14ecce111'), urls: [GH_PROXIES[0] + uvrFile, GH_PROXIES[1] + uvrFile, uvrFile] },
   ]
   // model.bin is the weights; the three small json/txt files are the tokenizer
   // and vocabulary that must match it, so they move with it.
   const transcribe = [
-    { ...modelFile('models/whisper/faster-whisper-small/model.bin', 483546902, '3e305921506d8872816023e4c273e75d2419fb89b24da97b4fe7bce14170d671'), urls: [whisperMirror('model.bin'), whisper('model.bin')] },
-    { ...modelFile('models/whisper/faster-whisper-small/config.json', 2370, 'b55496ac7940a7ae47d2c01eab40edfd8701feec1229d9cce3b40014383fb828'), urls: [whisperMirror('config.json'), whisper('config.json')] },
-    { ...modelFile('models/whisper/faster-whisper-small/tokenizer.json', 2203239, 'fb7b63191e9bb045082c79fd742a3106a12c99513ab30df4a0d47fa6cb6fd0ab'), urls: [whisperMirror('tokenizer.json'), whisper('tokenizer.json')] },
-    { ...modelFile('models/whisper/faster-whisper-small/vocabulary.txt', 459861, '34ce3fe1c5041027b3f8d42912270993f986dbc4bb34cf27f951e34a1e453913'), urls: [whisperMirror('vocabulary.txt'), whisper('vocabulary.txt')] },
+    { ...modelFile('models/whisper/faster-whisper-small/model.bin', 483546902, '3e305921506d8872816023e4c273e75d2419fb89b24da97b4fe7bce14170d671'), urls: [whisperCn('model.bin'), whisperMirror('model.bin'), whisper('model.bin')] },
+    { ...modelFile('models/whisper/faster-whisper-small/config.json', 2370, 'b55496ac7940a7ae47d2c01eab40edfd8701feec1229d9cce3b40014383fb828'), urls: [whisperCn('config.json'), whisperMirror('config.json'), whisper('config.json')] },
+    { ...modelFile('models/whisper/faster-whisper-small/tokenizer.json', 2203239, 'fb7b63191e9bb045082c79fd742a3106a12c99513ab30df4a0d47fa6cb6fd0ab'), urls: [whisperCn('tokenizer.json'), whisperMirror('tokenizer.json'), whisper('tokenizer.json')] },
+    { ...modelFile('models/whisper/faster-whisper-small/vocabulary.txt', 459861, '34ce3fe1c5041027b3f8d42912270993f986dbc4bb34cf27f951e34a1e453913'), urls: [whisperCn('vocabulary.txt'), whisperMirror('vocabulary.txt'), whisper('vocabulary.txt')] },
   ]
   // Five ONNX graphs; the three big ones do the work, the two tiny ones convert
   // between durations and boundaries.
@@ -114,12 +139,23 @@ export function defaultManifest() {
     { ...modelFile('models/game/GAME-1.0.3-medium-onnx/dur2bd.onnx', 2632, '49d10d1ea186e43c51fd2c51cedb01a3852d363f1c7056ae77df50f7e8dd0996'), urls: [gameMirror('dur2bd.onnx'), game('dur2bd.onnx')] },
     { ...modelFile('models/game/GAME-1.0.3-medium-onnx/bd2dur.onnx', 4569, '6672d56b00f27a20e9bfaa92801c15e394bb520e49031d3ed2515b0a6cf27402'), urls: [gameMirror('bd2dur.onnx'), game('bd2dur.onnx')] },
   ]
+  // The official Large ONNX release is one ZIP on GitHub (fast through a
+  // proxy) instead of six requests against a slow HF mirror. Its published
+  // digest and every extracted file are verified, so it cannot replace the
+  // weights with something else.
+  const scoreArchive = {
+    file: 'GAME-1.0.3-large-onnx.zip',
+    bytes: GAME_ZIP_BYTES,
+    sha256: GAME_ZIP_SHA,
+    root: 'GAME-1.0.3-large-onnx',
+    urls: [GH_PROXIES[0] + GAME_ZIP, GH_PROXIES[1] + GAME_ZIP, GAME_ZIP],
+  }
 
   const runtime = {
     file: 'cpython-3.12.16+20261110-x86_64-pc-windows-msvc-install_only.tar.gz',
     bytes: 47000000,
     sha256: RUNTIME_SHA,
-    urls: [GH_PROXIES[0] + RUNTIME_URL, RUNTIME_URL],
+    urls: [GH_PROXIES[0] + RUNTIME_URL, GH_PROXIES[1] + RUNTIME_URL, RUNTIME_URL],
     estimated: true,
   }
 
@@ -139,7 +175,7 @@ export function defaultManifest() {
     components: [
       { id: 'separate', mb: mb(sum(separate)), files: separate },
       { id: 'transcribe', mb: mb(sum(transcribe)), files: transcribe },
-      { id: 'score', mb: mb(sum(score)), files: score },
+      { id: 'score', mb: mb(sum(score)), files: score, archive: scoreArchive },
     ],
   }
 }
@@ -189,17 +225,98 @@ export async function sha256File(path) {
   return hash.digest('hex')
 }
 
+function errorMessage(error) {
+  return error instanceof Error ? error.message : String(error)
+}
+
+function waitDrain(stream) {
+  return new Promise((ok, bad) => {
+    const onDrain = () => { cleanup(); ok() }
+    const onError = (error) => { cleanup(); bad(error) }
+    const cleanup = () => {
+      stream.removeListener('drain', onDrain)
+      stream.removeListener('error', onError)
+    }
+    stream.once('drain', onDrain)
+    stream.once('error', onError)
+  })
+}
+
+function endWrite(stream) {
+  return new Promise((ok, bad) => stream.end((error) => (error ? bad(error) : ok())))
+}
+
+function destroyWrite(stream) {
+  return new Promise((ok) => {
+    if (stream.closed) return ok()
+    stream.once('close', ok)
+    stream.destroy()
+  })
+}
+
+/** A locked web stream rejects cancel(); that rejection is not an install error. */
+function cancelBody(body) {
+  if (!body?.cancel) return
+  try {
+    const pending = body.cancel()
+    if (pending && typeof pending.catch === 'function') pending.catch(() => {})
+  } catch {}
+}
+
 /**
  * Download one URL to `<dest>.part`, resuming when the partial file exists.
- * The Range header is only sent for an existing partial, and a 200 answer
- * restarts from zero, so a server that ignores ranges cannot corrupt the file.
+ *
+ * Two deadlines keep a slow network from hanging the whole install: a response
+ * that never starts, and a body that stops producing bytes. Both keep the
+ * `.part` file, so the next source continues from where this one stopped. A
+ * server that ignores Range answers 200 and the file is rebuilt from zero.
  */
-async function downloadUrl(url, dest, { fetchImpl, signal, sha256, onProgress, label }) {
+async function downloadUrl(url, dest, options = {}) {
+  const {
+    fetchImpl, signal, sha256, onProgress, expectedBytes,
+    label = basename(dest), headerTimeoutMs = 30_000, idleTimeoutMs = 30_000,
+  } = options
   const part = `${dest}.part`
-  let start = await fileSize(part)
+  const existing = await fileSize(part)
+  let start = existing
+  if (expectedBytes && existing === expectedBytes) {
+    const digest = await sha256File(part)
+    if (!sha256 || digest === sha256) {
+      await rename(part, dest)
+      return { received: existing, sha256: digest, url, resumed: true }
+    }
+    await rm(part, { force: true })
+    start = 0
+  }
+  if (expectedBytes && start > expectedBytes) {
+    await rm(part, { force: true })
+    start = 0
+  }
   const headers = start > 0 ? { Range: `bytes=${start}-` } : {}
+  const controller = new AbortController()
+  let stall = null
+  const onOuterAbort = () => controller.abort(signal?.reason ?? new Error('download cancelled'))
+  if (signal) {
+    if (signal.aborted) throw new Error('download cancelled')
+    signal.addEventListener('abort', onOuterAbort, { once: true })
+  }
+  let headerTimer = setTimeout(() => {
+    stall = `no response for ${headerTimeoutMs} ms`
+    controller.abort(new Error(stall))
+  }, headerTimeoutMs)
   const doFetch = fetchImpl ?? fetch
-  const response = await doFetch(url, { headers, signal })
+  let response
+  try {
+    response = await doFetch(url, { headers, signal: controller.signal })
+  } catch (error) {
+    clearTimeout(headerTimer)
+    signal?.removeEventListener?.('abort', onOuterAbort)
+    if (stall && !signal?.aborted) throw new Error(`${label}: ${stall}`)
+    throw error
+  }
+  clearTimeout(headerTimer)
+  let out = null
+  let outClosed = false
   try {
     if (!response.ok && response.status !== 206) throw new Error(`HTTP ${response.status}`)
     let append = false
@@ -221,37 +338,45 @@ async function downloadUrl(url, dest, { fetchImpl, signal, sha256, onProgress, l
       }
     }
     if (append && !fullFromRange) total += start
-    let received = start
 
     await mkdir(dirname(dest), { recursive: true }).catch(() => {})
-    const out = createWriteStream(part, { flags: append ? 'a' : 'w' })
-    const reader = response.body?.getReader ? response.body.getReader() : response.body
-    if (reader && typeof reader.read === 'function') {
-      for (;;) {
-        const { done, value } = await reader.read()
-        if (done) break
-        if (signal?.aborted) throw new Error('download cancelled')
-        const buf = Buffer.from(value)
-        if (!out.write(buf)) {
-          await new Promise((ok, bad) => {
-            out.once('drain', ok)
-            out.once('error', bad)
-          })
-        }
-        received += buf.length
-        onProgress?.({ received, total, url, label })
-      }
-    } else if (reader && typeof reader[Symbol.asyncIterator] === 'function') {
-      for await (const value of reader) {
-        if (signal?.aborted) throw new Error('download cancelled')
-        const buf = Buffer.from(value)
-        out.write(buf)
-        received += buf.length
-        onProgress?.({ received, total, url, label })
-      }
+    out = createWriteStream(part, { flags: append ? 'a' : 'w' })
+    let idleTimer = null
+    const armIdle = () => {
+      clearTimeout(idleTimer)
+      idleTimer = setTimeout(() => {
+        stall = `no data for ${idleTimeoutMs} ms`
+        controller.abort(new Error(stall))
+        cancelBody(response.body)
+        try { response.body?.destroy?.() } catch {}
+      }, idleTimeoutMs)
     }
-    await new Promise((ok, bad) => out.end((err) => (err ? bad(err) : ok())))
-
+    let received = start
+    const consume = async (value) => {
+      if (controller.signal.aborted) throw new Error(stall ?? 'download cancelled')
+      armIdle()
+      const buf = Buffer.from(value)
+      if (!out.write(buf)) await waitDrain(out)
+      received += buf.length
+      onProgress?.({ received, total, url, label })
+    }
+    armIdle()
+    const webReader = typeof response.body?.getReader === 'function' ? response.body.getReader() : null
+    if (webReader) {
+      for (;;) {
+        const { done, value } = await webReader.read()
+        if (done) break
+        await consume(value)
+      }
+    } else if (response.body && typeof response.body[Symbol.asyncIterator] === 'function') {
+      for await (const value of response.body) await consume(value)
+    }
+    clearTimeout(idleTimer)
+    await endWrite(out)
+    outClosed = true
+    if (total > 0 && received < total) {
+      throw new Error(`connection closed early at ${received} of ${total} bytes`)
+    }
     const digest = await sha256File(part)
     if (sha256 && digest !== sha256) {
       await rm(part, { force: true })
@@ -259,8 +384,13 @@ async function downloadUrl(url, dest, { fetchImpl, signal, sha256, onProgress, l
     }
     await rename(part, dest)
     return { received, sha256: digest, url }
+  } catch (error) {
+    if (stall && !signal?.aborted) throw new Error(`${label}: ${stall}`)
+    throw error
   } finally {
-    response.body?.cancel?.().catch?.(() => {})
+    if (out && !outClosed) await destroyWrite(out)
+    cancelBody(response.body)
+    signal?.removeEventListener?.('abort', onOuterAbort)
   }
 }
 
@@ -272,35 +402,129 @@ function urlLabel(url) {
   }
 }
 
-/** Try every mirror in order; only the last failure is reported. */
+function originOf(url) {
+  try {
+    return new URL(url).origin
+  } catch {
+    return String(url)
+  }
+}
+
+/** One representative URL per origin: probing every file on one host is waste. */
+function representativeByOrigin(entries) {
+  const representatives = new Map()
+  for (const entry of entries) {
+    const origin = originOf(entry.url)
+    const current = representatives.get(origin)
+    if (!current || (entry.bytes ?? 0) > (current.bytes ?? 0)) representatives.set(origin, entry)
+  }
+  return representatives
+}
+
+async function probeOrigins(entries, ctx) {
+  ctx.probes ??= new Map()
+  const representatives = representativeByOrigin(entries)
+  const pending = [...representatives.entries()].filter(([origin]) => !ctx.probes.has(origin))
+  if (pending.length > 0) {
+    ctx.onProgress?.({
+      phase: `${ctx.phase}-probe`,
+      item: ctx.item,
+      message: `measuring ${pending.length} source(s)`,
+      source: 'probe',
+    })
+    await Promise.all(pending.map(([origin, entry]) => {
+      const promise = probeUrl(entry.url, {
+        fetch: ctx.fetch ?? fetch,
+        signal: ctx.signal,
+        probeBytes: ctx.probeBytes,
+        timeoutMs: ctx.probeTimeoutMs,
+      }).then((result) => ({ ok: true, ...result })).catch((error) => ({ ok: false, error }))
+      ctx.probes.set(origin, promise)
+    }))
+  }
+  const pairs = await Promise.all(
+    [...representatives.keys()].map(async (origin) => [origin, await ctx.probes.get(origin)]),
+  )
+  return new Map(pairs)
+}
+
+function bestProbe(urls, probes) {
+  let best = null
+  for (const url of urls) {
+    const probe = probes.get(originOf(url))
+    if (probe?.ok && (!best || probe.speed > best.speed)) best = probe
+  }
+  return best
+}
+
+/** Rank a file's sources by measured throughput; unreachable sources go last. */
+async function sourceOrder(spec, ctx) {
+  const urls = spec.urls ?? []
+  if (ctx.probe === false || urls.length <= 1) return [...urls]
+  const probes = await probeOrigins(urls.map((url) => ({ url, bytes: spec.bytes })), ctx)
+  const scored = urls.map((url) => ({ url, probe: probes.get(originOf(url)) }))
+  const ready = scored.filter((item) => item.probe?.ok).sort((a, b) => b.probe.speed - a.probe.speed)
+  if (ready.length > 1) {
+    ctx.onProgress?.({
+      phase: `${ctx.phase}-probe`,
+      item: ctx.item,
+      message: `source ranking: ${ready.map((item) => `${urlLabel(item.url)} ${formatSpeed(item.probe.speed)}`).join(' > ')}`,
+    })
+  }
+  const failed = scored.filter((item) => !item.probe?.ok).map((item) => item.url)
+  return [...ready.map((item) => item.url), ...failed]
+}
+
+/** Try every source in ranked order; only the last failure is reported. */
 async function downloadArtifact(spec, dest, ctx) {
   const errors = []
   const label = basename(dest)
-  for (const url of spec.urls) {
-    ctx.onProgress?.({
-      phase: `${ctx.phase}-download`,
-      message: `downloading ${label} from ${urlLabel(url)}`,
-      item: ctx.item,
-      url,
-      received: 0,
-      total: spec.bytes,
-    })
-    try {
-      const info = await downloadUrl(url, dest, {
-        fetchImpl: ctx.fetchImpl,
-        signal: ctx.signal,
-        sha256: spec.sha256,
-        label,
-        onProgress: (progress) => ctx.onProgress?.({ ...progress, phase: `${ctx.phase}-download`, item: ctx.item }),
-      })
-      return { ...info, path: dest }
-    } catch (error) {
-      errors.push(`${urlLabel(url)}: ${error instanceof Error ? error.message : String(error)}`)
+  const urls = await sourceOrder(spec, ctx)
+  if (urls.length === 0) {
+    const failure = new Error(`no download source for ${label}`)
+    failure.code = 'DOWNLOAD_FAILED'
+    throw failure
+  }
+  for (const url of urls) {
+    let attempt = 0
+    for (;;) {
       ctx.onProgress?.({
         phase: `${ctx.phase}-download`,
+        message: `downloading ${label} from ${urlLabel(url)}`,
         item: ctx.item,
-        message: `mirror failed, trying next: ${errors.at(-1)}`,
+        url,
+        received: 0,
+        total: spec.bytes,
       })
+      try {
+        const info = await downloadUrl(url, dest, {
+          fetchImpl: ctx.fetch ?? fetch,
+          signal: ctx.signal,
+          sha256: spec.sha256,
+          expectedBytes: spec.estimated ? undefined : spec.bytes,
+          label,
+          headerTimeoutMs: ctx.headerTimeoutMs,
+          idleTimeoutMs: ctx.idleTimeoutMs,
+          onProgress: (progress) => ctx.onProgress?.({ ...progress, phase: `${ctx.phase}-download`, item: ctx.item }),
+        })
+        return { ...info, path: dest }
+      } catch (error) {
+        const detail = errorMessage(error)
+        // A stale .part larger than the remote file answers 416; drop it and
+        // try this source once from zero before moving on.
+        if (attempt === 0 && /HTTP 416/.test(detail)) {
+          attempt += 1
+          await rm(`${dest}.part`, { force: true })
+          continue
+        }
+        errors.push(`${urlLabel(url)}: ${detail}`)
+        ctx.onProgress?.({
+          phase: `${ctx.phase}-download`,
+          item: ctx.item,
+          message: `mirror failed, trying next: ${errors.at(-1)}`,
+        })
+        break
+      }
     }
   }
   const failure = new Error(`all sources failed for ${label}: ${errors.join(' | ')}`)
@@ -327,7 +551,121 @@ async function ensureFile(spec, root, ctx) {
   return downloadArtifact(spec, dest, ctx)
 }
 
-async function runProcess(command, args, { signal, onLine, cwd } = {}) {
+async function missingFiles(component, root) {
+  const missing = []
+  for (const spec of component.files) {
+    const dest = join(root, spec.path)
+    if (!existsSync(dest) || await fileSize(dest) !== spec.bytes) {
+      missing.push(spec)
+      continue
+    }
+    if (spec.sha256 && await sha256File(dest) !== spec.sha256) missing.push(spec)
+  }
+  return missing
+}
+
+async function findFileNamed(dir, name, depth = 0) {
+  if (existsSync(join(dir, name))) return join(dir, name)
+  if (depth >= 3 || !existsSync(dir)) return null
+  for (const entry of await readdir(dir, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue
+    const found = await findFileNamed(join(dir, entry.name), name, depth + 1)
+    if (found) return found
+  }
+  return null
+}
+
+async function ensureArchive(archive, dest, ctx) {
+  if (existsSync(dest)) {
+    const sizeMatches = archive.estimated || await fileSize(dest) === archive.bytes
+    if (sizeMatches && (!archive.sha256 || await sha256File(dest) === archive.sha256)) {
+      ctx.onProgress?.({ phase: ctx.phase, item: ctx.item, message: `${basename(dest)} already downloaded, verifying files` })
+      return { path: dest, skipped: true }
+    }
+  }
+  await rm(dest, { force: true })
+  return downloadArtifact(archive, dest, ctx)
+}
+
+/**
+ * Install a component from its official archive when the probes say that is
+ * faster than fetching the individual files. The archive digest and every
+ * extracted file are checked before anything is moved into place; any failure
+ * falls back to the file downloads rather than failing the whole install.
+ */
+async function installFromArchive(component, root, ctx) {
+  const archive = component.archive
+  const probes = await probeOrigins([
+    ...archive.urls.map((url) => ({ url, bytes: archive.bytes })),
+    ...component.files.flatMap((spec) => spec.urls.map((url) => ({ url, bytes: spec.bytes }))),
+  ], ctx)
+  const archiveProbe = bestProbe(archive.urls, probes)
+  if (!archiveProbe) {
+    ctx.onProgress?.({
+      phase: `${ctx.phase}-probe`, item: ctx.item,
+      message: 'official archive is unreachable; downloading individual files',
+    })
+    return false
+  }
+  let individualSeconds = 0
+  for (const spec of component.files) {
+    const probe = bestProbe(spec.urls, probes)
+    if (!probe) {
+      individualSeconds = Infinity
+      break
+    }
+    individualSeconds += spec.bytes / probe.speed
+  }
+  const archiveSeconds = archive.bytes / archiveProbe.speed
+  if (Number.isFinite(individualSeconds) && archiveSeconds > individualSeconds * 1.25) {
+    ctx.onProgress?.({
+      phase: `${ctx.phase}-probe`, item: ctx.item,
+      message: `individual files are faster (${formatDuration(individualSeconds)}) than the archive (${formatDuration(archiveSeconds)})`,
+    })
+    return false
+  }
+  ctx.onProgress?.({
+    phase: `${ctx.phase}-probe`, item: ctx.item,
+    message: `using official archive (${formatDuration(archiveSeconds)} at ${formatSpeed(archiveProbe.speed)})`,
+  })
+  const archiveDest = join(root, 'downloads', archive.file)
+  const staging = join(root, `.${component.id}-stage`)
+  try {
+    await ensureArchive(archive, archiveDest, ctx)
+    await rm(staging, { recursive: true, force: true })
+    await ctx.extractImpl(archiveDest, staging, { ...ctx, phase: `${ctx.phase}-extract` })
+    const located = new Map()
+    for (const spec of component.files) {
+      const name = basename(spec.path)
+      const from = await findFileNamed(staging, name)
+      if (!from) throw new Error(`the archive is missing ${name}`)
+      if (spec.sha256 && await sha256File(from) !== spec.sha256) {
+        throw new Error(`the archive file ${name} has the wrong digest`)
+      }
+      located.set(spec.path, from)
+    }
+    for (const spec of component.files) {
+      const to = join(root, spec.path)
+      await mkdir(dirname(to), { recursive: true })
+      await rm(to, { force: true })
+      await rename(located.get(spec.path), to)
+    }
+    await rm(archiveDest, { force: true })
+    return true
+  } catch (error) {
+    ctx.onProgress?.({
+      phase: `${ctx.phase}-download`, item: ctx.item, error: true,
+      message: `archive install failed, falling back to individual files: ${errorMessage(error)}`,
+    })
+    return false
+  } finally {
+    await rm(staging, { recursive: true, force: true }).catch(() => {})
+  }
+}
+
+async function runProcess(command, args, {
+  signal, onLine, cwd, env, timeoutMs, allowFailure = false,
+} = {}) {
   // Pipes are avoided on purpose (the host sandbox can refuse them): output
   // goes to temp files, and the full text survives so a failure names its cause.
   const scratch = await mkdtemp(join(tmpdir(), 'anyaudio-ears-proc-'))
@@ -336,17 +674,27 @@ async function runProcess(command, args, { signal, onLine, cwd } = {}) {
   const out = await open(outPath, 'w')
   const err = await open(errPath, 'w')
   try {
-    await new Promise((resolvePromise, rejectPromise) => {
-      const child = spawn(command, args, { windowsHide: true, cwd, stdio: ['ignore', out.fd, err.fd] })
+    const result = await new Promise((resolvePromise, rejectPromise) => {
+      const child = spawn(command, args, {
+        windowsHide: true, cwd, env: env ? { ...process.env, ...env } : process.env,
+        stdio: ['ignore', out.fd, err.fd],
+      })
       const onAbort = () => child.kill()
       signal?.addEventListener?.('abort', onAbort, { once: true })
       const cleanup = () => signal?.removeEventListener?.('abort', onAbort)
+      const timer = timeoutMs
+        ? setTimeout(() => {
+          try { child.kill() } catch {}
+        }, timeoutMs)
+        : null
       child.on('error', (error) => {
         cleanup()
+        if (timer) clearTimeout(timer)
         rejectPromise(error)
       })
       child.on('close', (code) => {
         cleanup()
+        if (timer) clearTimeout(timer)
         let stdout = ''
         let stderr = ''
         try { stdout = readFileSync(outPath, 'utf8') } catch {}
@@ -354,13 +702,12 @@ async function runProcess(command, args, { signal, onLine, cwd } = {}) {
         for (const line of `${stdout}${stderr}`.split(/\r?\n/)) {
           if (line.trim()) onLine?.(line.trim())
         }
-        if (code === 0) resolvePromise()
-        else {
-          const detail = `${stdout}${stderr}`.trim()
-          rejectPromise(new Error(`${basename(command)} exited with code ${code}${detail ? `: ${detail.slice(0, 400)}` : ''}`))
-        }
+        resolvePromise({ code: code ?? -1, stdout, stderr })
       })
     })
+    if (result.code === 0 || allowFailure) return result
+    const detail = `${result.stdout}${result.stderr}`.trim()
+    throw new Error(`${basename(command)} exited with code ${result.code}${detail ? `: ${detail.slice(0, 400)}` : ''}`)
   } finally {
     await out.close().catch(() => {})
     await err.close().catch(() => {})
@@ -387,11 +734,40 @@ async function findChildWith(dir, predicate) {
 }
 
 async function defaultPip(python, ctx) {
-  const args = ['-m', 'pip', 'install', '--no-input', '-i', PIP_INDEX, ...PIP_SPECS]
+  const index = ctx.pipIndex ?? PIP_INDEX
+  const proxyArgs = ctx.network?.proxy && !ctx.fetch?.proxyState?.dead
+    ? ['--proxy', ctx.network.proxy]
+    : []
+  const args = [
+    '-m', 'pip', 'install', '--no-input', '--disable-pip-version-check',
+    '--timeout', '30', '--retries', '2', '-i', index, ...proxyArgs, ...PIP_SPECS,
+  ]
   await runProcess(python, args, {
     signal: ctx.signal,
+    env: ctx.pipEnv,
     onLine: (line) => ctx.onProgress?.({ phase: 'pip', message: line }),
   })
+}
+
+/** Rank the package indexes by measured throughput; failures keep their order. */
+async function rankPipSources(ctx) {
+  const sources = ctx.pipSources ?? PIP_INDEXES
+  const results = await Promise.all(sources.map(async (source) => {
+    try {
+      const probe = await probeUrl(new URL(`${PIP_PROBE_PACKAGE}/`, source.url).toString(), {
+        fetch: ctx.fetch ?? fetch,
+        signal: ctx.signal,
+        probeBytes: ctx.probeBytes,
+        timeoutMs: ctx.probeTimeoutMs,
+      })
+      return { source, ok: true, ...probe }
+    } catch (error) {
+      return { source, ok: false, error }
+    }
+  }))
+  const ready = results.filter((item) => item.ok).sort((a, b) => b.speed - a.speed)
+  const failed = results.filter((item) => !item.ok)
+  return [...ready, ...failed]
 }
 
 /**
@@ -509,16 +885,32 @@ export async function runEarsInstall(options = {}) {
     failure.code = 'BAD_ITEMS'
     throw failure
   }
+  const network = options.fetchImpl
+    ? { proxy: null, source: 'injected', noProxy: '' }
+    : await resolveProxy({ proxy: options.proxy, env: options.env })
   const ctx = {
     signal: options.signal,
-    fetchImpl: options.fetchImpl,
+    fetch: createFetch({
+      fetchImpl: options.fetchImpl,
+      proxy: network.proxy,
+      noProxy: network.noProxy,
+    }),
+    network,
     onProgress: options.onProgress ?? (() => {}),
     extractImpl: options.extractImpl ?? defaultExtract,
     pipImpl: options.pipImpl ?? null,
+    pipSources: options.pipSources,
+    probe: options.probe !== false,
+    probes: new Map(),
+    probeBytes: options.probeBytes,
+    probeTimeoutMs: options.probeTimeoutMs,
+    headerTimeoutMs: options.headerTimeoutMs,
+    idleTimeoutMs: options.idleTimeoutMs,
     item: 'base',
   }
   const note = (message, extra = {}) => ctx.onProgress?.({ phase: ctx.phase ?? 'install', item: ctx.item, message, ...extra })
   await mkdir(join(root, 'downloads'), { recursive: true })
+  if (network.proxy) note(`network: ${network.source} proxy ${proxyLabel(network.proxy)}`)
 
   // Reserve the space before downloading: running out halfway is the failure
   // people report most, and it is knowable beforehand.
@@ -530,8 +922,24 @@ export async function runEarsInstall(options = {}) {
   }
   for (const component of manifest.components) {
     if (!items.includes(component.id)) continue
+    let installed = true
     for (const spec of component.files) {
-      if (!existsSync(join(root, spec.path))) pending.push(spec.bytes)
+      const path = join(root, spec.path)
+      if (!existsSync(path) || await fileSize(path) !== spec.bytes) {
+        installed = false
+        break
+      }
+    }
+    if (installed) continue
+    if (component.archive) {
+      const archivePath = join(root, 'downloads', component.archive.file)
+      const archiveReady = existsSync(archivePath) && await fileSize(archivePath) === component.archive.bytes
+      // The archive and the files it produces exist at the same time.
+      pending.push((archiveReady ? 0 : component.archive.bytes) + sum(component.files))
+    } else {
+      for (const spec of component.files) {
+        if (!existsSync(join(root, spec.path))) pending.push(spec.bytes)
+      }
     }
   }
   const status = await earsStatus({ root, manifest })
@@ -551,11 +959,7 @@ export async function runEarsInstall(options = {}) {
     const python = earsPython(root)
     if (!existsSync(python)) {
       const archive = join(root, 'downloads', manifest.runtime.file)
-      const spec = { ...manifest.runtime, urls: manifest.runtime.urls, bytes: manifest.runtime.bytes }
-      if (!existsSync(archive) || (await fileSize(archive)) !== spec.bytes) {
-        if (existsSync(archive)) await rm(archive, { force: true })
-        await downloadArtifact(spec, archive, ctx)
-      }
+      await ensureArchive(manifest.runtime, archive, ctx)
       note('extracting Python runtime')
       const staging = join(root, '.runtime-stage')
       await rm(staging, { recursive: true, force: true })
@@ -570,11 +974,32 @@ export async function runEarsInstall(options = {}) {
     }
 
     ctx.phase = 'pip'
-    if (options.pipImpl) {
-      await options.pipImpl(python, ctx)
+    if (options.pipImpl && !options.pipSources) {
+      await options.pipImpl(python, { ...ctx, pipIndex: PIP_INDEX })
     } else if (!options.skipPip) {
-      note(`installing ${PIP_SPECS.length} python packages`)
-      await defaultPip(python, ctx)
+      const order = await rankPipSources(ctx)
+      const errors = []
+      let chosen = null
+      for (const item of order) {
+        if (options.signal?.aborted) throw new Error('install cancelled')
+        const speed = item.ok ? ` (${formatSpeed(item.speed)})` : ' (probe failed)'
+        note(`installing ${PIP_SPECS.length} python packages from ${item.source.label ?? item.source.id}${speed}`)
+        try {
+          const runner = options.pipImpl ?? defaultPip
+          await runner(python, { ...ctx, pipIndex: item.source.url })
+          chosen = item.source
+          break
+        } catch (error) {
+          errors.push(`${item.source.id}: ${errorMessage(error)}`)
+          note(`${item.source.id} failed, trying the next package index`)
+        }
+      }
+      if (!chosen) {
+        const failure = new Error(`all pip sources failed: ${errors.join(' | ')}`)
+        failure.code = 'PIP_FAILED'
+        throw failure
+      }
+      ctx.pipSource = chosen.id
     }
     if (!options.skipPip || options.pipImpl) {
       await writeFile(join(root, 'deps.ok'), `${new Date().toISOString()}\n`, 'utf8')
@@ -585,7 +1010,18 @@ export async function runEarsInstall(options = {}) {
     if (!items.includes(component.id)) continue
     ctx.item = component.id
     ctx.phase = component.id
-    for (const spec of component.files) await ensureFile(spec, root, ctx)
+    const missing = await missingFiles(component, root)
+    if (missing.length === 0) {
+      note(`${component.id} already installed, skipping`)
+      continue
+    }
+    let installed = false
+    if (component.archive && options.noArchive !== true) {
+      installed = await installFromArchive(component, root, ctx)
+    }
+    if (!installed) {
+      for (const spec of component.files) await ensureFile(spec, root, ctx)
+    }
     note(`installed ${component.id}`)
   }
 
@@ -623,5 +1059,6 @@ export async function removeEarsInstall(options = {}) {
 }
 
 export const __earsInstallTest = {
-  downloadUrl, downloadArtifact, ensureFile, defaultExtract, defaultPip, runProcess, probePython, sum, mb,
+  downloadUrl, downloadArtifact, ensureFile, ensureArchive, installFromArchive, missingFiles,
+  sourceOrder, probeOrigins, rankPipSources, defaultExtract, defaultPip, runProcess, probePython, sum, mb,
 }
