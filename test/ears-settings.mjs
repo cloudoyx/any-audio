@@ -42,7 +42,7 @@ const mod = new Function('require', 'window', `${code}\nreturn __AnyAudioClient`
   throw new Error(`unexpected require(${JSON.stringify(id)})`)
 }, fakeWindow)
 
-const { EarsTab, earsInstallRows, earsInstallPlan, ToolSwitches, Page, jobFailure } = mod.__test
+const { EarsTab, earsInstallRows, earsInstallPlan, earsStatusStale, ToolSwitches, Page, jobFailure } = mod.__test
 const { setLanguage } = mod.__test
 setLanguage('zh')
 
@@ -113,6 +113,7 @@ step('the ears tab starts with status and recognition, and invents no install li
 
 const statusFixture = {
   ok: true,
+  schema: 2,
   base: { installed: false, mb: 185.1, runtimeMb: 44.8, pipMb: 140 },
   components: [
     { id: 'separate', mb: 63.7, installed: false },
@@ -146,6 +147,35 @@ step('the install list has the shared base and one dictation item per language',
   assert.deepEqual(rows.map((row) => row.mb), [185.1, 63.7, 1459.7, 1666, 376])
   assert.equal(rows[2].installed, true, 'an installed item is marked installed')
   assert.match(rows[3].detail, /中文环境还没建/, 'a language pack without its environment says which half is missing')
+})
+
+// The real-machine failure this guards against: a host that started before this
+// release answers the old shape (no Chinese pack, `transcribe` = small). The page
+// must ask for one reload; it must never turn "the host cannot see it" into
+// "not installed", because the files are on disk and nothing needs reinstalling.
+const staleShape = {
+  ok: true,
+  base: { installed: true, mb: 185.1 },
+  components: [
+    { id: 'separate', mb: 63.7, installed: true },
+    { id: 'transcribe', mb: 463.5, installed: true },
+    { id: 'score', mb: 376, installed: false },
+  ],
+  ready: { separate: true, transcribe: true, score: false },
+  paths: { root: 'C:\\Users\\x\\.dsh\\anyaudio\\ears' },
+}
+
+step('a host from before this release is a reload state, not an empty install', () => {
+  assert.equal(earsStatusStale(staleShape), true, 'the old shape is recognised')
+  assert.equal(earsStatusStale(statusFixture), false, 'the current shape is accepted')
+  assert.deepEqual(earsInstallRows(staleShape), [], 'no install rows can be built from an old shape')
+  const plan = earsInstallPlan(staleShape)
+  assert.equal(plan.complete, false, 'an old shape never reads as complete')
+  assert.equal(plan.showPanel, false, 'and its install panel stays away')
+  // The page source says the reload in words, and offers no "install" from here.
+  const source = readFileSync(join(root, 'src/client/settings.js'), 'utf8')
+  assert.ok(source.includes("t('需要重新加载一次')"), 'the card names the reload state')
+  assert.ok(/earsStatusStale\(fresh\)/.test(source), 'the environment check also reports the reload state')
 })
 
 step('the install list is empty until the host answers, so no size can be invented', () => {

@@ -583,6 +583,7 @@ step('the singing step shows the same three voicebank download sources', () => {
 step('the ears step comes with an introduction and an install that can be skipped', () => {
   const status = {
     ok: true,
+    schema: 2,
     base: { installed: false, mb: 185.1 },
     ready: { separate: false, transcribe: false, 'transcribe-zh': false, score: false },
   }
@@ -605,6 +606,7 @@ step('the ears step comes with an introduction and an install that can be skippe
   const done = EarsStep({
     status: {
       ok: true,
+      schema: 2,
       base: { installed: true },
       ready: { separate: true, transcribe: true, 'transcribe-zh': true, score: true },
     },
@@ -638,6 +640,28 @@ step('the ears step comes with an introduction and an install that can be skippe
     'the guide installs one language of dictation')
   assert.ok(/language\(\) === 'zh' \? 'transcribe-zh' : 'transcribe'/.test(onboarding),
     'the interface language picks which dictation pack is installed')
+})
+
+step('the ears step asks for one reload instead of showing a stale host as empty', () => {
+  // The shape a host that started before this release answers: no per-language
+  // dictation at all. The step must not present that as "not installed", and it
+  // must not offer an install the old host cannot perform.
+  const oldShape = {
+    ok: true,
+    base: { installed: true },
+    components: [
+      { id: 'separate', installed: true },
+      { id: 'transcribe', installed: true },
+      { id: 'score', installed: true },
+    ],
+    ready: { separate: true, transcribe: true, score: true },
+  }
+  const tree = EarsStep({ status: oldShape, job: null, note: '', busy: '', onInstall: () => {}, onClose: () => {}, onNext: () => {} })
+  const body = text(tree)
+  assert.ok(/重启一次 DSH/.test(body), 'the step names the reload')
+  assert.ok(!/已安装/.test(body), 'no per-component verdict is invented from an old shape')
+  assert.equal(findClickable(tree, '安装耳朵'), null, 'the old host must not be asked to install again')
+  assert.ok(findClickable(tree, '下一步') || findClickable(tree, '跳过'), 'the step stays skippable')
 })
 
 step('the source step counts SF2 banks and VST3 instruments once each', () => {

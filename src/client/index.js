@@ -12,7 +12,7 @@
  * uses only to decide its own display language.
  */
 import { h } from './ui.js'
-import { Page, FontsTab, FxLibTab, TtsTab, SingingTab, EarsTab, earsInstallRows, earsInstallPlan, AdvancedTab, ToolSwitches } from './settings.js'
+import { Page, FontsTab, FxLibTab, TtsTab, SingingTab, EarsTab, earsInstallRows, earsInstallPlan, earsStatusStale, AdvancedTab, ToolSwitches } from './settings.js'
 import { Guide, NarrationStep, SingingStep, EarsStep, installedSourceCount, primeOnboardingConfig, primeOnboardingTts, ONBOARDING_VERSION, ONBOARDING_STEPS, onboardedVersion } from './onboarding.js'
 import { VoicebankDownloadLinks, VOICEBANK_SOURCES, installVoicebankZip } from './base-pack.js'
 import { ClipBayPanel, CLIP_BAY_ID } from './clipbay/panel.js'
@@ -98,4 +98,4 @@ function apply(ctx) {
 
 export { apply }
 
-export const __test = { bytes, detectLanguage, Page, Guide, NarrationStep, SingingStep, EarsStep, installedSourceCount, FontsTab, FxLibTab, TtsTab, SingingTab, EarsTab, earsInstallRows, earsInstallPlan, AdvancedTab, ToolSwitches, VoicebankDownloadLinks, VOICEBANK_SOURCES, installVoicebankZip, ONBOARDING_VERSION, ONBOARDING_STEPS, onboardedVersion, primeOnboardingConfig, primeOnboardingTts, jobFailure, setLanguage }
+export const __test = { bytes, detectLanguage, Page, Guide, NarrationStep, SingingStep, EarsStep, installedSourceCount, FontsTab, FxLibTab, TtsTab, SingingTab, EarsTab, earsInstallRows, earsInstallPlan, earsStatusStale, AdvancedTab, ToolSwitches, VoicebankDownloadLinks, VOICEBANK_SOURCES, installVoicebankZip, ONBOARDING_VERSION, ONBOARDING_STEPS, onboardedVersion, primeOnboardingConfig, primeOnboardingTts, jobFailure, setLanguage }

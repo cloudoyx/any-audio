@@ -271,6 +271,12 @@ export function EarsStep({ status, job, note, busy, onInstall, onClose, onNext }
   // which is the best guess at the material this person has. Requiring both
   // would keep a Chinese-only machine "not ready" forever.
   const languageReady = language() === 'zh' ? zhReady : enReady
+  // Same rule as the settings page: a host answering the pre-release status
+  // shape cannot know the Chinese pack exists, so this step asks for one reload
+  // instead of showing installed files as missing. The number mirrors
+  // EARS_STATUS_SCHEMA (src/audio/ears-install.js); a client bundle cannot
+  // import that module.
+  const staleHost = Boolean(status?.ok && Number(status.schema ?? 0) < 2)
   const ready = Boolean(status?.ok
     && status.base?.installed && status.ready?.separate && languageReady && status.ready?.score)
   const parts = status?.ok
@@ -286,13 +292,15 @@ export function EarsStep({ status, job, note, busy, onInstall, onClose, onNext }
   const installing = Boolean(job && job.status === 'running')
   // A failed download must offer the button again; the next step stays reachable
   // either way, because the ears are skippable.
-  const canInstall = !ready && (!job || job.status === 'error')
+  const canInstall = !ready && !staleHost && (!job || job.status === 'error')
   return h(Modal, { title: t('装耳朵'), step: 6, onClose },
     h('p', { style: S.desc }, t('耳朵负责听：把混合音频拆成人声与伴奏、把词听成带时间的文字、把人声听成可改的谱。翻唱、有声书加音效、给已有视频重做声音都要它。')),
     h('p', { style: S.desc }, t('它只用自己的一套环境，和唱歌、VST3 互不影响；现在跳过，以后在设置页「耳朵」里装也一样。')),
     h('p', { style: S.desc }, t('听写按语言各用一套：中文用 FunASR（重依赖会单独装进耳朵目录），英文用 Whisper Medium。这一步按界面语言装其中一套，另一种以后在设置页补装；它下载量最大，所以留到最后。')),
-    status?.ok
-      ? h(Fragment, null,
+    staleHost
+      ? h('p', { style: S.desc }, t('正在运行的宿主还在用安装前的耳朵代码：这里报不出中文听写的真实状态，磁盘上已经装好的东西不受影响。重启一次 DSH（或重新加载 AnyAudio 插件）后再打开这一页即可，不需要重装。'))
+      : status?.ok
+        ? h(Fragment, null,
         h('div', { style: S.row, flexWrap: 'wrap' },
           ...parts.map((part) => h('span', { key: part.id, style: S.chip },
             `${part.label}：${part.ok ? t('已安装') : t('未安装')}`,
@@ -300,7 +308,7 @@ export function EarsStep({ status, job, note, busy, onInstall, onClose, onNext }
         ),
         h('p', { style: S.desc }, ready ? t('耳朵已就绪：分轨、听写、识谱都能用。') : t('耳朵尚未就绪，装好上面列出的各项即可。')),
       )
-      : h('p', { style: S.desc }, status?.error ? t('状态检测失败：{0}', status.error) : t('正在检测…')),
+        : h('p', { style: S.desc }, status?.error ? t('状态检测失败：{0}', status.error) : t('正在检测…')),
     job ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4 } },
       h('div', { style: { ...S.row, justifyContent: 'space-between' } },
         h('span', { style: S.label }, job.status === 'running'

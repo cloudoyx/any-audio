@@ -1096,7 +1096,10 @@ function SingingTab({ state, reload, notify }) {
       const result = await installVoicebankZip(path)
       notify(t('声库已安装，刷新后即可选用'))
       setZipPath('')
-      await loadStatus()
+      const fresh = await loadStatus()
+      // The environment check itself passes on the old host; what cannot be
+      // reported there is the language pack. Say the reload, not "not installed".
+      if (earsStatusStale(fresh)) notify(t('宿主仍在用安装前的耳朵代码：重启一次 DSH 后再看这一页。'), 'error')
       await loadVoices()
       await reload()
     } catch (error) {
@@ -1230,6 +1233,19 @@ function SingingTab({ state, reload, notify }) {
  * the shared base is a row of its own, so "one click" never means "one blind
  * 1.1 GB download".
  */
+// Must equal EARS_STATUS_SCHEMA in src/audio/ears-install.js. The value is
+// copied instead of imported because that module carries node:fs and cannot be
+// part of a client bundle. A host that answers an older number is running code
+// from before this release; saying "not installed" there would be a lie about
+// files that are on disk, so the page asks for one reload instead.
+const EARS_STATUS_SCHEMA = 2
+
+/** True when the answering host predates the current status shape. */
+export function earsStatusStale(status) {
+  if (!status?.ok) return false
+  return Number(status.schema ?? 0) < EARS_STATUS_SCHEMA
+}
+
 const EARS_ITEM_TEXT = {
   base: {
     label: () => t('耳朵基础环境'),
@@ -1264,6 +1280,10 @@ const EARS_ITEM_TEXT = {
  */
 function earsInstallRows(status) {
   if (!status?.ok) return []
+  // An older host cannot install or report the Chinese pack at all, and its
+  // component list would mislabel what is already on disk. No rows is the
+  // honest answer; the status card asks for the one reload that fixes it.
+  if (earsStatusStale(status)) return []
   const rows = [{
     id: 'base',
     label: EARS_ITEM_TEXT.base.label(),
@@ -1335,9 +1355,12 @@ function EarsTab({ state, reload, notify }) {
 
   const loadStatus = useCallback(async () => {
     try {
-      setStatus(await api('/ears/status'))
+      const next = await api('/ears/status')
+      setStatus(next)
+      return next
     } catch (error) {
       setStatus({ ok: false, error: error.message })
+      return null
     }
   }, [])
 
@@ -1490,6 +1513,10 @@ function EarsTab({ state, reload, notify }) {
   const dictationReady = readyOf('transcribe') || readyOf('transcribe-zh')
   const ready = Boolean(status?.ok && status.base?.installed
     && status.ready?.separate && status.ready?.score && dictationReady)
+  // A host that still runs the pre-release code cannot report the Chinese pack,
+  // and its old list would read as "Chinese is not installed" while the files
+  // sit on disk. That is a reload state, and it is said in those words.
+  const staleHost = earsStatusStale(status)
   const plan = earsInstallPlan(status, { managing, installing })
   const { missingRows, installedRows, complete, showPanel } = plan
   const freeGb = status?.disk?.freeBytes ? (status.disk.freeBytes / (1024 ** 3)).toFixed(1) : null
@@ -1508,12 +1535,19 @@ function EarsTab({ state, reload, notify }) {
     },
       status?.ok
         ? h(Fragment, null,
-          h('div', { style: S.row },
-            h('span', { style: S.chip }, t('耳朵基础环境：{0}', status.base?.installed ? t('已安装') : t('未安装'))),
-            ...earsItemIds.map((id) => h('span', { key: id, style: S.chip },
-              `${EARS_ITEM_TEXT[id].label()}：${readyOf(id) ? t('已安装') : t('未安装')}`)),
-          ),
-          h('div', { style: S.desc }, ready ? t('耳朵已就绪，接口与识谱都可用。') : t('尚未就绪：{0}', missingReady.join('、') || t('耳朵基础环境'))),
+          staleHost
+            ? h(Fragment, null,
+              h('div', { style: S.chip }, t('需要重新加载一次')),
+              h('div', { style: S.desc }, t('正在运行的宿主还在用安装前的耳朵代码，它报不出中文听写的真实状态——磁盘上已经装好的模型和环境不受影响，也不需要重装。重启一次 DSH（或重新加载 AnyAudio 插件）后再打开这一页即可。')),
+            )
+            : h(Fragment, null,
+              h('div', { style: S.row },
+                h('span', { style: S.chip }, t('耳朵基础环境：{0}', status.base?.installed ? t('已安装') : t('未安装'))),
+                ...earsItemIds.map((id) => h('span', { key: id, style: S.chip },
+                  `${EARS_ITEM_TEXT[id].label()}：${readyOf(id) ? t('已安装') : t('未安装')}`)),
+              ),
+              h('div', { style: S.desc }, ready ? t('耳朵已就绪，接口与识谱都可用。') : t('尚未就绪：{0}', missingReady.join('、') || t('耳朵基础环境'))),
+            ),
           status.transcribe?.legacy?.installed && !status.transcribe?.compliant
             ? h('div', { style: S.desc }, t('这台机器上还留着旧的 Whisper small（兼容用）：能出词，但它不是达标配置——中文应为 FunASR，英文应为 Whisper Medium。'))
             : null,
@@ -2024,4 +2058,6 @@ function Page() {
   )
 }
 
-export { Page, FontsTab, FxLibTab, TtsTab, SingingTab, EarsTab, earsInstallRows, AdvancedTab, ToolSwitches }
+export {
+  Page, FontsTab, FxLibTab, TtsTab, SingingTab, EarsTab, earsInstallRows, AdvancedTab, ToolSwitches,
+}

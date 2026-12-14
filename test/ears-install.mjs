@@ -7,7 +7,7 @@ import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
-  __earsInstallTest, defaultManifest, earsPaths, earsPython, earsRoot, earsStatus,
+  __earsInstallTest, defaultManifest, EARS_STATUS_SCHEMA, earsPaths, earsPython, earsRoot, earsStatus,
   normalizeEarsItems, removeEarsInstall, runEarsInstall,
 } from '../src/audio/ears-install.js'
 import {
@@ -387,6 +387,8 @@ await step('item selection always pulls the base in and keeps the fixed order', 
 await step('an untouched machine reports every item as missing', async () => {
   const status = await earsStatus({ root: join(testDir, 'empty') })
   assert(status.ok, 'status must not throw')
+  assert(status.schema === EARS_STATUS_SCHEMA, 'the status names the shape it answers in')
+  assert(EARS_STATUS_SCHEMA >= 2, 'per-language dictation needs shape 2 or newer')
   assert(status.base.installed === false, 'base is not installed')
   assert(status.ready.separate === false && status.ready.transcribe === false && status.ready.score === false, 'nothing ready')
   assert(status.ready['transcribe-zh'] === false, 'Chinese dictation is not ready either')

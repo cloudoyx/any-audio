@@ -150,6 +150,16 @@ function mb(bytes) {
   return Math.round((bytes / (1024 * 1024)) * 10) / 10
 }
 
+/**
+ * Bumped when /ears/status gains something an older host cannot report.
+ * 2: dictation split per language (Chinese FunASR environment + models).
+ * The settings page compares its own copy of this number, because a client
+ * bundle cannot import this module (it carries node:fs). A mismatch means the
+ * host still runs older code, which is a "reload once" state, not an install
+ * state — and the page must say exactly that instead of "not installed".
+ */
+export const EARS_STATUS_SCHEMA = 2
+
 /** One file of one model, with the digest the mirror published for it. */
 function modelFile(path, bytes, sha256) {
   return { path, bytes, sha256 }
@@ -1147,6 +1157,11 @@ export async function earsStatus(options = {}) {
   const zhComponent = components.find((item) => item.id === 'transcribe-zh') ?? null
   return {
     ok: true,
+    // The status shape a client can trust. It moves when a language gains
+    // something the older host code could not know about; a client that reads an
+    // older number must say "the host needs one reload", never present the
+    // missing field as "not installed" — a stale host is not an empty install.
+    schema: EARS_STATUS_SCHEMA,
     root,
     paths,
     base,
