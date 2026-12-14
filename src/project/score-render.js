@@ -181,9 +181,16 @@ export function composeMaterial({ channels, sampleRate, regions, rendered, nextN
       ? audio.channels[0]
       : resample(audio.channels, audio.sampleRate, sampleRate)[0]
     const startFrame = Math.max(0, Math.round(region.materialStart * sampleRate))
-    const endFrame = startFrame + mono.length
+    // A split long phrase ends exactly where the next phrase's real onset was
+    // measured. Clamp the new take to that boundary so a release can never
+    // overwrite the neighbour; ordinary phrase regions keep their old behaviour.
+    const limitFrames = (Array.isArray(region.phrasePlan) || region.clampToPhrase === true)
+      ? Math.max(0, Math.round(region.materialEnd * sampleRate) - startFrame)
+      : Infinity
+    const written = Math.min(mono.length, limitFrames)
+    const endFrame = startFrame + written
     frames = Math.max(frames, Math.round(region.materialEnd * sampleRate), endFrame)
-    placed.push({ region, mono, startFrame, endFrame })
+    placed.push({ region, mono, startFrame, endFrame, written })
     ends.push(endFrame / sampleRate)
   }
 
@@ -198,7 +205,7 @@ export function composeMaterial({ channels, sampleRate, regions, rendered, nextN
     left.fill(0, clearFrom, clearTo)
     right.fill(0, clearFrom, clearTo)
     if (!item.mono) continue
-    for (let i = 0; i < item.mono.length && item.startFrame + i < frames; i++) {
+    for (let i = 0; i < item.written && item.startFrame + i < frames; i++) {
       const value = item.mono[i]
       left[item.startFrame + i] = value
       right[item.startFrame + i] = value
@@ -215,7 +222,10 @@ export function composeMaterial({ channels, sampleRate, regions, rendered, nextN
  * 补一条新分句。分句顺序与素材时间一致，供下一次改谱继续使用。
  */
 export function updatedPhrases({ baseScore, nextNotes, regions, ends }) {
-  const phrases = (baseScore?.phrases ?? derivePhrases(baseScore?.notes ?? [])).map((phrase) => ({ ...phrase }))
+  const plan = regions.find((region) => Array.isArray(region.phrasePlan))?.phrasePlan
+  const phrases = plan
+    ? plan.map((phrase) => ({ ...phrase }))
+    : (baseScore?.phrases ?? derivePhrases(baseScore?.notes ?? [])).map((phrase) => ({ ...phrase }))
   for (let index = 0; index < regions.length; index++) {
     const region = regions[index]
     const endSec = Number.isFinite(ends?.[index]) ? ends[index] : region.materialEnd
@@ -223,8 +233,9 @@ export function updatedPhrases({ baseScore, nextNotes, regions, ends }) {
       note.start < Math.max(region.scoreEnd, region.materialEnd) + 1e-3 &&
       note.start + note.dur > Math.min(region.scoreStart, region.materialStart) - 1e-3)
     const scoreEnd = notesHere.reduce((end, note) => Math.max(end, note.start + note.dur), region.scoreStart + MIN_NOTE_SEC)
-    const existing = phrases.find((phrase) =>
-      Math.abs(phrase.materialStart - region.materialStart) <= 1e-3)
+    const existing = phrases.find((phrase) => (plan
+      ? Math.abs(phrase.scoreStart - region.scoreStart) <= 1e-3
+      : Math.abs(phrase.materialStart - region.materialStart) <= 1e-3))
     if (existing) {
       existing.materialEnd = Math.max(existing.materialEnd, endSec)
       existing.scoreEnd = Math.max(existing.scoreEnd, scoreEnd)

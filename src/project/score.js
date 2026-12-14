@@ -125,26 +125,283 @@ function notesEndSec(notes) {
 /**
  * 没有显式分句时按连续音组合并：停顿超过 maxGapSec 就另起一句。
  * 只用于导入的谱和新增在空白处的音，不把估算结果写成「确认的分句」。
+ * 传入 maxSpanSec 时按研究版口径把过长的块继续切开（旧式整首长句用），
+ * 默认无穷，既有调用与行为不变。
  */
-export function derivePhrases(notes, { maxGapSec = 0.05 } = {}) {
+export function derivePhrases(notes, {
+  maxGapSec = 0.05,
+  maxSpanSec = Infinity,
+  minEdgeSec = 3,
+  isSafeCut = null,
+} = {}) {
   const sorted = [...notes].sort((a, b) => a.start - b.start)
-  const phrases = []
+  const blocks = []
   let current = null
   for (const note of sorted) {
     if (current && note.start <= current.scoreEnd + maxGapSec + EPS) {
       current.scoreEnd = Math.max(current.scoreEnd, note.start + note.dur)
+      current.notes.push(note)
       continue
     }
-    current = { scoreStart: note.start, scoreEnd: note.start + note.dur }
-    phrases.push(current)
+    current = { scoreStart: note.start, scoreEnd: note.start + note.dur, notes: [note] }
+    blocks.push(current)
   }
-  return phrases.map((phrase, index) => ({
+
+  // 研究版的停顿/分句口径（engine/ears_score.py `group`）：0.5 秒休止必然
+  // 断句；超过 14 秒的块在内部最佳起音处递归切开。默认不启用（maxSpanSec
+  // 为无穷），所以导入谱、普通短句和既有行为都不变。
+  const cut = (piece) => {
+    const from = piece[0].start
+    const to = piece[piece.length - 1].start + piece[piece.length - 1].dur
+    if (!(maxSpanSec > 0) || to - from <= maxSpanSec + EPS || piece.length < 2) return [piece]
+    const candidates = []
+    for (let index = 1; index < piece.length; index++) {
+      const attack = piece[index].start
+      const pause = attack - (piece[index - 1].start + piece[index - 1].dur)
+      const edge = Math.min(attack - from, to - attack)
+      candidates.push({
+        index,
+        attack,
+        edge,
+        score: Math.min(pause, 0.6) - 0.025 * Math.abs(attack - (from + to) / 2),
+      })
+    }
+    const preferred = candidates.filter((candidate) => candidate.edge >= minEdgeSec)
+    const pool = (preferred.length ? preferred : candidates).sort((a, b) => b.score - a.score)
+    let chosen = null
+    for (const candidate of pool) {
+      if (!isSafeCut || isSafeCut(candidate.attack, piece[candidate.index - 1], piece[candidate.index])) {
+        chosen = candidate
+        break
+      }
+    }
+    if (!chosen) return [piece]
+    return [
+      ...cut(piece.slice(0, chosen.index)),
+      ...cut(piece.slice(chosen.index)),
+    ]
+  }
+
+  const phrases = blocks.flatMap((block) => cut(block.notes))
+  return phrases.map((piece, index) => ({
     index,
-    scoreStart: round6(phrase.scoreStart),
-    scoreEnd: round6(phrase.scoreEnd),
-    materialStart: round6(phrase.scoreStart),
-    materialEnd: round6(phrase.scoreEnd),
+    scoreStart: round6(piece[0].start),
+    scoreEnd: round6(piece[piece.length - 1].start + piece[piece.length - 1].dur),
+    materialStart: round6(piece[0].start),
+    materialEnd: round6(piece[piece.length - 1].start + piece[piece.length - 1].dur),
   }))
+}
+
+const LONG_PHRASE_MAX_SPAN = 14
+const LONG_PHRASE_REST = 0.5
+const LONG_PHRASE_MIN_EDGE = 3
+const SILENCE_FRAME_SEC = 0.02
+const SILENCE_MIN_SEC = 0.12
+const SILENCE_SEARCH_SEC = 1.6
+const SILENCE_FLOOR = 0.002
+const SILENCE_CAP = 0.012
+
+/**
+ * 素材的静音探针：按 20ms 帧算电平，找出足够长的静音段，并把候选切点
+ * 对到「静音段结束后的第一个有声帧」。历史素材常比谱面早半拍，切点不能
+ * 只看谱面时间；这里量的是真实波形。
+ */
+function createSilenceProbe(audio, sampleRate) {
+  const channels = Array.isArray(audio?.channels) ? audio.channels : null
+  if (!channels || channels.length === 0) return null
+  const rate = Number(sampleRate) || 0
+  const frames = channels[0]?.length ?? 0
+  if (!(rate > 0) || frames <= rate * SILENCE_MIN_SEC) return null
+  const hop = Math.max(1, Math.round(SILENCE_FRAME_SEC * rate))
+  const count = Math.floor(frames / hop)
+  const level = new Float32Array(count)
+  let total = 0
+  for (let frame = 0; frame < count; frame++) {
+    let sum = 0
+    const from = frame * hop
+    const to = Math.min(frames, from + hop)
+    for (let index = from; index < to; index++) {
+      let value = 0
+      for (const channel of channels) value += channel[index] ?? 0
+      value /= channels.length
+      sum += value * value
+    }
+    level[frame] = Math.sqrt(sum / Math.max(1, to - from))
+    total += level[frame] * level[frame]
+  }
+  const global = Math.sqrt(total / Math.max(1, count))
+  const threshold = Math.max(SILENCE_FLOOR, Math.min(SILENCE_CAP, global * 0.08))
+
+  const runs = []
+  let runStart = -1
+  for (let frame = 0; frame <= count; frame++) {
+    const quiet = frame < count && level[frame] <= threshold
+    if (quiet) {
+      if (runStart < 0) runStart = frame
+      continue
+    }
+    if (runStart >= 0) {
+      const fromSec = runStart * SILENCE_FRAME_SEC
+      const toSec = frame * SILENCE_FRAME_SEC
+      if (toSec - fromSec >= SILENCE_MIN_SEC - EPS) runs.push({ fromSec, toSec })
+      runStart = -1
+    }
+  }
+
+  const cache = new Map()
+  const onsetNear = (atSec, spanSec = 1.0) => {
+    const target = Number(atSec)
+    if (!Number.isFinite(target)) return null
+    const fromFrame = Math.max(0, Math.round((target - spanSec) / SILENCE_FRAME_SEC))
+    for (let frame = fromFrame; frame < count; frame++) {
+      if (level[frame] > threshold * 1.5) {
+        const onset = frame * SILENCE_FRAME_SEC
+        if (onset > target + spanSec) return null
+        return { onset: round6(onset), materialStart: round6(Math.max(0, onset - SILENCE_FRAME_SEC)) }
+      }
+    }
+    return null
+  }
+  const resolve = (atSec, minRunSec = SILENCE_MIN_SEC) => {
+    const target = Number(atSec)
+    if (!Number.isFinite(target)) return null
+    const key = `${round6(target)}|${round6(minRunSec)}`
+    if (cache.has(key)) return cache.get(key)
+    const candidates = []
+    for (const run of runs) {
+      if (run.toSec < target - SILENCE_SEARCH_SEC) continue
+      if (run.fromSec > target + SILENCE_SEARCH_SEC) break
+      const length = run.toSec - run.fromSec
+      if (length < minRunSec - EPS) continue
+      candidates.push({ run, length })
+    }
+    // The phrase boundary is the longest real silence near the score cut, not
+    // the nearest: a 0.2s breath inside the next phrase is near but wrong.
+    candidates.sort((a, b) => {
+      // Near-equal silences are decided by which one is the actual boundary
+      // (closest to the score cut), not by a millisecond of frame rounding.
+      const tolerance = Math.max(0.05, Math.max(a.length, b.length) * 0.1)
+      if (Math.abs(a.length - b.length) > tolerance) return b.length - a.length
+      return Math.abs(a.run.toSec - target) - Math.abs(b.run.toSec - target)
+    })
+    for (const candidate of candidates) {
+      const run = candidate.run
+      let onset = null
+      const fromFrame = Math.max(0, Math.round(run.toSec / SILENCE_FRAME_SEC))
+      for (let frame = fromFrame; frame < count; frame++) {
+        if (level[frame] > threshold * 1.5) {
+          onset = frame * SILENCE_FRAME_SEC
+          break
+        }
+        if (frame * SILENCE_FRAME_SEC > run.toSec + 0.5) break
+      }
+      // A trailing silence has no next attack; it is not a phrase boundary.
+      if (onset === null) continue
+      const hit = {
+        materialStart: round6(Math.max(0, onset - SILENCE_FRAME_SEC)),
+        quietFrom: round6(run.fromSec),
+        quietTo: round6(run.toSec),
+        onset: round6(onset),
+      }
+      cache.set(key, hit)
+      return hit
+    }
+    cache.set(key, null)
+    return null
+  }
+
+  return { threshold, runs, resolve, onsetNear }
+}
+
+function minSilenceForGap(gapSec) {
+  return Math.min(0.5, Math.max(SILENCE_MIN_SEC, Number(gapSec) * 0.35))
+}
+
+/**
+ * 旧式「整首只有一个长分句」的播放分句：先按研究版口径（0.5 秒休止、
+ * 14 秒上限、离两端至少 3 秒）切，再把每个切点吸到素材真实的静音上。
+ * 静音不够长、找不到可信切点的边界直接并回去；只有一条都切不出来时返回
+ * null，调用方回退到原来的整长句重唱。
+ *
+ * 只处理「恰好一个分句、且盖住全部音符」的谱，普通多句谱不走这里。
+ */
+export function planLongPhrase(score, {
+  audio,
+  sampleRate,
+  maxSpanSec = LONG_PHRASE_MAX_SPAN,
+  restSec = LONG_PHRASE_REST,
+  minEdgeSec = LONG_PHRASE_MIN_EDGE,
+} = {}) {
+  const notes = score?.notes
+  const phrases = score?.phrases
+  if (!Array.isArray(notes) || notes.length < 2) return null
+  if (!Array.isArray(phrases) || phrases.length !== 1) return null
+  const base = phrases[0]
+  if (base.scoreEnd - base.scoreStart <= maxSpanSec + EPS) return null
+  const firstNote = notes.reduce((min, note) => Math.min(min, note.start), Infinity)
+  const lastNote = notes.reduce((max, note) => Math.max(max, note.start + note.dur), 0)
+  if (firstNote < base.scoreStart - 0.5 || lastNote > base.scoreEnd + 0.5) return null
+  const probe = createSilenceProbe(audio, sampleRate)
+  if (!probe) return null
+
+  const scorePhrases = derivePhrases(notes, {
+    maxGapSec: restSec,
+    maxSpanSec,
+    minEdgeSec,
+    isSafeCut: (cutSec, before, after) => {
+      const hit = probe.resolve(cutSec, minSilenceForGap(after.start - (before.start + before.dur)))
+      // A historical early take can put the next onset before the previous
+      // note's score end. That is not a phrase boundary; do not cut into it.
+      return Boolean(hit) && hit.materialStart >= before.start + before.dur + 0.02
+    },
+  })
+  if (scorePhrases.length < 2) return null
+
+  // Rest boundaries (0.5s or more) are automatic in derivePhrases; check them
+  // with the same overlap guard and merge the ones the real audio cannot support.
+  const merged = [scorePhrases[0]]
+  for (let index = 1; index < scorePhrases.length; index++) {
+    const next = scorePhrases[index]
+    const previous = merged[merged.length - 1]
+    const hit = probe.resolve(next.scoreStart, minSilenceForGap(next.scoreStart - previous.scoreEnd))
+    if (hit && hit.materialStart >= previous.scoreEnd + 0.02) {
+      merged.push({ ...next })
+    } else {
+      merged[merged.length - 1] = { ...previous, scoreEnd: next.scoreEnd }
+    }
+  }
+  if (merged.length < 2) return null
+
+  const out = []
+  let materialStart = base.materialStart
+  // The first phrase also has a real onset; if the historical take starts a
+  // little away from the score time, re-sing from the measured onset instead
+  // of assuming the score's start.
+  const firstHit = probe.onsetNear(merged[0].scoreStart, 1.0)
+  if (firstHit && firstHit.materialStart <= merged[0].scoreStart + 0.5) {
+    materialStart = firstHit.materialStart
+  }
+  for (let index = 0; index < merged.length; index++) {
+    const phrase = merged[index]
+    const next = merged[index + 1]
+    let materialEnd = base.materialEnd
+    if (next) {
+      const gap = next.scoreStart - phrase.scoreEnd
+      const hit = probe.resolve(next.scoreStart, minSilenceForGap(gap))
+      if (!hit) return null
+      materialEnd = hit.materialStart
+    }
+    materialEnd = Math.min(base.materialEnd, Math.max(materialStart + MIN_NOTE_SEC, materialEnd))
+    if (!(materialEnd > materialStart + EPS)) return null
+    out.push({
+      scoreStart: round6(phrase.scoreStart),
+      scoreEnd: round6(phrase.scoreEnd),
+      materialStart: round6(materialStart),
+      materialEnd: round6(materialEnd),
+    })
+    materialStart = materialEnd
+  }
+  return out
 }
 
 function readPhrases(raw, notes, materialDurationSec) {
@@ -292,7 +549,11 @@ export function scoreToMidiNotes(score, { offsetSec = 0 } = {}) {
  * 重唱；新增在停顿里的音不碰旁边的句，只补那一小段。删除的音没有新内容，
  * 区域留给拼接阶段清零。
  */
-export function planRegions(baseScore, nextNotes) {
+export function planRegions(baseScore, nextNotes, {
+  audio = null,
+  sampleRate = 0,
+  maxSpanSec = LONG_PHRASE_MAX_SPAN,
+} = {}) {
   if (!baseScore || !Array.isArray(baseScore.notes)) fail('缺少原谱，无法计算重唱范围')
   if (!Array.isArray(nextNotes)) fail('缺少修改后的音符')
   const baseNotes = baseScore.notes
@@ -309,19 +570,42 @@ export function planRegions(baseScore, nextNotes) {
   for (const before of baseById.values()) changes.push({ before, after: null })
   if (changes.length === 0) return []
 
-  const basePhrases = baseScore.phrases?.length ? baseScore.phrases : derivePhrases(baseNotes)
-  const phraseAt = (start) => basePhrases.find((phrase) =>
-    start >= phrase.scoreStart - EPS && start < phrase.scoreEnd - EPS) ?? null
+  const rate = Number(sampleRate) || Number(audio?.sampleRate) || 0
+  // 旧式整首一长句才尝试按真实静音再分句；普通多句谱、没有素材波形时
+  // 一律沿用原分句，行为和既有版本一致。
+  const longPlan = audio ? planLongPhrase(baseScore, { audio, sampleRate: rate, maxSpanSec }) : null
+  const basePhrases = longPlan ?? (baseScore.phrases?.length ? baseScore.phrases : derivePhrases(baseNotes))
+  const originalPhrase = longPlan && baseScore.phrases?.length === 1 ? baseScore.phrases[0] : null
+  // Applied split phrases carry measured material time (early onsets). Their
+  // takes must still stop at the phrase boundary on the next edit.
+  const measuredPhrases = !longPlan && Array.isArray(baseScore.phrases)
+    && baseScore.phrases.some((phrase) => Math.abs(phrase.materialStart - phrase.scoreStart) > 0.05)
+  const fallbackSpanSec = Math.max(maxSpanSec, LONG_PHRASE_MAX_SPAN) * 2
+  const phraseAt = (start) => {
+    const phrase = basePhrases.find((entry) =>
+      start >= entry.scoreStart - EPS && start < entry.scoreEnd - EPS) ?? null
+    if (!phrase) return null
+    if (longPlan && phrase.scoreEnd - phrase.scoreStart > fallbackSpanSec && originalPhrase) {
+      // No safe cut near this note: fall back to the served whole phrase rather
+      // than cutting a neighbour or claiming a phrase we cannot isolate.
+      return { ...originalPhrase, phrasePlan: null }
+    }
+    if (longPlan) return { ...phrase, phrasePlan: longPlan }
+    return measuredPhrases ? { ...phrase, clampToPhrase: true } : phrase
+  }
 
   const regions = []
   const push = (region) => {
     if (region.materialEnd - region.materialStart < MIN_NOTE_SEC) return
-    regions.push({
+    const entry = {
       scoreStart: round6(region.scoreStart),
       scoreEnd: round6(region.scoreEnd),
       materialStart: round6(region.materialStart),
       materialEnd: round6(region.materialEnd),
-    })
+    }
+    if (Array.isArray(region.phrasePlan)) entry.phrasePlan = region.phrasePlan
+    if (region.clampToPhrase === true) entry.clampToPhrase = true
+    regions.push(entry)
   }
   for (const change of changes) {
     const beforePhrase = change.before ? phraseAt(change.before.start) : null
@@ -357,6 +641,8 @@ export function planRegions(baseScore, nextNotes) {
       last.materialEnd = Math.max(last.materialEnd, region.materialEnd)
       last.scoreStart = Math.min(last.scoreStart, region.scoreStart)
       last.scoreEnd = Math.max(last.scoreEnd, region.scoreEnd)
+      if (last.phrasePlan !== region.phrasePlan) delete last.phrasePlan
+      if (last.clampToPhrase !== region.clampToPhrase) delete last.clampToPhrase
       continue
     }
     merged.push({ ...region })

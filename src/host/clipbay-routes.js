@@ -350,13 +350,15 @@ function voiceChanged(base, next, body) {
 /** 渲染改动区域并拼回原素材；返回新样本与新谱。 */
 async function renderScoreEdit({ workspaceRoot, projectId, status, nextScore, voicebank, device }) {
   const base = status.score
-  const regions = voiceChanged(base, nextScore, { voicebank, device })
-    ? allPhraseRegions(base)
-    : planRegions(base, nextScore.notes)
-  if (regions.length === 0) return { unchanged: true, regions }
-
   const originalPath = await materialPath(workspaceRoot, projectId, status.materialId)
   const audio = await readMaterialAudio(originalPath)
+  // Preview and apply both plan against the same real waveform: a split of an
+  // old one-phrase score is chosen once, from the material's actual silences,
+  // instead of trusting the score's timing (historical takes often start early).
+  const regions = voiceChanged(base, nextScore, { voicebank, device })
+    ? allPhraseRegions(base)
+    : planRegions(base, nextScore.notes, { audio, sampleRate: audio.sampleRate })
+  if (regions.length === 0) return { unchanged: true, regions }
   return withRenderQueue(status.materialId, async () => {
     const rendered = await renderRegions({
       workspaceRoot, projectId, regions,
