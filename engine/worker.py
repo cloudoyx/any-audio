@@ -12,13 +12,14 @@ shutdown。stderr 由调用方继承（不接管道），库的进度日志都�
 协议行：
     worker → 调用方  {"type":"ready","device":"cpu","sampleRate":44100,...}
     调用方 → worker  {"op":"sing","id":1,"notes":[[秒,时长,MIDI|null,歌词],...],
-                      "out":"...","maxSeconds":300,"speaker":"..."}
-    worker → 调用方  {"type":"result","id":1,"ok":true,"seconds":...,"notes":...,
-                       "peakDb":-6.0,"alignSec":1.0,"leadSilenceSec":0.0,...}
-                       音频正好是这一句的谱面长度：第 0 帧就是这一句第一个音的
-                       时间，第一字的发音起点由预测出的音素时长决定（alignSec），
-                       句首没有词的音补等长静音。整句已归到 -6 dBFS 峰值（增益
-                       限幅 ±12 dB），调用方按谱面时间原位摆放，不要再补增益。
+                      "out":"...","maxSeconds":300,"speaker":"...","method":"ears"}
+    worker → 调用方  {"type":"result","id":1,"ok":true,"seconds":...,"notes":...}
+    不带 method（直创与旧工程）= 原行为：音频从第一音前扣掉句首额外休止
+    （leadingRestSec），不做整句定标，调用方按谱面时间摆放即可。
+    带 method="ears"（耳朵引用来源）= 达标版：音频正好是这一句的谱面长度，第 0
+    帧就是这一句第一个音，第一字的发音起点由预测出的音素时长决定（alignSec），
+    句首没有词的音补等长静音；整句归到 -6 dBFS 峰值（增益限幅 ±12 dB），调用方
+    按谱面时间原位摆放，不要再补增益。
     worker → 调用方  {"type":"result","id":1,"ok":false,"kind":"param|infer","error":"..."}
     调用方 → worker  {"op":"shutdown"}
 """
@@ -47,6 +48,33 @@ import sing_phrase  # noqa: E402
 import numpy as np  # noqa: E402
 
 MIDI_NAMES = ("C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B")
+
+
+def trim_leading_rest(path, sample_rate, seconds):
+    """裁掉引擎在句首额外插入的休止，只删这一段静音，后面的音不动。
+
+    返回 (裁掉的帧数, 裁后时长)。没有要裁的返回 (0, None)。
+    """
+    drop = int(round(max(0.0, float(seconds or 0.0)) * sample_rate))
+    if drop <= 0:
+        return 0, None
+    import wave
+
+    with wave.open(str(path), "rb") as reader:
+        channels = reader.getnchannels()
+        width = reader.getsampwidth()
+        rate = reader.getframerate()
+        total = reader.getnframes()
+        if total <= drop:
+            return 0, None
+        reader.setpos(drop)
+        data = reader.readframes(total - drop)
+    with wave.open(str(path), "wb") as writer:
+        writer.setnchannels(channels)
+        writer.setsampwidth(width)
+        writer.setframerate(rate)
+        writer.writeframes(data)
+    return drop, (total - drop) / float(rate)
 
 
 def send(payload):
@@ -191,6 +219,68 @@ class Singer:
         return names[0] if names else None
 
     def sing(self, task):
+        """按来源选唱法：耳朵引用来源走达标版，其他保持原行为。"""
+        if task.get("method") == "ears":
+            return self.sing_ears(task)
+        return self.sing_direct(task)
+
+    def sing_direct(self, task):
+        """直创与旧工程：原行为，句首额外休止只裁一次，不做整句定标。"""
+        from diffsinger_utau.voice_bank.commons.ds_reader import DSReader
+
+        score = task.get("notes")
+        if not score:
+            raise ValueError("缺少 notes：本引擎只接受外部音符，按指定旋律演唱")
+        max_seconds = float(task.get("maxSeconds") or 60)
+        ds, notes, text, lang = self.converter.convert(score, max_seconds)
+        leading = float(ds.get("leading_rest_sec") or 0.0)
+        if not notes:
+            raise ValueError("没有可唱的音符：歌词需为声库音素表里查得到读音的汉字")
+        section = DSReader.DSSection(ds)
+
+        out = Path(task["out"])
+        out.parent.mkdir(parents=True, exist_ok=True)
+        work = out.parent / (out.stem + ".work")
+        work.mkdir(parents=True, exist_ok=True)
+        results = self.pred.predict_full_pipeline(
+            ds=section,
+            lang=self._pick_lang(lang),
+            speaker=self._resolve_speaker(task.get("speaker")),
+            key_shift=0,
+            pitch_steps=int(task.get("pitchSteps") or 10),
+            variance_steps=int(task.get("varianceSteps") or 10),
+            acoustic_steps=int(task.get("acousticSteps") or 40),
+            gender=float(task.get("gender") or 0),
+            output_dir=str(work),
+            save_intermediate=False,
+        )
+        produced = Path(results["audio_path"])
+        if not produced.exists():
+            raise RuntimeError(f"声码器没有写出音频：{produced}")
+        import os
+        os.replace(produced, out)
+        trimmed, trimmed_seconds = trim_leading_rest(out, self.sample_rate, leading)
+        if leading > 0:
+            print(f"句首额外休止 {leading:.3f}s，裁掉 {trimmed} 帧", file=sys.stderr)
+        for leftover in work.glob("*.ds"):
+            leftover.unlink(missing_ok=True)
+        try:
+            work.rmdir()
+        except OSError:
+            pass
+        seconds = trimmed_seconds if trimmed_seconds is not None else len(results["wav"]) / float(self.sample_rate)
+        return {
+            "seconds": round(seconds, 3),
+            "notes": len(notes),
+            "sungChars": len(text),
+            "lang": lang,
+            "sampleRate": self.sample_rate,
+            "text": text,
+            "leadingRestSec": round(leading, 4),
+        }
+
+    def sing_ears(self, task):
+        """耳朵引用来源：预卷对齐、尾延音接续、逐句 -6 dBFS 的达标版。"""
         from diffsinger_utau.voice_bank.commons.ds_reader import DSReader
 
         score = task.get("notes")
