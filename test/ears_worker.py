@@ -232,6 +232,18 @@ def test_record_is_written_before_transcription():
         assert_true("timings" in result and "separate" in result["timings"],
                     "the failure still reports the stage times")
 
+        # The reported failure, replayed: separation succeeded, transcription
+        # crashed, and the retry asked for transcribe + score. It must reuse the
+        # vocal separated before the crash, not the original mix.
+        STORE["transcribe_fails"] = False
+        retry = ears_worker.run(job(parts, ["transcribe", "score"]))
+        assert_equal(retry["ok"], True, "the retry after the crash succeeds")
+        assert_equal(retry["analysis"]["kind"], "vocal", "the retry analyses the vocal")
+        assert_equal(retry["analysis"]["reused"], True, "the vocal separated before the crash is reused")
+        assert_equal(STORE["separations"], 1, "the retry never separates again")
+        assert_true(not os.path.isfile(os.path.join(parts.out, "analysis.wav")),
+                    "the retry never decodes the original mix")
+
 
 @check("a retry analyses the separated vocal, not the original mix")
 def test_retry_reuses_the_vocal():
