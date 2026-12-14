@@ -18,7 +18,7 @@ import { projectDir } from '../src/project/paths.js'
 import { importGeneratedMaterial } from '../src/project/import.js'
 import { buildScore } from '../src/project/score.js'
 import { setScoreProcessFactory } from '../src/project/score-render.js'
-import { handleClipBay } from '../src/host/clipbay-routes.js'
+import { handleClipBay, setEarsReadyProbe, setEarsScoreRunner } from '../src/host/clipbay-routes.js'
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const scratch = join(repoRoot, '.anyaudio', 'test-tmp-score-routes')
@@ -40,8 +40,10 @@ async function test(name, run) {
   }
 }
 
+let calls = []
 setScoreProcessFactory(() => ({
   async sing(task) {
+    calls.push({ notes: task.notes, method: task.method })
     const seconds = task.notes.reduce((sum, note) => sum + note[1], 0)
     const sampleRate = 44100
     const frames = Math.max(1, Math.round(seconds * sampleRate))
@@ -161,6 +163,7 @@ await test('GET score returns the notes saved with the material', async () => {
   assert.deepEqual(response.data.notes.map((note) => note.lyric), ['一', '二', '三'])
   assert.equal(response.data.voicebank, 'test-bank')
   assert.equal(response.data.origin, 'score')
+  assert.equal(response.data.method, 'direct', 'a direct take is not marked as ear-sourced')
 })
 
 await test('a legacy material reports what it has and refuses to invent notes', async () => {
@@ -203,6 +206,7 @@ await test('importing a score makes the legacy material editable, and refuses a 
 let preview = null
 
 await test('render returns a real preview WAV at the same length', async () => {
+  calls = []
   const edited = [
     { id: 'n1', start: 1, dur: 1, midi: 60, lyric: '一' },
     { id: 'n2', start: 2, dur: 1, midi: 62, lyric: '二' },
@@ -216,6 +220,8 @@ await test('render returns a real preview WAV at the same length', async () => {
   assert.equal(response.data.changedPhrases.length, 1, 'only the edited phrase was re-sung')
   assert.equal(response.data.changedPhrases[0].startSec, 5)
   preview = response.data
+  assert.equal(calls.length, 1, 'only the edited phrase was re-sung')
+  assert.equal(calls[0].method, undefined, 'a direct score re-sings with the original method')
 
   const served = await call('/clipbay/score/preview', {
     query: { project: projectId, preview: preview.previewId },
@@ -304,6 +310,47 @@ await test('unapplied drafts round-trip per clip and delete cleanly', async () =
   assert.equal(removed.status, 200)
   const empty = await call('/clipbay/score/draft', { query: { project: projectId } })
   assert.deepEqual(Object.keys(empty.data.drafts), [])
+})
+
+await test('an ear-recovered score stays ear-sourced through re-sing, apply and reopen', async () => {
+  const earsId = 'mat_earroute'
+  const dir = projectDir(repoRoot, projectId)
+  await writeFile(join(dir, 'sources', `${earsId}.sing.json`), JSON.stringify({ text: '旧唱', device: 'cpu' }))
+  await writeFile(join(dir, `materials/${earsId}.wav`), baseWav)
+  const { registerMaterial } = await import('../src/project/materials.js')
+  await registerMaterial(repoRoot, projectId, {
+    id: earsId, file: `materials/${earsId}.wav`, durationSec: 7, sampleRate: 44100, channels: 2, kind: 'sing',
+    source: { kind: 'generated', snapshot: `sources/${earsId}.sing.json`, tool: 'anyaudio_sing' },
+  })
+  setEarsReadyProbe(async () => ({ ready: { score: true, transcribe: true } }))
+  setEarsScoreRunner(async () => ({
+    notes: [[1, 1, 60, '一'], [2, 1, 62, '二'], [5, 1, 64, '三']],
+  }))
+  const recovered = await call('/clipbay/score/recognize', { method: 'POST', body: { id: earsId } })
+  assert.equal(recovered.status, 200, JSON.stringify(recovered.data))
+  assert.equal(recovered.data.method, 'ears', 'a recovered score is marked ear-sourced')
+  assert.equal(recovered.data.estimated, true)
+
+  const edited = [
+    { start: 1, dur: 1, midi: 60, lyric: '一' },
+    { start: 2, dur: 1, midi: 62, lyric: '二' },
+    { start: 5, dur: 1, midi: 76, lyric: '三' },
+  ]
+  calls = []
+  const rendered = await call('/clipbay/score/render', {
+    method: 'POST', body: { id: earsId, notes: edited, device: 'cpu' },
+  })
+  assert.equal(rendered.status, 200, JSON.stringify(rendered.data))
+  assert.equal(calls[0].method, 'ears', 'the ear-sourced score re-sings with the accepted method')
+
+  const applied = await call('/clipbay/score/apply', {
+    method: 'POST',
+    body: { id: earsId, previewId: rendered.data.previewId, notes: edited, device: 'cpu' },
+  })
+  assert.equal(applied.status, 200, JSON.stringify(applied.data))
+  const reopened = await call('/clipbay/score', { query: { id: applied.data.material.id } })
+  assert.equal(reopened.data.method, 'ears', 'the marker survives save and reopen')
+  assert.equal(reopened.data.notes.find((note) => note.lyric === '三').midi, 76)
 })
 
 // ---------------------------------------------------------------------------
