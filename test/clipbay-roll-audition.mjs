@@ -75,9 +75,12 @@ test('钢琴 / 修改后演唱 + 含伴奏时主唱轨退出，其余轨照工�
   }
 })
 
-test('修改后演唱还没生成好时回退到当前演唱，不凭空静音', () => {
+test('修改后演唱还没生成好时不拿原音冒充：主唱轨退出，伴奏照选择', () => {
   const waiting = auditionProject(project, 'trk_sing', { mode: 2, accompaniment: true, previewReady: false })
-  assert.equal(waiting, project)
+  const ids = waiting.tracks.map((track) => track.id)
+  assert.deepEqual(ids, ['trk_band', 'trk_solo'], 'the saved take must not sound while the new one renders')
+  const solo = auditionProject(project, 'trk_sing', { mode: 2, accompaniment: false, previewReady: false })
+  assert.deepEqual(solo.tracks, [], 'without accompaniment there is nothing to play while waiting')
 })
 
 test('没有主唱轨也不会崩，关伴奏就是没有可播的工程声', () => {

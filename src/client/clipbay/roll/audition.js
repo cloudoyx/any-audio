@@ -19,12 +19,19 @@ export function auditionProject(project, trackId, { mode = 0, accompaniment = tr
   const own = tracks.find((track) => track?.id === trackId) ?? null
   const others = tracks.filter((track) => track?.id !== trackId)
 
-  // 当前演唱，或「修改后演唱」还没生成好时的回退：仍是剪辑台里的这条轨在响。
-  if (mode === 0 || (mode === 2 && !previewReady)) {
+  // 当前演唱：仍是剪辑台里的这条轨在响。
+  if (mode === 0) {
     if (accompaniment) return project
     if (!own) return { ...project, tracks: [] }
     // 清掉本轨自己的独奏：只留这一轨时，别人的独奏不该把它压成 0。
     return { ...project, tracks: [{ ...own, solo: false }] }
+  }
+
+  // 「修改后演唱」还没就绪：主唱轨也不能留下。原音不是新结果，这里绝不
+  // 回退到它；调用方应当等重唱完成后再播放（roll.js 的待播放状态）。
+  if (mode === 2 && !previewReady) {
+    if (!accompaniment) return { ...project, tracks: [] }
+    return { ...project, tracks: others }
   }
 
   // 钢琴 / 修改后演唱：卷帘窗自己发声，主唱轨从伴奏里拿掉。

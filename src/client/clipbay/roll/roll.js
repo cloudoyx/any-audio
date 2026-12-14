@@ -33,6 +33,7 @@ import {
 import { DARK, LIGHT, drawRoll, drawRuler, drawWaveform } from './draw.js'
 import { createPiano } from './piano.js'
 import { auditionProject } from './audition.js'
+import { previewMatches, takeSource } from './preview-state.js'
 import { tr } from '../copy.js'
 
 const RULER_HEIGHT = 24
@@ -242,6 +243,9 @@ export function SingRoll({
   const [notice, setNotice] = useState('')
   const [lyricNonce, setLyricNonce] = useState(0)
   const [playing, setPlaying] = useState(false)
+  // 播放请求已经发出、但最新重唱还没就绪：等它就绪再从所选位置起播。
+  // null 表示没有等待；有值时任何取消动作都会把它清掉（见 cancelPendingPlay）。
+  const [pendingPlay, setPendingPlay] = useState(null)
   const [positionSec, setPositionSec] = useState(0)
   const [loop, setLoop] = useState(null)
   // 可视窗口（素材秒）：卷帘窗默认显示一组乐句而不是把整曲压进一屏，
@@ -269,6 +273,7 @@ export function SingRoll({
   const positionRef = useRef(0)
   const genRef = useRef(0)
   const abortRef = useRef(null)
+  const pendingPlayRef = useRef(null)
   const draftTimerRef = useRef(null)
   const noticeTimerRef = useRef(null)
   const ownCtxRef = useRef(null)
@@ -332,6 +337,17 @@ export function SingRoll({
     setEditorState(next)
   }, [])
 
+  /**
+   * 撤掉「就绪后自动播放」。暂停、跳转、切换、撤销、退出、再改一笔、生成
+   * 失败都必须调用它：一次播放请求只能对应那一份最新声音，不能变成一次
+   * 没人再要求的自动播放。
+   */
+  const cancelPendingPlay = useCallback(() => {
+    if (!pendingPlayRef.current) return
+    pendingPlayRef.current = null
+    setPendingPlay(null)
+  }, [])
+
   const ensureContext = useCallback(() => {
     if (ownCtxRef.current) return ownCtxRef.current
     const Ctor = globalThis.AudioContext || globalThis.webkitAudioContext
@@ -358,29 +374,32 @@ export function SingRoll({
       return null
     }
     if (!next || next === current) return current
+    cancelPendingPlay()
     pastRef.current.push(current)
     if (pastRef.current.length > 100) pastRef.current.shift()
     futureRef.current = []
     setEditor(next)
     setHistoryTick((value) => value + 1)
     return next
-  }, [setEditor, showNotice])
+  }, [cancelPendingPlay, setEditor, showNotice])
 
   const undo = useCallback(() => {
     const past = pastRef.current
     if (!past.length) return
+    cancelPendingPlay()
     futureRef.current.push(editorRef.current)
     setEditor(past.pop())
     setHistoryTick((value) => value + 1)
-  }, [setEditor])
+  }, [cancelPendingPlay, setEditor])
 
   const redo = useCallback(() => {
     const future = futureRef.current
     if (!future.length) return
+    cancelPendingPlay()
     pastRef.current.push(editorRef.current)
     setEditor(future.pop())
     setHistoryTick((value) => value + 1)
-  }, [setEditor])
+  }, [cancelPendingPlay, setEditor])
 
   // -------------------------------------------------------------------------
   // 打开：读谱、读草稿、定位片段
@@ -426,6 +445,8 @@ export function SingRoll({
       pastRef.current = []
       futureRef.current = []
       setHistoryTick((value) => value + 1)
+      pendingPlayRef.current = null
+      setPendingPlay(null)
       setPreview({ status: 'idle' })
       setPositionSec(Math.max(0, scoreToProject(baseEditor, 0)))
       setLoop(null)
@@ -481,11 +502,15 @@ export function SingRoll({
   // 试听生成：只接受最后一次修改
 
   const generatePreview = useCallback(async (current) => {
+    const wanted = draftKey(current)
+    // 同一份音符已经在生成时不要再起一份：服务端按素材排队，重复请求只会
+    // 把真正的最新结果往后推。
+    if (previewRef.current.status === 'rendering' && previewRef.current.key === wanted) return
     const sequence = ++genRef.current
     abortRef.current?.abort()
     const controller = new AbortController()
     abortRef.current = controller
-    const key = draftKey(current)
+    const key = wanted
     setPreview((previous) => ({
       status: 'rendering',
       key,
@@ -533,7 +558,7 @@ export function SingRoll({
     }
   }, [root, projectId, ensureContext])
 
-  const previewCurrent = Boolean(editor && preview.status === 'ready' && preview.key === draftKey(editor))
+  const previewCurrent = Boolean(editor && previewMatches(editor, preview))
 
   useEffect(() => {
     if (load.status !== 'ready' || !editor || !info?.editable) return undefined
@@ -543,11 +568,26 @@ export function SingRoll({
     }
     // 自动生成只在听「修改后演唱」时发生；切到该模式会立刻补一次，
     // 不切就不会为了预览白跑声库。
-    const waiting = previewRef.current.status === 'rendering'
+    const state = previewRef.current
+    // 已经对应这份音符的结果（或服务端已确认改动等于原谱）不再重复生成。
+    if (state.key === draftKey(editor) && (state.status === 'ready' || state.status === 'current')) {
+      return undefined
+    }
+    // A failed take stays failed until the person edits, presses play, or asks to
+    // render again; retrying in a loop would keep the engine busy for nothing.
+    if (state.key === draftKey(editor) && state.status === 'error') return undefined
+    const waiting = state.status === 'rendering'
     if (mode !== 2 || waiting) return undefined
-    const timer = setTimeout(() => { void generatePreview(editorRef.current) }, 650)
+    const timer = setTimeout(() => {
+      const current = editorRef.current
+      if (!current || !isDirty(current)) return
+      const state = previewRef.current
+      // The timer was armed before this render started; do not arm a second one.
+      if (state.status === 'rendering' && state.key === draftKey(current)) return
+      void generatePreview(current)
+    }, 650)
     return () => clearTimeout(timer)
-  }, [editor, mode, load.status, info?.editable, generatePreview])
+  }, [editor, mode, load.status, info?.editable, preview.status, preview.key, generatePreview])
 
   // -------------------------------------------------------------------------
   // 播放
@@ -579,11 +619,14 @@ export function SingRoll({
   }, [])
 
   const desiredProject = useCallback((current) => {
-    const previewReady = previewRef.current.status === 'ready' && previewRef.current.key === draftKey(current)
+    const source = takeSource(current, previewRef.current)
+    // 没有改动时「修改后演唱」就是已经应用的那一版，按当前演唱播放；有改动
+    // 且结果就绪时主唱轨退出，由卷帘窗播这一份。等待中的情况不会走到这里。
+    const effectiveMode = modeRef.current === 2 && source === 'current' ? 0 : modeRef.current
     return auditionProject(project, trackId, {
-      mode: modeRef.current,
+      mode: effectiveMode,
       accompaniment: accompanimentRef.current,
-      previewReady,
+      previewReady: source === 'preview',
     })
   }, [project, trackId])
 
@@ -600,9 +643,9 @@ export function SingRoll({
       }
       return
     }
-    if (modeRef.current !== 2) return
+    // 只播正好对应这份音符的试听；没有改动或还没就绪时由工程里的原音负责。
+    if (modeRef.current !== 2 || takeSource(current, previewRef.current) !== 'preview') return
     const cached = previewRef.current
-    if (cached.status !== 'ready' || cached.key !== draftKey(current) || !cached.buffer) return
     const context = ownCtxRef.current
     const offset = Math.max(0, Math.min(cached.buffer.duration, scoreAt))
     if (offset >= cached.buffer.duration - 1e-3) return
@@ -617,6 +660,8 @@ export function SingRoll({
   const startAt = useCallback(async (projectSec) => {
     const current = editorRef.current
     if (!current) return
+    // 严禁冒用原音：改动已经存在、最新重唱又没就绪时不启动任何声音。
+    if (modeRef.current === 2 && takeSource(current, previewRef.current) === 'wait') return
     const token = ++playTokenRef.current
     const context = ensureContext()
     const from = Math.max(0, Math.min(maxProjectSec, Number(projectSec) || 0))
@@ -683,6 +728,7 @@ export function SingRoll({
   }, [ensureContext, maxProjectSec, playback, desiredProject, scheduleOwn, stopOwnAudio])
 
   const stopPlaying = useCallback(() => {
+    cancelPendingPlay()
     const at = currentPosition()
     playTokenRef.current++
     playingRef.current = false
@@ -692,9 +738,51 @@ export function SingRoll({
     playback.pause()
     positionRef.current = at
     setPositionSec(at)
-  }, [currentPosition, playback, stopOwnAudio])
+  }, [cancelPendingPlay, currentPosition, playback, stopOwnAudio])
+
+  /**
+   * 播放入口：能立即发声就立即播；「修改后演唱」还有没生成的改动时，先记下
+   * 所选位置，等最新声音就绪后从那里起播。等待期间什么都不响。
+   */
+  const requestPlay = useCallback((projectSec) => {
+    const current = editorRef.current
+    if (!current) return
+    const from = Math.max(0, Math.min(maxProjectSec, Number(projectSec) || 0))
+    if (modeRef.current !== 2) {
+      cancelPendingPlay()
+      void startAt(from)
+      return
+    }
+    const source = takeSource(current, previewRef.current)
+    if (source === 'current' || source === 'preview') {
+      cancelPendingPlay()
+      void startAt(from)
+      return
+    }
+    const key = draftKey(current)
+    const state = previewRef.current
+    const pending = { positionSec: from, key, requestedAt: performance.now() }
+    pendingPlayRef.current = pending
+    setPendingPlay(pending)
+    // Do not sit on the 650ms debounce: the person already asked to hear it.
+    if (!(state.status === 'rendering' && state.key === key)) void generatePreview(current)
+  }, [cancelPendingPlay, generatePreview, maxProjectSec, startAt])
+
+  /** 播放/暂停按钮与空格共用：等待中再按一次是取消，而不是再排一次。 */
+  const togglePlay = useCallback(() => {
+    if (playingRef.current) {
+      stopPlaying()
+      return
+    }
+    if (pendingPlayRef.current) {
+      cancelPendingPlay()
+      return
+    }
+    requestPlay(positionRef.current)
+  }, [cancelPendingPlay, requestPlay, stopPlaying])
 
   const seek = useCallback((projectSec) => {
+    cancelPendingPlay()
     const wanted = Math.max(0, Math.min(maxProjectSec, Number(projectSec) || 0))
     // 跳到窗口外的时间点（停止回到循环起点、循环回卷）时把窗口带过去，
     // 否则时钟变了、播放线却不在眼前。
@@ -710,20 +798,50 @@ export function SingRoll({
     setPositionSec(wanted)
     if (playingRef.current) void startAt(wanted)
     else { positionRef.current = wanted; setPositionSec(wanted) }
-  }, [maxProjectSec, startAt, applyView])
+  }, [cancelPendingPlay, maxProjectSec, startAt, applyView])
 
   // 模式、伴奏、修改后声音是否就绪，任何一项变化都从当前位置继续，不跳位置。
+  // 同一处也处理「就绪后自动播放」：只有确实排过播放请求的那一份结果才会
+  // 起播；切模式、跳转、暂停、撤销、退出和再改一笔都已把请求撤掉。
   useEffect(() => {
     const current = editor
     if (!current) return
-    const previewReady = preview.status === 'ready' && preview.key === draftKey(current)
-    const sourceKey = `${mode}|${accompaniment ? 1 : 0}|${mode === 2 && previewReady ? 'preview' : 'current'}`
-    if (sourceKeyRef.current && sourceKeyRef.current !== sourceKey && playingRef.current) {
-      const at = currentPosition()
-      void startAt(at)
-    }
+    const source = takeSource(current, preview)
+    const effectiveMode = mode === 2 && source === 'current' ? 0 : mode
+    const sourceKey = `${effectiveMode}|${accompaniment ? 1 : 0}|${effectiveMode === 2 ? source : 'current'}`
+    const changed = sourceKeyRef.current !== sourceKey
     sourceKeyRef.current = sourceKey
-  }, [mode, accompaniment, preview.status, preview.id, editor, currentPosition, startAt])
+
+    const pending = pendingPlayRef.current
+    if (pending) {
+      if (mode !== 2 || pending.key !== draftKey(current)) {
+        cancelPendingPlay()
+        return
+      }
+      if (source === 'wait') {
+        if (preview.status === 'error' && preview.key === pending.key) {
+          cancelPendingPlay()
+          showNotice(tr('最新演唱生成失败，已取消自动播放', 'The latest take failed, so auto-play was cancelled'))
+        }
+        return
+      }
+      const from = pending.positionSec
+      cancelPendingPlay()
+      void startAt(from)
+      return
+    }
+
+    if (!changed || !playingRef.current) return
+    if (effectiveMode === 2 && source === 'wait') {
+      // 编辑让正在播的那一版过期：立刻停住，不拿旧声音顶替，也不自动续播。
+      stopPlaying()
+      return
+    }
+    void startAt(currentPosition())
+  }, [
+    mode, accompaniment, preview, editor, pendingPlay, currentPosition, startAt,
+    stopPlaying, cancelPendingPlay, showNotice,
+  ])
 
   useEffect(() => () => {
     playTokenRef.current++
@@ -1088,10 +1206,7 @@ export function SingRoll({
       if (event.isComposing || event.keyCode === 229) return
       if (event.code === 'Space' && !typing) {
         event.preventDefault()
-        if (!event.repeat) {
-          if (playingRef.current) stopPlaying()
-          else void startAt(positionRef.current)
-        }
+        if (!event.repeat) togglePlay()
         return
       }
       if (event.key === 'Escape') {
@@ -1114,7 +1229,7 @@ export function SingRoll({
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [startAt, stopPlaying, close, undo, redo, commit])
+  }, [togglePlay, close, undo, redo, commit])
 
   // -------------------------------------------------------------------------
   // 操作按钮
@@ -1277,6 +1392,7 @@ export function SingRoll({
 
   const statusText = (() => {
     if (applyState.status === 'applying') return tr('正在应用…', 'Applying…')
+    if (pendingPlay) return tr('等待最新声音 · 就绪后自动播放', 'Waiting for the latest take · plays when ready')
     if (preview.status === 'rendering') return tr('正在更新这句…', 'Updating this phrase…')
     if (preview.status === 'error') return tr(`生成失败：${preview.error}`, `Generation failed: ${preview.error}`)
     if (dirty && previewCurrent) return tr('试听已就绪 · 未应用', 'Preview ready · not applied')
@@ -1331,6 +1447,9 @@ export function SingRoll({
     'data-roll-overlay': true,
     'data-roll-mode': String(mode),
     'data-roll-accompaniment': accompaniment ? 'on' : 'off',
+    // 等待播放与重唱状态是对外可观察的事实，不是只看按钮文案。
+    'data-roll-pending-play': pendingPlay ? '1' : '0',
+    'data-roll-preview': preview.status,
     style: overlayStyle,
   },
     // 顶部：返回、工程名、撤销重做、应用
@@ -1372,8 +1491,10 @@ export function SingRoll({
     // 试听与编辑工具
     h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, padding: '6px 10px', borderBottom: `1px solid ${C.border}`, flexWrap: 'wrap' } },
       h(Btn, {
-        onClick: () => { if (playingRef.current) stopPlaying(); else void startAt(positionRef.current) },
-        title: tr('播放 / 暂停（空格）', 'Play / pause (Space)'),
+        onClick: togglePlay,
+        title: pendingPlay
+          ? tr('取消等待；最新声音就绪后会自动播放', 'Cancel waiting; the latest take plays once ready')
+          : tr('播放 / 暂停（空格）', 'Play / pause (Space)'),
       }, playing ? tr('暂停', 'Pause') : tr('播放', 'Play')),
       h(Btn, {
         onClick: () => { stopPlaying(); seek(loop?.from ?? 0) },
@@ -1383,6 +1504,20 @@ export function SingRoll({
         'data-roll-clock': true,
         style: { fontFamily: 'Consolas, monospace', fontSize: 13, minWidth: 56, textAlign: 'center' },
       }, clock(positionSec)),
+      pendingPlay
+        ? h('span', {
+          'data-roll-waiting': true,
+          style: {
+            fontSize: 11, whiteSpace: 'nowrap', color: dark ? '#e6b566' : '#8a5a12',
+          },
+        }, tr(`最新声音生成中 · 就绪后从 ${clock(pendingPlay.positionSec)} 自动播放`,
+          `Rendering the latest take · plays from ${clock(pendingPlay.positionSec)} when ready`))
+        : preview.status === 'rendering'
+          ? h('span', {
+            'data-roll-rendering': true,
+            style: { fontSize: 11, whiteSpace: 'nowrap', color: mutedText },
+          }, tr('正在重唱改动句…', 'Re-singing the changed phrase…'))
+          : null,
       h('span', { style: { width: 1, height: 18, background: C.border } }),
       h('span', { style: { fontSize: 11, color: mutedText, whiteSpace: 'nowrap' } }, tr('显示', 'Show')),
       h(Btn, {
@@ -1632,6 +1767,11 @@ export function SingRoll({
                 tr('双击钢琴网格的空白新增音符，双击音符填词。单击任意时间轴空白（含波形）定位；拖动改时间和音高，拖两端改长短。',
                   'Double-click empty space in the piano grid to add a note, double-click a note to write its lyric. Click any blank timeline area (waveform included) to seek; drag to change time and pitch, drag either end to resize.')),
               dirty ? h(Notice, null, changeSummary) : null,
+              pendingPlay ? h('p', { 'data-roll-waiting-note': true, style: { ...descStyle, fontSize: 11, margin: 0 } },
+                tr(
+                  `最新声音还在生成；就绪后从 ${clock(pendingPlay.positionSec)} 自动播放。播放/空格可取消等待。`,
+                  `The latest take is still rendering; it will play from ${clock(pendingPlay.positionSec)} when ready. Play/Space cancels the wait.`,
+                )) : null,
               preview.status === 'error' ? h(Notice, { tone: 'error' }, preview.error) : null,
               preview.status === 'rendering' ? h('p', { style: { ...descStyle, fontSize: 11, margin: 0 } },
                 tr('声库正在重唱改动句，只采用最后一次修改。', 'The voicebank is re-singing the changed phrases; only the latest edit is used.')) : null,
