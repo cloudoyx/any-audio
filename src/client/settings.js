@@ -1398,11 +1398,12 @@ function EarsTab({ state, reload, notify }) {
         if (missing.length === 0) notify(t('环境检查通过（{0}）', data.python))
         else notify(t('缺少依赖：{0}', missing.join('、')), 'error')
       } else {
-        notify(t('环境检查没有通过：{0}', data.error ?? t('未知原因')), 'error')
+        const known = jobFailure({ errorCode: data.code, error: data.error })
+        notify(known || t('环境检查没有通过：{0}', data.error ?? t('未知原因')), 'error')
       }
       await loadStatus()
     } catch (error) {
-      notify(error.message, 'error')
+      notify(jobFailure({ errorCode: error.code, error: error.message }) || error.message, 'error')
     } finally {
       setBusy('')
     }

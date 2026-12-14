@@ -24,6 +24,13 @@ export async function api(path, { method = 'GET', body } = {}) {
   } catch {
     data = {}
   }
-  if (!response.ok || data.ok === false) throw new Error(data.error || `HTTP ${response.status}`)
+  if (!response.ok || data.ok === false) {
+    const error = new Error(data.error || `HTTP ${response.status}`)
+    // Keep the host's stable reason code: the page translates known codes, and
+    // a raw English host message is not what a person should have to read.
+    error.code = data.code ?? null
+    error.status = response.status
+    throw error
+  }
   return data
 }

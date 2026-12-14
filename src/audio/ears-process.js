@@ -205,6 +205,14 @@ export async function runEarsJob(options = {}) {
 /** Import self-check for the installer's last step and for diagnostics. */
 export async function checkEarsPython(options = {}) {
   const config = resolveEarsConfig(options)
+  // "Not installed" is a state, not a crash: say which item to install instead
+  // of handing the person a spawn ENOENT.
+  if (!config.injected && looksLikePath(config.command) && !existsSync(config.command)) {
+    throw new EarsError(
+      'the ears runtime is not installed: install the base environment in Settings → AnyAudio → Ears',
+      { code: 'ENV_MISSING', component: 'base', hint: 'Settings → AnyAudio → Ears → install base' },
+    )
+  }
   const scratch = await mkdtemp(join(tmpdir(), 'anyaudio-ears-check-'))
   const outPath = join(scratch, 'stdout')
   const out = await open(outPath, 'w')

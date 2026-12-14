@@ -42,7 +42,7 @@ const mod = new Function('require', 'window', `${code}\nreturn __AnyAudioClient`
   throw new Error(`unexpected require(${JSON.stringify(id)})`)
 }, fakeWindow)
 
-const { EarsTab, earsInstallRows, ToolSwitches, Page } = mod.__test
+const { EarsTab, earsInstallRows, ToolSwitches, Page, jobFailure } = mod.__test
 const { setLanguage } = mod.__test
 setLanguage('zh')
 
@@ -200,6 +200,25 @@ step('the English table translates the ears tab label and the tool switch', () =
   const i18n = readFileSync(join(root, 'src/client/i18n.js'), 'utf8')
   assert.ok(/'耳朵': 'Ears'/.test(i18n), 'the tab label')
   assert.ok(/'耳朵（anyaudio_ears）': 'Ears \(anyaudio_ears\)'/.test(i18n), 'the tool switch')
+})
+
+step('a known ears failure is said in the person\'s language', () => {
+  setLanguage('zh')
+  assert.match(jobFailure({ errorCode: 'ENV_MISSING' }), /耳朵运行环境/)
+  assert.match(jobFailure({ errorCode: 'SELF_CHECK_FAILED' }), /依赖/)
+  assert.match(jobFailure({ errorCode: 'NO_SPACE' }), /磁盘/)
+  assert.match(jobFailure({ errorCode: 'MISSING_COMPONENT' }), /组件/)
+  assert.match(jobFailure({ errorCode: 'DOWNLOAD_FAILED' }), /下载/)
+  // An unknown reason stays raw rather than being hidden behind a vague sentence.
+  assert.equal(jobFailure({ errorCode: 'SOMETHING_ELSE', error: 'raw detail' }), 'raw detail')
+  setLanguage('en')
+  assert.match(jobFailure({ errorCode: 'ENV_MISSING' }), /base environment/i)
+  setLanguage('zh')
+})
+
+step('the api helper keeps the host code so the page can translate it', () => {
+  const source = readFileSync(join(root, 'src/client/api.js'), 'utf8')
+  assert.match(source, /error\.code = data\.code/, 'the stable code is attached to the error')
 })
 
 console.log(`\n${passed} passed, ${failed} failed`)

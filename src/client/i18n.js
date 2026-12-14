@@ -582,6 +582,11 @@ export const EN = {
   '缺少依赖：{0}': 'Missing dependencies: {0}',
   '环境检查没有通过：{0}': 'The environment check failed: {0}',
   '未知原因': 'unknown reason',
+  '耳朵运行环境还没装：先安装「基础环境」。': 'The ears runtime is not installed yet: install the base environment first.',
+  '依赖没装全：请重新安装「基础环境」。': 'The dependencies are incomplete: install the base environment again.',
+  '磁盘空间不足：换一个磁盘或先清理空间，再安装。': 'Not enough disk space: free some space (or use another disk) and install again.',
+  '缺少耳朵组件：按需勾选后点击「安装所选」。': 'An ears component is missing: tick what you need and press Install selected.',
+  '下载失败：网络或镜像不可用，稍后重试即可，已下载的部分不会重来。': 'The download failed: the network or mirror is unavailable. Retry later — what already downloaded is kept.',
   '移除所选耳朵文件？只会删除耳朵自己下载的模型与运行环境，其他插件和工程不受影响。': 'Remove the selected ears files? Only the models and runtime the ears downloaded are deleted; other plugins and projects are unaffected.',
   '移除失败': 'Removal failed',
   '已移除所选文件': 'Selected files removed',
@@ -690,5 +695,12 @@ export function jobFailure(job) {
   if (job?.errorCode === 'FONT_DOWNLOAD_FAILED') {
     return translate(LANG, '下载失败。这台机器连不上 GitHub，可以挂代理后重试；或者先自己下载 .sf2 文件，再用「安装音源」填它的路径。')
   }
+  // Ears: the host names the reason as a stable code, so the settings page can
+  // say what to do instead of showing a spawn error to a non-programmer.
+  if (job?.errorCode === 'ENV_MISSING') return translate(LANG, '耳朵运行环境还没装：先安装「基础环境」。')
+  if (job?.errorCode === 'SELF_CHECK_FAILED') return translate(LANG, '依赖没装全：请重新安装「基础环境」。')
+  if (job?.errorCode === 'NO_SPACE') return translate(LANG, '磁盘空间不足：换一个磁盘或先清理空间，再安装。')
+  if (job?.errorCode === 'MISSING_COMPONENT') return translate(LANG, '缺少耳朵组件：按需勾选后点击「安装所选」。')
+  if (job?.errorCode === 'DOWNLOAD_FAILED') return translate(LANG, '下载失败：网络或镜像不可用，稍后重试即可，已下载的部分不会重来。')
   return job?.error || ''
 }

@@ -530,7 +530,7 @@ function makeRoutes({ ctx, log, workspaceRoot }) {
     try {
       return { ok: true, ...(await earsSelfCheck()) }
     } catch (error) {
-      return { ok: false, error: describeError(error) }
+      return { ok: false, code: error?.code ?? 'CHECK_FAILED', error: describeError(error) }
     }
   }
 
@@ -1491,7 +1491,6 @@ export function registerAnyAudioRoutes(ctx, { log, workspaceRoot = process.cwd()
 }
 
 export const __routesTest = { startJob, fontState }
-
 
 
 
