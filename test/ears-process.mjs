@@ -48,13 +48,13 @@ await step('a job is written, run and read back', async () => {
     input: source,
     outDir: join(testDir, 'job-1'),
     tasks: ['transcribe'],
-    language: 'zh',
+    language: 'en',
   }))
   assert(result.ok, 'the result is returned')
   assert(result.wordCount === 3, 'the fake worker answered')
   const job = JSON.parse(await readFile(join(testDir, 'job-1', 'job.json'), 'utf8'))
   assert(job.input === source, 'the absolute input is in the job')
-  assert(job.language === 'zh', 'the language is passed through')
+  assert(job.language === 'en', 'the language is passed through')
   assert(job.tasks.length === 1 && job.tasks[0] === 'transcribe', 'only the requested task runs')
   assert(job.whisper === fixture && job.game === fixture && job.uvr === fixture, 'model paths are handed over')
   assert(typeof job.resultPath === 'string' && job.resultPath.endsWith('result.json'), 'result path is explicit')
@@ -215,6 +215,76 @@ await step('a timed-out job is killed instead of waiting forever', async () => {
   }
   assert(error && error.code === 'TIMEOUT', `expected TIMEOUT, got ${error?.code}`)
   assert(Date.now() - started < 20000, 'the timeout actually ends the wait')
+})
+
+await step('Chinese dictation without its environment names the Chinese pack', async () => {
+  let error = null
+  const emptyRoot = join(testDir, 'empty-ear-root')
+  await mkdir(emptyRoot, { recursive: true })
+  try {
+    await runEarsJob({
+      command: process.execPath,
+      args: [fixture],
+      workspaceRoot: root,
+      root: emptyRoot,
+      input: source,
+      outDir: join(testDir, 'job-zh-missing'),
+      tasks: ['transcribe'],
+      language: 'zh',
+      whisper: join(testDir, 'no-english-model'),
+      uvr: fixture,
+      game: fixture,
+    })
+  } catch (caught) {
+    error = caught
+  }
+  assert(error && error.code === 'MISSING_COMPONENT', `expected MISSING_COMPONENT, got ${error?.code}`)
+  assert(error.component === 'transcribe-zh', `expected the Chinese pack, got ${error.component}`)
+})
+
+await step('the English model is not quietly used for Chinese', async () => {
+  // A machine with only the English model: a Chinese request must not be served
+  // by it, because that is the shortcut this release removed.
+  const enRoot = join(testDir, 'en-only-ear-root')
+  const enModel = join(enRoot, 'models', 'whisper', 'faster-whisper-medium')
+  await mkdir(enModel, { recursive: true })
+  let error = null
+  try {
+    await runEarsJob(inject({
+      input: source,
+      outDir: join(testDir, 'job-zh-en-only'),
+      tasks: ['transcribe'],
+      language: 'zh',
+      root: enRoot,
+      whisper: enModel,
+    }))
+  } catch (caught) {
+    error = caught
+  }
+  assert(error && error.code === 'MISSING_COMPONENT', `expected MISSING_COMPONENT, got ${error?.code}`)
+  assert(error.component === 'transcribe-zh', 'the Chinese pack is named, not the English model')
+})
+
+await step('a compatibility model is enough to start, and the worker labels it', async () => {
+  const legacyRoot = join(testDir, 'legacy-ear-root')
+  await mkdir(join(legacyRoot, 'models', 'whisper', 'faster-whisper-small'), { recursive: true })
+  const result = await runEarsJob({
+    command: process.execPath,
+    args: [fixture],
+    workspaceRoot: root,
+    root: legacyRoot,
+    input: source,
+    outDir: join(testDir, 'job-zh-legacy'),
+    tasks: ['transcribe'],
+    language: 'zh',
+    whisper: join(testDir, 'no-english-model'),
+    uvr: fixture,
+    game: fixture,
+  })
+  assert(result.ok, 'the job starts with the compatibility model')
+  const job = JSON.parse(await readFile(join(testDir, 'job-zh-legacy', 'job.json'), 'utf8'))
+  assert(job.whisperLegacy.includes('faster-whisper-small'), 'the compatibility model travels to the worker')
+  assert(String(job.zhPython).includes('zh-env'), 'the Chinese interpreter has its own place')
 })
 
 await rm(testDir, { recursive: true, force: true })

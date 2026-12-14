@@ -584,7 +584,7 @@ step('the ears step comes with an introduction and an install that can be skippe
   const status = {
     ok: true,
     base: { installed: false, mb: 185.1 },
-    ready: { separate: false, transcribe: false, score: false },
+    ready: { separate: false, transcribe: false, 'transcribe-zh': false, score: false },
   }
   const tree = EarsStep({ status, job: null, note: '', busy: '', onInstall: () => {}, onClose: () => {}, onNext: () => {} })
   const body = text(tree)
@@ -603,7 +603,11 @@ step('the ears step comes with an introduction and an install that can be skippe
 
   // Everything installed: nothing left to install, only a way forward.
   const done = EarsStep({
-    status: { ok: true, base: { installed: true }, ready: { separate: true, transcribe: true, score: true } },
+    status: {
+      ok: true,
+      base: { installed: true },
+      ready: { separate: true, transcribe: true, 'transcribe-zh': true, score: true },
+    },
     job: null, note: '', busy: '', onInstall: () => {}, onClose: () => {}, onNext: () => {},
   })
   assert.equal(findClickable(done, '安装耳朵'), null, 'a ready install must not offer installing again')
@@ -617,12 +621,23 @@ step('the ears step comes with an introduction and an install that can be skippe
   const onboarding = readFileSync(join(root, 'src', 'client', 'onboarding.js'), 'utf8')
   assert.ok(onboarding.includes("api('/ears/install'"), 'the guide must reuse the shared ears install route')
   assert.ok(onboarding.includes("api('/ears/status'"), 'the guide must read the shared ears status route')
-  // The ears step sits between the sound sources and the sound packs.
-  // Branch order inside Guide, not the definition order of the components.
+  // The ears come last, after the sound sources, the packs, narration and
+  // singing: the download is the largest, and it must not be the first thing a
+  // new person meets. Branch order inside Guide, not component definition order.
   const sourcesAt = onboarding.indexOf('if (step === 1)')
-  const earsAt = onboarding.indexOf('if (step === 2)')
-  const packAt = onboarding.indexOf('if (step === 3)')
-  assert.ok(sourcesAt > 0 && earsAt > sourcesAt && packAt > earsAt, 'the ears step must sit after sources and before packs')
+  const packAt = onboarding.indexOf('if (step === 2)')
+  const narrationAt = onboarding.indexOf('if (step === 3)')
+  const singingAt = onboarding.indexOf('if (step === 4)')
+  const earsAt = onboarding.indexOf('if (step === 5)')
+  const doneAt = onboarding.indexOf("title: t('完成')")
+  assert.ok(sourcesAt > 0 && packAt > sourcesAt, 'the packs follow the sound sources')
+  assert.ok(narrationAt > packAt && singingAt > narrationAt, 'narration then singing')
+  assert.ok(earsAt > singingAt, 'the ears come after singing')
+  assert.ok(doneAt > earsAt, 'the ears are the second to last step, the finish screen is last')
+  assert.ok(/items: \['base', 'separate', 'score', dictation\]/.test(onboarding),
+    'the guide installs one language of dictation')
+  assert.ok(/language\(\) === 'zh' \? 'transcribe-zh' : 'transcribe'/.test(onboarding),
+    'the interface language picks which dictation pack is installed')
 })
 
 step('the source step counts SF2 banks and VST3 instruments once each', () => {

@@ -9,7 +9,8 @@
 //
 // The three capabilities are independent and may be requested one at a time:
 //   separate   → vocal.wav + backing.wav (2 stems, same time origin)
-//   transcribe → timed words (one multilingual Whisper for every language)
+//   transcribe → timed words (English: Whisper medium; Chinese: FunASR, in its
+//                own environment; a leftover small model is a labelled fallback)
 //   score      → GAME notes + words attached, i.e. a score with lyrics
 // A missing capability is reported with the exact settings page to install it
 // from; nothing is downloaded behind the person's back.
@@ -34,7 +35,13 @@ const STEP_LABEL = {
   score: '识谱',
 }
 const BASE_LABEL = '耳朵基础环境'
-const COMPONENT_LABEL = { base: BASE_LABEL, separate: '分轨', transcribe: '听写', score: '识谱' }
+const COMPONENT_LABEL = {
+  base: BASE_LABEL,
+  separate: '分轨',
+  transcribe: '英文听写（Whisper Medium）',
+  'transcribe-zh': '中文听写（FunASR）',
+  score: '识谱',
+}
 // Why the stored vocal cannot be used; the engine reports the code, this file
 // says it in the person's words and names the correct retry.
 const SEPARATION_REASON = {
@@ -68,6 +75,20 @@ function describeInstall(status) {
     if (!component.installed) missing.push(COMPONENT_LABEL[component.id] ?? component.id)
   }
   return missing
+}
+
+/**
+ * The one thing the status answer must never hide: a compatibility model is not
+ * the accepted one. Chinese is read by FunASR and English by Whisper medium in
+ * the accepted configuration; when neither is installed, small may still do the
+ * work, and the answer says so instead of reporting the ears as ready.
+ */
+function transcribeWarning(status) {
+  const transcribe = status?.transcribe
+  if (!transcribe) return ''
+  if (transcribe.en?.ready || transcribe.zh?.ready) return ''
+  if (!transcribe.legacy?.installed) return ''
+  return '听写目前只有兼容小模型（Whisper small）：它不是达标配置（中文应为 FunASR，英文应为 Whisper Medium）'
 }
 
 /**
@@ -517,9 +538,14 @@ export const earsToolDefinition = finalizeTool({
         : products.score
           ? `谱面文件：${relative(products.score)}；可直接把 notes 传给 anyaudio_sing。`
           : undefined,
-      installHint: describeInstall(status).length
-        ? `未安装的耳朵组件：${describeInstall(status).join('、')}（设置页 AnyAudio → 耳朵）`
-        : undefined,
+      installHint: (() => {
+        const missing = describeInstall(status)
+        const warning = transcribeWarning(status)
+        const parts = []
+        if (missing.length) parts.push(`未安装的耳朵组件：${missing.join('、')}（设置页 AnyAudio → 耳朵）`)
+        if (warning) parts.push(warning)
+        return parts.length ? parts.join('；') : undefined
+      })(),
       workspaceRoot,
     }
   },
@@ -530,7 +556,7 @@ export function registerEarsTool(ctx) {
 }
 
 export const __earsToolTest = {
-  describeInstall, jobDirFor, timingLine, failureMessage, SEPARATION_REASON,
+  describeInstall, transcribeWarning, jobDirFor, timingLine, failureMessage, SEPARATION_REASON,
 }
 
 export { TASK_LABEL }

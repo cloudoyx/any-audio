@@ -1240,8 +1240,12 @@ const EARS_ITEM_TEXT = {
     desc: () => t('UVR-MDX-NET 把人声与其余声音分开，两条音频相加还原原曲。'),
   },
   transcribe: {
-    label: () => t('听写（多语 Whisper）'),
-    desc: () => t('一个多语模型同时覆盖中文和英文，给每个词带时间。'),
+    label: () => t('英文听写（Whisper Medium）'),
+    desc: () => t('英文用 Whisper Medium 听写，给每个词带时间。中文不走它，中文用下面那套 FunASR。'),
+  },
+  'transcribe-zh': {
+    label: () => t('中文听写（FunASR）'),
+    desc: () => t('中文用 FunASR 的 paraformer 组合（识别 + 断句 + 标点）听写，每个字带时间。它需要 torch 等重依赖，会单独装进耳朵目录下的一套环境里，不动已有的基础环境和英文听写。'),
   },
   score: {
     label: () => t('识谱（GAME 1.0.3）'),
@@ -1273,13 +1277,22 @@ function earsInstallRows(status) {
   for (const component of status.components ?? []) {
     const text = EARS_ITEM_TEXT[component.id]
     if (!text) continue
+    // A language pack whose own environment is missing is half installed, and
+    // the row says which half instead of a bare "not installed".
+    const env = component.env
+    const detail = env && !env.ready
+      ? (env.runtimeInstalled
+        ? t('中文环境在，但依赖没装完：重新安装这一项即可。')
+        : t('中文环境还没建：安装这一项会一起建好（独立的 Python 环境，不动基础环境）。'))
+      : ''
     rows.push({
       id: component.id,
       label: text.label(),
       desc: text.desc(),
       mb: component.mb ?? null,
       installed: Boolean(component.installed),
-      detail: '',
+      detail,
+      envReady: env ? Boolean(env.ready) : null,
     })
   }
   return rows
@@ -1335,11 +1348,15 @@ function EarsTab({ state, reload, notify }) {
 
   // What is missing is the sensible first selection — but only until the person
   // ticks something themselves, after which their choice is never overwritten.
+  // The Chinese pack stays unticked on purpose: it is the largest download in
+  // the product (its own environment plus 1.3 GB of models) and it only helps
+  // someone who actually has Chinese material. English keeps the old flow.
   useEffect(() => {
     if (touched || !status?.ok) return
     const next = new Set()
     if (!status.base?.installed) next.add('base')
     for (const component of status.components ?? []) {
+      if (component.id === 'transcribe-zh') continue
       if (!component.installed) next.add(component.id)
     }
     setSelected(next)
@@ -1458,13 +1475,29 @@ function EarsTab({ state, reload, notify }) {
 
   const installing = Boolean(job && job.status === 'running')
   const percent = job && job.total ? (job.received / job.total) * 100 : null
-  const ready = status?.ok && status.base?.installed
-    && status.ready?.separate && status.ready?.transcribe && status.ready?.score
+  // `ready.transcribe` says "dictation works in some accepted language"; the
+  // chips and the checklist want to know which one, so they read the per-language
+  // flags instead of that summary.
+  const earsItemIds = ['separate', 'transcribe', 'transcribe-zh', 'score']
+  const readyOf = (id) => {
+    if (id === 'transcribe') return Boolean(status?.transcribe?.en?.ready ?? status?.ready?.transcribe)
+    if (id === 'transcribe-zh') return Boolean(status?.transcribe?.zh?.ready ?? status?.ready?.['transcribe-zh'])
+    return Boolean(status?.ready?.[id])
+  }
+  // One dictation language is enough to be usable: the chips above say which
+  // one, and asking for both would keep a Chinese-only machine "not ready"
+  // forever.
+  const dictationReady = readyOf('transcribe') || readyOf('transcribe-zh')
+  const ready = Boolean(status?.ok && status.base?.installed
+    && status.ready?.separate && status.ready?.score && dictationReady)
   const plan = earsInstallPlan(status, { managing, installing })
   const { missingRows, installedRows, complete, showPanel } = plan
   const freeGb = status?.disk?.freeBytes ? (status.disk.freeBytes / (1024 ** 3)).toFixed(1) : null
   const missingReady = status?.ok
-    ? ['separate', 'transcribe', 'score'].filter((id) => !status.ready?.[id]).map((id) => EARS_ITEM_TEXT[id].label())
+    ? [
+      ...['separate', 'score'].filter((id) => !readyOf(id)).map((id) => EARS_ITEM_TEXT[id].label()),
+      ...(dictationReady ? [] : [t('听写（中文或英文任一种）')]),
+    ]
     : []
   const checkButton = h(Btn, { disabled: busy === 'check' || installing, onClick: check }, t('检查环境'))
 
@@ -1477,10 +1510,13 @@ function EarsTab({ state, reload, notify }) {
         ? h(Fragment, null,
           h('div', { style: S.row },
             h('span', { style: S.chip }, t('耳朵基础环境：{0}', status.base?.installed ? t('已安装') : t('未安装'))),
-            ...['separate', 'transcribe', 'score'].map((id) => h('span', { key: id, style: S.chip },
-              `${EARS_ITEM_TEXT[id].label()}：${status.ready?.[id] ? t('已安装') : t('未安装')}`)),
+            ...earsItemIds.map((id) => h('span', { key: id, style: S.chip },
+              `${EARS_ITEM_TEXT[id].label()}：${readyOf(id) ? t('已安装') : t('未安装')}`)),
           ),
           h('div', { style: S.desc }, ready ? t('耳朵已就绪，接口与识谱都可用。') : t('尚未就绪：{0}', missingReady.join('、') || t('耳朵基础环境'))),
+          status.transcribe?.legacy?.installed && !status.transcribe?.compliant
+            ? h('div', { style: S.desc }, t('这台机器上还留着旧的 Whisper small（兼容用）：能出词，但它不是达标配置——中文应为 FunASR，英文应为 Whisper Medium。'))
+            : null,
           status.paths?.root ? h('div', { style: S.mono }, t('存放位置：{0}', status.paths.root)) : null,
           freeGb ? h('div', { style: S.desc }, t('该磁盘可用约 {0} GB', freeGb)) : null,
           status.base?.runtimeInstalled && !status.base?.depsReady
@@ -1557,7 +1593,7 @@ function EarsTab({ state, reload, notify }) {
       : null,
     h(Card, {
       title: t('听写与识别'),
-      desc: t('听写用同一个多语模型；指定语言能减少自动判断的误差。认为需要更干净的人声时，可以在工具调用里要求三遍分轨。'),
+      desc: t('听写按语言各用一个模型：中文走 FunASR，英文走 Whisper Medium（达标配置）。指定语言能减少自动判断的误差；旧的 Whisper small 只会作为兼容兜底，不算达标。认为需要更干净的人声时，可以在工具调用里要求三遍分轨。'),
     },
       h('div', { style: S.row },
         h(Field, { label: t('默认听写语言') },

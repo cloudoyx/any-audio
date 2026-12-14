@@ -184,9 +184,47 @@ def workspace():
         parts.source = os.path.join(root, "song.wav")
         write_source(parts.source)
         parts.out = os.path.join(root, "job")
+        # The Chinese engine is a child process, so the test writes a small
+        # adapter that answers in the same shape as the real one.
+        parts.funasr = {}
+        for key in ("asr", "vad", "punc"):
+            folder = os.path.join(root, "funasr", key)
+            os.makedirs(folder, exist_ok=True)
+            parts.funasr[key] = folder
+        parts.zh_python = sys.executable
+        parts.zh_worker = os.path.join(root, "fake_zh_adapter.py")
+        with open(parts.zh_worker, "w", encoding="utf-8") as handle:
+            handle.write(FAKE_ZH_ADAPTER)
+        parts.zh_worker_fails = os.path.join(root, "fake_zh_adapter_failing.py")
+        with open(parts.zh_worker_fails, "w", encoding="utf-8") as handle:
+            handle.write(FAKE_ZH_ADAPTER_FAILING)
         yield parts
     finally:
         shutil.rmtree(root, ignore_errors=True)
+
+
+FAKE_ZH_ADAPTER = '''
+import json, sys
+request = json.load(open(sys.argv[sys.argv.index("--request") + 1], encoding="utf-8"))
+words = [
+    {"start": 0.4, "end": 0.7, "text_raw": "\\u95f9", "seg_start": 0.0, "seg_text": "\\u95f9\\u949f"},
+    {"start": 0.9, "end": 1.2, "text_raw": "\\u949f", "seg_start": 0.0, "seg_text": "\\u95f9\\u949f"},
+    {"start": 1.4, "end": 1.7, "text_raw": "\\u54cd", "seg_start": 0.0, "seg_text": "\\u95f9\\u949f"},
+]
+json.dump({"ok": True, "engine": "funasr-seaco-paraformer-zh", "language": "zh",
+           "sentences": 1, "words": words},
+          open(request["resultPath"], "w", encoding="utf-8"), ensure_ascii=False)
+print(json.dumps({"ok": True}))
+'''
+
+FAKE_ZH_ADAPTER_FAILING = '''
+import json, sys
+request = json.load(open(sys.argv[sys.argv.index("--request") + 1], encoding="utf-8"))
+json.dump({"ok": False, "code": "ZH_TRANSCRIBE_FAILED", "error": "stub Chinese engine crashed"},
+          open(request["resultPath"], "w", encoding="utf-8"), ensure_ascii=False)
+print(json.dumps({"ok": False}))
+sys.exit(1)
+'''
 
 
 def job(parts, tasks, **extra):
@@ -196,6 +234,10 @@ def job(parts, tasks, **extra):
         "tasks": tasks,
         "uvr": extra.pop("uvr", parts.uvr),
         "whisper": parts.whisper,
+        "whisperLegacy": extra.pop("legacy", None),
+        "funasr": extra.pop("funasr", None),
+        "zhPython": extra.pop("zh_python", None),
+        "funasrWorker": extra.pop("zh_worker", None),
         "game": parts.game,
         "language": extra.pop("language", "en"),
         "lyrics": extra.pop("lyrics", ""),
@@ -458,6 +500,69 @@ def test_newer_source_is_not_adopted():
         assert_equal(result["code"], "SEPARATION_STALE", "the failure is named")
         assert_equal(result.get("reason"), "source-modified-after-separation",
                      "the reason is the newer source")
+
+
+# --- one dictation entry, one engine per language ------------------------------
+
+@check("Chinese goes to FunASR and the answer says which engine read it")
+def test_chinese_uses_funasr():
+    with workspace() as parts:
+        result = ears_worker.run(job(parts, ["transcribe"], language="zh",
+                                     funasr=parts.funasr, zh_python=parts.zh_python,
+                                     zh_worker=parts.zh_worker))
+        assert_equal(result["ok"], True, "the Chinese engine reads the track")
+        assert_equal(result["transcribe"]["engine"], ears_words.ENGINE_ZH, "the accepted engine is named")
+        assert_equal(result["transcribe"]["compliant"], True, "it is the accepted configuration")
+        assert_equal(result["language"], "zh", "the language is reported")
+        assert_equal(STORE["transcribes"], 0, "Whisper never ran for Chinese")
+        document = read_json(result["products"]["words"])
+        assert_equal(document["engine"], ears_words.ENGINE_ZH, "words.json records the engine")
+        assert_equal(document["compliant"], True, "words.json records compliance")
+        assert_equal(len(document["words"]), 3, "one word per character")
+
+
+@check("without the Chinese environment the compatibility model is used and labelled")
+def test_chinese_falls_back_to_small():
+    with workspace() as parts:
+        result = ears_worker.run(job(parts, ["transcribe"], language="zh", legacy=parts.whisper))
+        assert_equal(result["ok"], True, "a compatible model still reads the track")
+        assert_equal(result["transcribe"]["engine"], ears_words.ENGINE_LEGACY, "the fallback names itself")
+        assert_equal(result["transcribe"]["compliant"], False, "and never claims to be accepted")
+        assert_true("兼容" in (result["transcribe"]["note"] or ""), "the reason is stated")
+        assert_equal(STORE["transcribes"], 1, "the compatibility model did the work")
+
+
+@check("Chinese with no engine at all fails naming the item to install")
+def test_chinese_without_engine():
+    with workspace() as parts:
+        result = ears_worker.run(job(parts, ["transcribe"], language="zh"))
+        assert_equal(result["ok"], False, "there is nothing that can read Chinese")
+        assert_equal(result["code"], "MISSING_COMPONENT", "the failure is named")
+        assert_equal(result.get("component"), "transcribe-zh", "the Chinese pack is what to install")
+        assert_equal(STORE["transcribes"], 0, "the English model was not quietly substituted")
+
+
+@check("auto with Chinese lyrics goes to FunASR without loading Whisper")
+def test_auto_uses_funasr_for_chinese_lyrics():
+    with workspace() as parts:
+        result = ears_worker.run(job(parts, ["transcribe"], language="auto", lyrics="闹钟响了",
+                                     funasr=parts.funasr, zh_python=parts.zh_python,
+                                     zh_worker=parts.zh_worker))
+        assert_equal(result["ok"], True, "the Chinese engine runs")
+        assert_equal(result["transcribe"]["engine"], ears_words.ENGINE_ZH, "the accepted engine")
+        assert_equal(STORE["whisper_loads"], 0, "Whisper was never loaded")
+
+
+@check("a Chinese engine that fails is reported, not hidden behind the small model")
+def test_chinese_engine_failure_is_reported():
+    with workspace() as parts:
+        result = ears_worker.run(job(parts, ["transcribe"], language="zh",
+                                     funasr=parts.funasr, zh_python=parts.zh_python,
+                                     zh_worker=parts.zh_worker_fails, legacy=parts.whisper))
+        assert_equal(result["ok"], False, "the failure is a failure")
+        assert_equal(result["code"], "TASK_FAILED", "it is reported as a failed step")
+        assert_true("stub Chinese engine crashed" in result["error"], "the engine's own reason survives")
+        assert_equal(STORE["transcribes"], 0, "it did not fall back to the small model")
 
 
 def main():

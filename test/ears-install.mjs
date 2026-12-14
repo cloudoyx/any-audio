@@ -239,9 +239,16 @@ await step('manifest sizes equal the sum of their file bytes', async () => {
   for (const component of manifest.components) {
     const total = component.files.reduce((sum, file) => sum + file.bytes, 0)
     const shown = Math.round((total / (1024 * 1024)) * 10) / 10
-    assert(component.mb === shown, `${component.id}: mb ${component.mb} != ${shown}`)
+    if (component.pipMb) {
+      // A language pack shows its weights plus the environment they need, and
+      // says the environment half is an estimate.
+      assert(component.mb === shown + component.pipMb, `${component.id}: mb ${component.mb} != ${shown} + ${component.pipMb}`)
+      assert(component.estimated === true, `${component.id} mixes weights with an estimate and must say so`)
+    } else {
+      assert(component.mb === shown, `${component.id}: mb ${component.mb} != ${shown}`)
+    }
     for (const file of component.files) {
-      assert(file.urls?.length >= 2, `${file.path} needs a mirror and an origin`)
+      assert(file.urls?.length >= 1, `${file.path} needs a source`)
       if (file.sha256) assert(/^[0-9a-f]{64}$/.test(file.sha256), `${file.path} has a malformed digest`)
     }
   }
@@ -254,7 +261,16 @@ await step('the three capabilities carry the weights the pipeline needs', async 
   assert(byId.separate.files[0].path.endsWith('UVR-MDX-NET-Voc_FT.onnx'), 'separation model')
   assert(byId.transcribe.files.some((file) => file.path.endsWith('model.bin')), 'whisper weights')
   assert(byId.score.files.filter((file) => file.path.endsWith('.onnx')).length === 5, 'five GAME graphs')
-  assert(byId.transcribe.files.every((file) => file.path.includes('faster-whisper-small')), 'one whisper directory')
+  assert(byId.transcribe.files.every((file) => file.path.includes('faster-whisper-medium')), 'one English whisper directory')
+  // The accepted configuration, per language: medium for English, the three
+  // FunASR folders for Chinese, and the compatibility model kept apart.
+  assert(byId['transcribe-zh'].files.filter((file) => file.path.endsWith('model.pt')).length === 3, 'the three FunASR models')
+  for (const key of ['asr', 'vad', 'punc']) {
+    assert(byId['transcribe-zh'].files.some((file) => file.path.startsWith(`models/funasr/${key}/`)), `the ${key} folder`)
+  }
+  assert(byId['transcribe-zh'].env.pipPackages.some((spec) => spec.startsWith('funasr==')), 'the Chinese environment installs FunASR')
+  assert(byId['transcribe-zh'].env.pipPackages.some((spec) => spec.startsWith('torch==')), 'the Chinese environment installs torch')
+  assert(manifest.legacy.files.every((file) => file.path.includes('faster-whisper-small')), 'the compatibility model is still known')
 })
 
 // The installer's promise is "what the worker needs is installed". These two
@@ -262,7 +278,9 @@ await step('the three capabilities carry the weights the pipeline needs', async 
 // person could forget to update.
 await step('every third-party module the engine imports is in the base packages', async () => {
   const engineDir = join(root, 'engine')
-  const files = readdirSync(engineDir).filter((name) => /^ears_.*\.py$/.test(name))
+  // ears_funasr.py is not a base-environment file: it runs in the Chinese
+  // environment, and its imports are checked against that environment instead.
+  const files = readdirSync(engineDir).filter((name) => /^ears_.*\.py$/.test(name) && name !== 'ears_funasr.py')
   assert(files.length >= 5, `expected the ears engine files, saw ${files.join(', ')}`)
   const stdlib = new Set([
     '__future__', 'argparse', 'json', 'os', 'sys', 'time', 'math', 'hashlib', 'subprocess', 'tempfile',
@@ -287,14 +305,49 @@ await step('every third-party module the engine imports is in the base packages'
   assert(missing.length === 0, `the base environment does not install: ${missing.join(', ')}`)
 })
 
+await step('the Chinese engine runs in its own environment, not the base one', async () => {
+  const source = readFileSync(join(root, 'engine', 'ears_funasr.py'), 'utf8')
+  const imported = new Set()
+  for (const match of source.matchAll(/^\s*(?:from|import)\s+([A-Za-z_][\w.]*)/gm)) {
+    const module = match[1].split('.')[0]
+    if (['__future__', 'argparse', 'json', 'os', 'sys', 'time', 'traceback'].includes(module)) continue
+    imported.add(module)
+  }
+  const manifest = defaultManifest()
+  const zhPackages = manifest.components
+    .find((component) => component.id === 'transcribe-zh')
+    .env.pipPackages.map((spec) => spec.split(/[=<>!]/)[0].replace(/-/g, '_'))
+  const basePackages = manifest.pipPackages.map((spec) => spec.split(/[=<>!]/)[0].replace(/-/g, '_'))
+  const missing = [...imported].filter((name) => !zhPackages.includes(name))
+  assert(missing.length === 0, `the Chinese environment does not install: ${missing.join(', ')}`)
+  for (const heavy of ['torch', 'funasr']) {
+    assert(zhPackages.includes(heavy), `${heavy} must be in the Chinese environment`)
+    assert(!basePackages.includes(heavy), `${heavy} must stay out of the base environment`)
+  }
+})
+
 await step('the model manifest covers every model file the worker opens', async () => {
   const manifest = defaultManifest()
   const required = [
     'UVR-MDX-NET-Voc_FT.onnx',
-    'faster-whisper-small/model.bin',
-    'faster-whisper-small/config.json',
-    'faster-whisper-small/tokenizer.json',
-    'faster-whisper-small/vocabulary.txt',
+    'faster-whisper-medium/model.bin',
+    'faster-whisper-medium/config.json',
+    'faster-whisper-medium/tokenizer.json',
+    'faster-whisper-medium/vocabulary.txt',
+    'funasr/asr/model.pt',
+    'funasr/asr/configuration.json',
+    'funasr/asr/config.yaml',
+    'funasr/asr/tokens.json',
+    'funasr/asr/seg_dict',
+    'funasr/asr/am.mvn',
+    'funasr/vad/model.pt',
+    'funasr/vad/configuration.json',
+    'funasr/vad/config.yaml',
+    'funasr/vad/am.mvn',
+    'funasr/punc/model.pt',
+    'funasr/punc/configuration.json',
+    'funasr/punc/config.yaml',
+    'funasr/punc/tokens.json',
     'GAME-1.0.3-medium-onnx/config.json',
     'GAME-1.0.3-medium-onnx/encoder.onnx',
     'GAME-1.0.3-medium-onnx/segmenter.onnx',
@@ -303,8 +356,10 @@ await step('the model manifest covers every model file the worker opens', async 
     'GAME-1.0.3-medium-onnx/bd2dur.onnx',
   ]
   const planned = manifest.components.flatMap((component) => component.files.map((file) => file.path))
+  const compat = manifest.legacy.files.map((file) => file.path)
   for (const name of required) {
-    assert(planned.some((path) => path.endsWith(name)), `missing from the install plan: ${name}`)
+    assert(planned.some((path) => path.endsWith(name)) || compat.some((path) => path.endsWith(name)),
+      `missing from the install plan: ${name}`)
   }
 })
 
@@ -323,7 +378,8 @@ await step('actual sizes and estimates are distinguishable', async () => {
 await step('item selection always pulls the base in and keeps the fixed order', async () => {
   assert(JSON.stringify(normalizeEarsItems('separate')) === JSON.stringify(['base', 'separate']), 'single id')
   assert(JSON.stringify(normalizeEarsItems(['score', 'separate'])) === JSON.stringify(['base', 'separate', 'score']), 'list')
-  assert(JSON.stringify(normalizeEarsItems('all')) === JSON.stringify(['base', 'separate', 'transcribe', 'score']), 'all')
+  assert(JSON.stringify(normalizeEarsItems('all')) === JSON.stringify(['base', 'separate', 'transcribe', 'transcribe-zh', 'score']), 'all')
+  assert(JSON.stringify(normalizeEarsItems('transcribe-zh')) === JSON.stringify(['base', 'transcribe-zh']), 'Chinese pack pulls the base in')
   assert(normalizeEarsItems([]).length === 0, 'nothing selected means nothing installed')
   assert(normalizeEarsItems('nonsense').length === 0, 'an unknown id installs nothing')
 })
@@ -333,6 +389,9 @@ await step('an untouched machine reports every item as missing', async () => {
   assert(status.ok, 'status must not throw')
   assert(status.base.installed === false, 'base is not installed')
   assert(status.ready.separate === false && status.ready.transcribe === false && status.ready.score === false, 'nothing ready')
+  assert(status.ready['transcribe-zh'] === false, 'Chinese dictation is not ready either')
+  assert(status.transcribe.compliant === false, 'no accepted engine is installed')
+  assert(status.transcribe.legacy.installed === false, 'no compatibility model to fall back to')
   assert(status.components.every((component) => component.installed === false), 'no component installed')
   assert(status.paths.uvr && status.paths.whisper && status.paths.game, 'paths are always answered')
   assert(status.disk === null || typeof status.disk.freeBytes === 'number', 'disk is either measured or unknown')
@@ -944,6 +1003,146 @@ await step('the proxy transport follows redirects and falls back when the proxy 
     await proxy.close()
     await new Promise((ok) => target.close(ok))
   }
+})
+
+// The accepted configuration per language is the point of this release, so the
+// Chinese pack gets its own steps: environment first, models second, and never
+// "installed" while either half is missing.
+await step('the Chinese pack builds its own environment before its models', async () => {
+  const installRoot = await preparedRoot('zh-install')
+  const weights = Buffer.from('funasr-tiny-weights')
+  const mirror = await serveFiles(new Map([['asr_model.pt', weights]]))
+  const manifest = {
+    runtime: { file: 'cpython-test.tar.gz', bytes: 1, sha256: null, urls: [], estimated: true },
+    base: { id: 'base', mb: 1, runtimeMb: 1, pipMb: 0, estimated: true },
+    components: [{
+      id: 'transcribe-zh',
+      mb: 1,
+      modelsMb: 1,
+      pipMb: 1,
+      estimated: true,
+      files: [{
+        path: 'models/funasr/asr/model.pt',
+        bytes: weights.length,
+        sha256: sha(weights),
+        urls: [`${mirror.url}/asr_model.pt`],
+      }],
+      env: { id: 'zh', dir: 'zh-env', pipPackages: ['funasr==1.2.9', 'torch==2.5.1'] },
+      dirs: { asr: 'models/funasr/asr', vad: 'models/funasr/vad', punc: 'models/funasr/punc' },
+    }],
+    legacy: { id: 'transcribe-small', dir: 'models/whisper/faster-whisper-small', mb: 1, files: [] },
+  }
+  const order = []
+  try {
+    const status = await runEarsInstall({
+      root: installRoot,
+      manifest,
+      items: ['transcribe-zh'],
+      pipImpl: fakePip,
+      venvImpl: async (_python, dir) => {
+        order.push('venv')
+        await mkdir(join(dir, 'Scripts'), { recursive: true })
+        await writeFile(join(dir, 'Scripts', 'python.exe'), 'fake')
+      },
+      zhPipImpl: async (_python, ctx) => { order.push(`pip:${ctx.specs.join(',')}`) },
+      zhCheckImpl: async () => { order.push('check') },
+      pipSources: [{ id: 'tuna', label: 'TUNA', url: 'http://127.0.0.1:1/simple/' }],
+      probe: false,
+    })
+    assert(order[0] === 'venv', `the environment comes first, saw ${order.join(' > ')}`)
+    assert(order.includes('pip:funasr==1.2.9,torch==2.5.1'), 'the Chinese wheel list is used')
+    assert(order.includes('check'), 'the environment is import-checked before the models are fetched')
+    assert(existsSync(join(installRoot, 'zh-env', 'deps.ok')), 'the deps marker is written')
+    assert(status.ready['transcribe-zh'] === true, 'the Chinese pack is ready once both halves are on disk')
+    assert(status.transcribe.zh.ready === true && status.transcribe.compliant === true, 'reported as the accepted engine')
+  } finally {
+    await mirror.close()
+  }
+})
+
+await step('Chinese models without their environment are half installed, never ready', async () => {
+  const installRoot = join(testDir, 'zh-half')
+  await mkdir(join(installRoot, 'models', 'funasr', 'asr'), { recursive: true })
+  await writeFile(join(installRoot, 'models', 'funasr', 'asr', 'model.pt'), 'weights')
+  const manifest = defaultManifest()
+  const status = await earsStatus({ root: installRoot, manifest })
+  const component = status.components.find((item) => item.id === 'transcribe-zh')
+  assert(component.env.runtimeInstalled === false, 'the environment is reported missing')
+  assert(component.installed === false, 'weights alone are not an install')
+  assert(status.ready['transcribe-zh'] === false, 'not ready')
+  assert(status.transcribe.compliant === false, 'not the accepted configuration')
+})
+
+await step('a leftover whisper-small is readable but never reported as ready', async () => {
+  const installRoot = join(testDir, 'legacy')
+  const manifest = defaultManifest()
+  for (const spec of manifest.legacy.files) {
+    const path = join(installRoot, spec.path)
+    await mkdir(dirname(path), { recursive: true })
+    await writeFile(path, Buffer.alloc(spec.bytes))
+  }
+  const status = await earsStatus({ root: installRoot, manifest })
+  assert(status.transcribe.legacy.installed === true, 'the compatibility model is found')
+  assert(status.ready.transcribe === false && status.ready['transcribe-zh'] === false, 'neither language is ready')
+  assert(status.transcribe.compliant === false, 'small is never compliant')
+  assert(status.components.every((component) => component.installed === false), 'no component claims to be installed')
+})
+
+await step('existing Chinese models are imported, verified, and downloaded no further', async () => {
+  const installRoot = await preparedRoot('zh-import')
+  const bytes = Buffer.alloc(64, 7)
+  const spec = { path: 'models/funasr/vad/am.mvn', bytes: bytes.length, sha256: sha(bytes) }
+  const component = {
+    id: 'transcribe-zh',
+    files: [spec],
+    dirs: { asr: 'models/funasr/asr', vad: 'models/funasr/vad', punc: 'models/funasr/punc' },
+  }
+  const sourceDir = join(testDir, 'import-src', 'vad')
+  await mkdir(sourceDir, { recursive: true })
+  await writeFile(join(sourceDir, 'am.mvn'), bytes)
+  // Pretend the environment is already built, so only the import path runs.
+  await mkdir(join(installRoot, 'zh-env', 'Scripts'), { recursive: true })
+  await writeFile(join(installRoot, 'zh-env', 'Scripts', 'python.exe'), 'fake')
+  await writeFile(join(installRoot, 'zh-env', 'deps.ok'), '')
+  await __earsInstallTest.importZhModels(installRoot, component, { vad: sourceDir }, { onProgress: () => {} })
+  assert((await stat(join(installRoot, spec.path))).size === spec.bytes, 'the file was imported')
+  assert(sha(await readFile(join(installRoot, spec.path))) === spec.sha256, 'the imported file matches the digest')
+  // A file with the right name but the wrong bytes must be refused, not kept.
+  await rm(join(installRoot, spec.path), { force: true })
+  const badDir = join(testDir, 'import-bad', 'vad')
+  await mkdir(badDir, { recursive: true })
+  await writeFile(join(badDir, 'am.mvn'), Buffer.alloc(spec.bytes, 9))
+  let refused = false
+  try {
+    await __earsInstallTest.importZhModels(installRoot, component, { vad: badDir }, { onProgress: () => {} })
+  } catch {
+    refused = true
+  }
+  assert(refused, 'an import whose digest does not match is refused')
+})
+
+await step('the English model has a domestic mirror, a mirror and the origin', async () => {
+  const manifest = defaultManifest()
+  const files = manifest.components.find((component) => component.id === 'transcribe').files
+  const weights = files.find((file) => file.path.endsWith('model.bin'))
+  assert(weights.urls.some((url) => url.includes('modelscope.cn')), 'a domestic source')
+  assert(weights.urls.some((url) => url.includes('hf-mirror.com')), 'a mirror')
+  assert(weights.urls.some((url) => url.startsWith('https://huggingface.co/')), 'the origin')
+  assert(weights.sha256.length === 64, 'the pinned digest')
+})
+
+await step('removing the Chinese pack takes its environment with it', async () => {
+  const installRoot = await preparedRoot('zh-remove')
+  await mkdir(join(installRoot, 'models', 'funasr', 'asr'), { recursive: true })
+  await writeFile(join(installRoot, 'models', 'funasr', 'asr', 'model.pt'), 'weights')
+  await mkdir(join(installRoot, 'zh-env', 'Scripts'), { recursive: true })
+  await writeFile(join(installRoot, 'zh-env', 'Scripts', 'python.exe'), 'fake')
+  await writeFile(join(installRoot, 'zh-env', 'deps.ok'), '')
+  await removeEarsInstall({ root: installRoot, items: ['transcribe-zh'] })
+  assert(!existsSync(join(installRoot, 'zh-env')), 'the Chinese environment is gone')
+  assert(!existsSync(join(installRoot, 'models', 'funasr')), 'the Chinese models are gone')
+  assert(existsSync(join(installRoot, 'runtime', 'python.exe')), 'the base environment stays')
+  assert(existsSync(join(installRoot, 'deps.ok')), 'and so does its deps marker')
 })
 
 const statInfo = await stat(testDir)

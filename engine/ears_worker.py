@@ -32,6 +32,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import subprocess
 import sys
 import time
 import traceback
@@ -64,6 +65,160 @@ def check_environment():
             report["ok"] = False
             report["modules"][name] = f"missing: {error}"
     return report
+
+
+class TranscribeUnavailable(Exception):
+    """No engine can read this language; the component names what to install."""
+
+    def __init__(self, component, message):
+        super().__init__(message)
+        self.component = component
+
+
+class TranscribeFailed(Exception):
+    """The engine that should have read the track could not."""
+
+
+def has_zh_engine(job):
+    """The Chinese environment, the adapter and all three FunASR folders."""
+    models = job.get("funasr") or {}
+    python = str(job.get("zhPython") or "")
+    worker = str(job.get("funasrWorker") or "")
+    if not python or not os.path.isfile(python) or not worker or not os.path.isfile(worker):
+        return False
+    return all(os.path.isdir(str(models.get(name) or "")) for name in ("asr", "vad", "punc"))
+
+
+def run_funasr(job, mono, out_dir, threads, timings):
+    """Chinese words from the isolated environment, as a child process.
+
+    A child process on purpose: FunASR pulls torch and a long dependency list,
+    and running it inside this interpreter would either need those wheels in the
+    base environment or make the base environment's pins depend on FunASR's.
+    """
+    import ears_words
+
+    wav_path = os.path.join(out_dir, "words16k.wav")
+    common.write_wav(wav_path, ears_words.whisper_audio(mono, common.SR), 16000, "PCM_16")
+    request_path = os.path.join(out_dir, "funasr_request.json")
+    result_path = os.path.join(out_dir, "zh_result.json")
+    log_path = os.path.join(out_dir, "zh_engine.log")
+    models = job.get("funasr") or {}
+    common.dump_json(request_path, {
+        "wav": wav_path,
+        "outDir": out_dir,
+        "cacheDir": job.get("cacheDir") or os.path.join(out_dir, "cache"),
+        "resultPath": result_path,
+        "threads": threads,
+        "models": {name: str(models.get(name) or "") for name in ("asr", "vad", "punc")},
+    })
+    started = time.time()
+    with open(log_path, "wb") as log:
+        try:
+            completed = subprocess.run(
+                [str(job["zhPython"]), "-X", "utf8", "-B", str(job["funasrWorker"]),
+                 "--request", request_path],
+                stdout=log, stderr=subprocess.STDOUT, timeout=1800,
+            )
+        except OSError as error:
+            raise TranscribeUnavailable("transcribe-zh", f"中文听写环境启动失败：{error}") from error
+        except subprocess.TimeoutExpired as error:
+            raise TranscribeFailed("中文听写超时（30 分钟）") from error
+    timings["transcribe"] = timings.get("transcribe", 0.0) + (time.time() - started)
+    payload = common.load_json(result_path, None)
+    if not isinstance(payload, dict) or not payload.get("ok"):
+        detail = ""
+        try:
+            with open(log_path, "r", encoding="utf-8", errors="replace") as handle:
+                detail = handle.read()[-600:].strip()
+        except OSError:
+            pass
+        message = (payload or {}).get("error") or detail or f"中文听写进程退出（{completed.returncode}）"
+        raise TranscribeFailed(message)
+    return payload.get("words") or [], payload
+
+
+def transcribe_words(job, mono, language, out_dir, threads, timings):
+    """Route the track to the engine accepted for its language.
+
+    One entry point, one engine per language: Chinese to FunASR's paraformer
+    combination in the ears' own Chinese environment, English to Whisper medium.
+    `whisper-small` is only a compatibility fallback for jobs that predate the
+    split — it is used when the accepted engine for that language is missing, and
+    the answer then says `compliant: false` with the reason, so a small model's
+    words are never passed off as the accepted configuration.
+    """
+    import ears_words
+
+    whisper_dir = job.get("whisper")
+    legacy_dir = job.get("whisperLegacy")
+    en_ready = bool(whisper_dir and os.path.isdir(whisper_dir))
+    legacy_ready = bool(legacy_dir and os.path.isdir(legacy_dir))
+    zh_ready = has_zh_engine(job)
+
+    def chinese():
+        words, payload = run_funasr(job, mono, out_dir, threads, timings)
+        return words, {
+            "engine": ears_words.ENGINE_ZH, "language": "zh", "compliant": True,
+            "sentences": payload.get("sentences"), "note": "",
+        }
+
+    def english(model=None, forced="en"):
+        loaded = model or ears_words.load_model(whisper_dir, threads=threads)
+        with Timer(timings, "transcribe"):
+            words, found = ears_words.transcribe(loaded, mono, rate=common.SR, language=forced)
+        detected = found if found in ears_words.LANGUAGES else (forced or "en")
+        return words, {"engine": ears_words.ENGINE_EN, "language": detected, "compliant": True, "note": ""}
+
+    def legacy(forced, note):
+        model = ears_words.load_model(legacy_dir, threads=threads)
+        with Timer(timings, "transcribe"):
+            words, found = ears_words.transcribe(model, mono, rate=common.SR, language=forced)
+        detected = found if found in ears_words.LANGUAGES else (forced or found)
+        return words, {"engine": ears_words.ENGINE_LEGACY, "language": detected, "compliant": False, "note": note}
+
+    def missing_zh():
+        raise TranscribeUnavailable(
+            "transcribe-zh",
+            "the Chinese transcription environment is not installed (FunASR models plus "
+            "the ears' own Chinese Python)",
+        )
+
+    want = language if language in ears_words.LANGUAGES else None
+    if want is None and job.get("lyrics") and ears_words.is_zh(job.get("lyrics")):
+        want = "zh"
+
+    if want == "zh":
+        if zh_ready:
+            return chinese()
+        if legacy_ready:
+            return legacy("zh", "中文听写用的是兼容小模型（Whisper small），不是验收配置")
+        missing_zh()
+    if want == "en":
+        if en_ready:
+            return english()
+        if legacy_ready:
+            return legacy("en", "英文听写用的是兼容小模型（Whisper small），不是验收配置")
+        raise TranscribeUnavailable("transcribe", "the English transcription model is not installed")
+
+    # No pinned language and no Chinese lyrics to go by: let Whisper name the
+    # language from its first window, then hand Chinese to FunASR.
+    if en_ready:
+        model = ears_words.load_model(whisper_dir, threads=threads)
+        with Timer(timings, "transcribe"):
+            detected = ears_words.detect_language(model, mono, rate=common.SR)
+        if detected == "zh":
+            if zh_ready:
+                return chinese()
+            if legacy_ready:
+                return legacy("zh", "中文听写用的是兼容小模型（Whisper small），不是验收配置")
+            missing_zh()
+        return english(model, "en")
+    if zh_ready:
+        return chinese()
+    if legacy_ready:
+        return legacy(None, "没有达标的听写模型，用兼容小模型（Whisper small）替代，不是验收配置")
+    raise TranscribeUnavailable("transcribe", "no transcription model is installed")
 
 
 def decode_analysis(source, out_dir, ffmpeg):
@@ -258,20 +413,27 @@ def run_job(job, state, started):
         result["analysis"] = analysis
         result["products"]["analysis"] = analysis_path
 
-    # 3. Transcription ---------------------------------------------------------
+    # 3. Transcription: one entry point, one engine per language ----------------
     words = None
+    transcribe_info = None
     if "transcribe" in tasks:
-        whisper_dir = job.get("whisper")
-        if not whisper_dir or not os.path.isdir(whisper_dir):
-            return stopped("MISSING_COMPONENT", "the transcription model is not installed", "transcribe",
-                           {"component": "transcribe"})
-        import ears_words
-
-        with Timer(timings, "transcribe"):
-            model = ears_words.load_model(whisper_dir, threads=threads)
-            raw_words, detected = ears_words.transcribe(model, mono, rate=common.SR, language=language)
+        try:
+            raw_words, transcribe_info = transcribe_words(
+                job, mono, language, out_dir, threads, timings)
+        except TranscribeUnavailable as error:
+            return stopped("MISSING_COMPONENT", str(error), "transcribe",
+                           {"component": error.component})
+        except TranscribeFailed as error:
+            return stopped("TASK_FAILED", str(error), "transcribe",
+                           {"component": "transcribe", "reason": "transcribe-failed"})
+        detected = transcribe_info.get("language") or language
         words_path = os.path.join(out_dir, "words.json")
-        common.dump_json(words_path, {"language": detected, "words": raw_words})
+        common.dump_json(words_path, {
+            "language": detected,
+            "engine": transcribe_info.get("engine"),
+            "compliant": transcribe_info.get("compliant"),
+            "words": raw_words,
+        })
         ears_resume.write_words_meta(out_dir, analysis, detected, source, len(raw_words))
         # The score step uses these words directly: they were heard from the
         # signal this run is analysing, so there is nothing to re-read or verify.
@@ -279,6 +441,7 @@ def run_job(job, state, started):
         result["products"]["words"] = words_path
         result["language"] = detected
         result["wordCount"] = len(raw_words)
+        result["transcribe"] = transcribe_info
         state["reuse"]["words"] = "fresh"
 
     # 4. Score with lyrics -----------------------------------------------------
@@ -300,6 +463,13 @@ def run_job(job, state, started):
                 words = document.get("words") or []
                 state["reuse"]["words"] = words_state
                 result["language"] = document.get("language", language)
+                if document.get("engine"):
+                    result["transcribe"] = {
+                        "engine": document.get("engine"),
+                        "compliant": bool(document.get("compliant")),
+                        "language": document.get("language"),
+                        "note": "沿用这个任务目录里已核验的听写",
+                    }
         if not words and job.get("lyrics"):
             # A known lyric sheet without timings (or a transcript that found no
             # words): split it onto the notes that exist, and say in the report
@@ -354,7 +524,10 @@ def run_job(job, state, started):
         report_path = os.path.join(out_dir, "report.json")
         state["report"] = {
             "path": report_path,
-            "document": {**report, "notes_stats": stats, "dropped_words": dropped, "language": lang},
+            "document": {
+                **report, "notes_stats": stats, "dropped_words": dropped, "language": lang,
+                "transcribe": result.get("transcribe"),
+            },
         }
         result["products"].update({
             "score": score_path,

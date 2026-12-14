@@ -23,6 +23,9 @@ import { earsPaths, earsPython, earsRoot } from './ears-install.js'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const DEFAULT_WORKER = resolve(here, '..', '..', 'engine', 'ears_worker.py')
+// The Chinese engine runs in its own interpreter; this file is only the adapter
+// it is handed, so the path never has to be guessed inside Python.
+const ZH_WORKER = resolve(here, '..', '..', 'engine', 'ears_funasr.py')
 
 export const EARS_TASKS = ['separate', 'transcribe', 'score']
 const DEFAULT_TIMEOUT_MS = 45 * 60 * 1000
@@ -67,6 +70,8 @@ export function resolveEarsConfig(options = {}) {
     command: options.command ?? options.python ?? earsPython(root),
     args: options.args ?? ['-X', 'utf8', '-B', worker],
     paths,
+    zhPython: options.zhPython ?? paths.zhPython,
+    zhWorker: options.zhWorker ?? ZH_WORKER,
     timeoutMs: options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
   }
 }
@@ -135,21 +140,57 @@ export async function runEarsJob(options = {}) {
   const effective = {
     uvr: options.uvr ?? config.paths.uvr,
     whisper: options.whisper ?? config.paths.whisper,
+    whisperLegacy: config.paths.whisperLegacy,
+    funasr: config.paths.funasr,
+    zhPython: config.zhPython,
+    zhWorker: config.zhWorker,
     game: options.game ?? config.paths.game,
   }
+  // Dictation is one entry with one engine per language, so what is missing
+  // depends on the language asked for. The compatibility model counts here: the
+  // worker may still read a track with it, and it says so in its answer.
+  const englishReady = Boolean(effective.whisper && existsSync(effective.whisper))
+  const legacyReady = Boolean(effective.whisperLegacy && existsSync(effective.whisperLegacy))
+  const chineseReady = Boolean(
+    effective.zhPython && existsSync(effective.zhPython)
+    && config.paths.zhDeps && existsSync(config.paths.zhDeps)
+    && effective.zhWorker && existsSync(effective.zhWorker)
+    && ['asr', 'vad', 'punc'].every((key) => effective.funasr?.[key] && existsSync(effective.funasr[key])),
+  )
+  const language = String(options.language ?? 'auto')
+  const chineseNeed = {
+    what: 'the Chinese transcription environment (FunASR models plus the ears\' own Chinese Python)',
+    component: 'transcribe-zh',
+  }
+  const englishNeed = { what: 'the English transcription model', component: 'transcribe' }
   const needs = {
-    separate: { path: effective.uvr, what: 'the separation model' },
-    transcribe: { path: effective.whisper, what: 'the transcription model' },
-    score: { path: effective.game, what: 'the score model' },
+    separate: Boolean(effective.uvr && existsSync(effective.uvr))
+      ? null
+      : { what: 'the separation model', component: 'separate' },
+    // A compatibility model may still read the track (the worker says so in its
+    // answer), so it counts as "can start" here and never as accepted.
+    transcribe: language === 'zh'
+      ? (chineseReady || legacyReady ? null : chineseNeed)
+      : language === 'en'
+        ? (englishReady || legacyReady ? null : englishNeed)
+        : (englishReady || chineseReady || legacyReady
+          ? null
+          : { what: 'a transcription model', component: 'transcribe' }),
+    score: Boolean(effective.game && existsSync(effective.game))
+      ? null
+      : { what: 'the score model', component: 'score' },
   }
   for (const task of tasks) {
     const need = needs[task]
-    if (!need.path || !existsSync(need.path)) {
-      throw new EarsError(
-        `${need.what} is not installed: open Settings → AnyAudio → Ears and install "${task}".`,
-        { code: 'MISSING_COMPONENT', component: task, hint: `Settings → AnyAudio → Ears → install ${task}` },
-      )
-    }
+    if (!need) continue
+    throw new EarsError(
+      `${need.what} is not installed: open Settings → AnyAudio → Ears and install "${need.component}".`,
+      {
+        code: 'MISSING_COMPONENT',
+        component: need.component,
+        hint: `Settings → AnyAudio → Ears → install ${need.component}`,
+      },
+    )
   }
 
   const requestPath = join(outDir, 'job.json')
@@ -166,6 +207,13 @@ export async function runEarsJob(options = {}) {
     ffmpeg,
     uvr: effective.uvr,
     whisper: effective.whisper,
+    // The compatibility model and the Chinese pair travel separately, so the
+    // worker can pick one engine per language and say which one it used.
+    whisperLegacy: effective.whisperLegacy,
+    funasr: effective.funasr,
+    zhPython: effective.zhPython,
+    funasrWorker: effective.zhWorker,
+    cacheDir: config.paths.cache,
     game: effective.game,
     resultPath,
   }

@@ -1,11 +1,18 @@
 # -*- coding: utf-8 -*-
-"""Speech-to-text with one multilingual Whisper for every language.
+"""Speech-to-text, one engine per language, the accepted combination.
 
-The accepted baseline transcribed English with Whisper and Chinese with FunASR.
-The product uses faster-whisper small for both on purpose: one engine, one
-model, one download, and no second toolkit to keep in step. Chinese comes back
-as one token per character most of the time; a token covering several characters
-is split evenly onto its characters, which is what the lyric units need.
+English is read by faster-whisper **medium**; Chinese is read by FunASR's
+paraformer-zh combination (ASR + fsmn-vad + ct-punc) in the ears' own Chinese
+environment, and this module only receives its words. There is no second model
+for either language: `whisper-small` stays readable as a compatibility fallback
+for jobs that predate this split, and every answer says which engine actually
+read the track, because small is not the accepted configuration.
+
+That split is not a preference. The accepted four-song run transcribed English
+with Whisper and Chinese with FunASR; one multilingual small model covering both
+was a product shortcut, and it is the reason "Chinese words are missing" kept
+coming back. Keeping the two engines apart also keeps torch and FunASR's
+dependency tree out of the base environment.
 
 Timing is the weak part of every ASR: word borders are coarser than note borders.
 Nothing here hides that — the score report lists every word that found no note.
@@ -37,6 +44,14 @@ VOICED_FLOOR_DB = -50.0
 MIN_VOICED_FRAMES = 6  # 6 x 10 ms of voice anywhere in the span is enough to keep
 HAN = re.compile(r"[\u4e00-\u9fff]")
 WHISPER_SR = 16000
+
+# What read the words. The names travel into every answer and report, so a
+# person can tell the accepted configuration from the compatibility one.
+ENGINE_ZH = "funasr-seaco-paraformer-zh"
+ENGINE_EN = "faster-whisper-medium"
+ENGINE_LEGACY = "faster-whisper-small"
+# Languages this module can route; anything else needs a pinned choice.
+LANGUAGES = ("zh", "en")
 
 
 def is_zh(text):
@@ -97,6 +112,30 @@ def transcribe(model, samples, rate=44100, language=None, beam_size=5):
     words.sort(key=lambda word: (word["start"], word["end"]))
     detected = getattr(info, "language", None) or lang or "unknown"
     return words, detected
+
+
+def detect_language(model, samples, rate=44100, seconds=30.0):
+    """The spoken language of the first half minute, for "auto".
+
+    The caller needs the language before it can pick an engine: Chinese goes to
+    FunASR, English to Whisper. Whisper answers that from its first window, so
+    only that window is decoded and no transcript is kept — running a whole
+    Chinese song through the English model to find out it is Chinese would be
+    exactly the wasted pass this split exists to avoid.
+    """
+    data = whisper_audio(samples, rate)
+    clip = data[: max(1, int(float(seconds) * WHISPER_SR))]
+    segments, info = model.transcribe(
+        clip,
+        language=None,
+        beam_size=1,
+        vad_filter=False,
+        condition_on_previous_text=False,
+        without_timestamps=True,
+    )
+    for _segment in segments:  # the first window is enough to name the language
+        break
+    return getattr(info, "language", None) or "unknown"
 
 
 def clean_text(value):
@@ -172,7 +211,12 @@ def read_units(words, lang, rms, t, song_dur, span_median):
 
 
 def split_units_by_char(units):
-    """Chinese units with several characters become one unit per character."""
+    """Chinese units with several characters become one unit per character.
+
+    Only the compatibility engine needs this: Whisper hands Chinese back as a
+    token that may cover several characters, while FunASR already returns one
+    timestamp per character.
+    """
     out = []
     for unit in units:
         text = unit["text"]

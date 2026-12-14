@@ -318,6 +318,29 @@ await step('the base environment is called 耳朵基础环境', () => {
   )
 })
 
+await step('the two dictation languages are named apart, and small is never passed off as accepted', () => {
+  const labels = __earsToolTest.describeInstall({
+    base: { installed: true },
+    components: [
+      { id: 'transcribe', installed: false },
+      { id: 'transcribe-zh', installed: false },
+    ],
+  })
+  assert.deepEqual(labels, ['英文听写（Whisper Medium）', '中文听写（FunASR）'], 'one item per language')
+  // A machine that only has the compatibility model must not look ready.
+  const warning = __earsToolTest.transcribeWarning({
+    transcribe: {
+      en: { ready: false },
+      zh: { ready: false },
+      legacy: { installed: true },
+      compliant: false,
+    },
+  })
+  assert(/兼容小模型/.test(warning) && /不是达标配置/.test(warning), `the warning names the difference: ${warning}`)
+  assert.equal(__earsToolTest.transcribeWarning({ transcribe: { en: { ready: true }, zh: { ready: false }, legacy: { installed: true } } }), '',
+    'an accepted engine installed is enough to stay quiet')
+})
+
 await rm(testDir, { recursive: true, force: true })
 console.log(`\n${passed} passed, ${failed} failed`)
 if (failed > 0) process.exit(1)

@@ -3,18 +3,28 @@
  * and of the VST3 runtime.
  *
  * One root (`~/.dsh/anyaudio/ears`, overridable by ANYAUDIO_EARS_DIR) holds
- * four things that are installed separately on purpose:
+ * five things that are installed separately on purpose:
  *
  * | id          | what                                    | why separate                    |
  * | ----------- | --------------------------------------- | ------------------------------- |
  * | `base`      | CPython + fixed pip wheels              | every other item needs it       |
  * | `separate`  | UVR-MDX-NET Voc FT (2 stems)            | a person may only want stems    |
- * | `transcribe`| faster-whisper small (multilingual)     | a person may only want text     |
+ * | `transcribe`| faster-whisper medium (English)         | a person may only want text     |
+ * | `transcribe-zh` | FunASR paraformer-zh (Chinese)      | its deps live in their own env  |
  * | `score`     | GAME 1.0.3 medium ONNX (notes)          | only needed for a singable score|
+ *
+ * Transcription is one capability with one model per language, because that is
+ * the accepted configuration: English was transcribed with Whisper medium and
+ * Chinese with FunASR's paraformer-zh combination (ASR + fsmn-vad + ct-punc).
+ * The Chinese side needs torch and FunASR's dependency tree, so it is installed
+ * into its own environment under this root (`zh-env`) and never into the base
+ * one — the base environment keeps running Whisper, GAME and the envelope code
+ * unchanged. The old `whisper-small` folder is still read as a compatibility
+ * fallback and is never counted as installed for either language.
  *
  * The person ticks what they need and one click installs it; nothing here is
  * downloaded by merely opening an existing project. `base` is listed apart from
- * the three capabilities in the settings page because it is the shared floor.
+ * the capabilities in the settings page because it is the shared floor.
  *
  * Facts that must stay true:
  *  - Sizes shown to the person are the actual archive bytes (weights) or a
@@ -32,7 +42,7 @@
 import { createReadStream, createWriteStream, existsSync, readFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { spawn } from 'node:child_process'
-import { mkdir, mkdtemp, open, readdir, rename, rm, stat, statfs, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, mkdtemp, open, readdir, rename, rm, stat, statfs, writeFile } from 'node:fs/promises'
 import { basename, dirname, join, resolve } from 'node:path'
 import { platform, tmpdir } from 'node:os'
 import { storagePath } from '../storage.js'
@@ -47,20 +57,37 @@ const HF_MIRROR = 'https://hf-mirror.com'
 const MODELSCOPE = 'https://modelscope.cn/models/pengzhendong/faster-whisper-small/resolve/master'
 
 // GAME 1.0.3 Large FP32 (the weights the accepted baseline ran on; the HF repo
-// is named game-large-onnx even though the install directory says medium) and
-// faster-whisper small (multilingual, so one engine covers zh and en).
+// is named game-large-onnx even though the install directory says medium).
 const GAME_REPO = `aaatmy/game-large-onnx`
 const GAME_REV = 'e586efdb3c20fc3dbb41c28ee9d0186116498334'
 const GAME_ZIP = `${GITHUB}/openvpi/GAME/releases/download/v1.0.3/GAME-1.0.3-large-onnx.zip`
 const GAME_ZIP_SHA = '8a5480539fe7d995800dc0efe149b83a1cd4f4e4a36aa2a1f7665f1765dcac08'
 const GAME_ZIP_BYTES = 361619205
-const WHISPER_REPO = 'Systran/faster-whisper-small'
-const WHISPER_REV = '536b0662742c02347bc0e980a01041f333bce120'
+
+// English dictation: faster-whisper medium, the model the accepted run read
+// English with. Revision and digests are pinned; the ModelScope mirror and the
+// HF LFS objects agree byte for byte (checked 2026-12-14), so a mirror cannot
+// serve a different file under the same name.
+const WHISPER_EN_REPO = 'Systran/faster-whisper-medium'
+const WHISPER_EN_REV = '08e178d48790749d25932bbc082711ddcfdfbc4f'
+const WHISPER_EN_MIRROR = 'https://modelscope.cn/models/pengzhendong/faster-whisper-medium/resolve/master'
+// The compatibility model: readable, never counted as the accepted one.
+const WHISPER_SMALL_DIR = 'models/whisper/faster-whisper-small'
+
+// Chinese dictation: FunASR's paraformer-zh combination — the same three models
+// the accepted run transcribed Chinese with. Digests come from ModelScope and
+// were confirmed against the copies already on this machine.
+const FUNASR_ASR = 'iic/speech_seaco_paraformer_large_asr_nat-zh-cn-16k-common-vocab8404-pytorch'
+const FUNASR_VAD = 'iic/speech_fsmn_vad_zh-cn-16k-common-pytorch'
+const FUNASR_PUNC = 'iic/punc_ct-transformer_zh-cn-common-vocab272727-pytorch'
+const funasrUrl = (repo, file) => `https://modelscope.cn/models/${repo}/resolve/master/${file}`
 
 /**
  * Fixed pip versions: the same set the accepted four-song baseline ran on
- * (2026-12-14), minus everything it did not need. No torch, no librosa, no
- * FunASR — pitch comes from GAME, the f0 curve from Praat, text from Whisper.
+ * (2026-12-14), minus everything English dictation does not need. No torch and
+ * no FunASR here on purpose — those belong to the Chinese environment below, so
+ * the base environment keeps exactly the versions the accepted run used for
+ * separation, scoring and English words.
  */
 export const PIP_INDEX = 'https://pypi.tuna.tsinghua.edu.cn/simple/'
 /**
@@ -91,6 +118,27 @@ export const PIP_SPECS = [
   'zhconv==1.4.3',
 ]
 
+/**
+ * The Chinese environment's fixed versions — the combination the accepted run
+ * transcribed Chinese with (funasr 1.2.9 + torch 2.5.1 on CPU). It is installed
+ * into `zh-env`, never into the base runtime: torch's wheel and FunASR's long
+ * dependency list would otherwise dictate the base environment's numpy and
+ * scipy, which separation and scoring depend on. FunASR's own sub-dependencies
+ * are left to pip; only the versions that decide behaviour are pinned.
+ */
+export const ZH_PIP_SPECS = [
+  'torch==2.5.1',
+  'torchaudio==2.5.1',
+  'numpy==1.26.4',
+  'scipy==1.15.3',
+  'soundfile==0.14.0',
+  'librosa==0.11.0',
+  'funasr==1.2.9',
+]
+// Download estimate for those wheels (CPU torch dominates). It is an estimate
+// on purpose: the exact bytes come from the index when the install runs.
+const ZH_ENV_MB = 430
+
 /** The CPython build everything below runs on; the same redistributable
  *  archive the singing runtime uses, unpacked into this root's own runtime/. */
 const RUNTIME_URL = `${GITHUB}/astral-sh/python-build-standalone/releases/download/20261110/cpython-3.12.16%2B20261110-x86_64-pc-windows-msvc-install_only.tar.gz`
@@ -112,11 +160,13 @@ function modelFile(path, bytes, sha256) {
 export function defaultManifest() {
   const uvr = 'UVR-MDX-NET-Voc_FT.onnx'
   const uvrFile = `${GITHUB}/TRvlvr/model_repo/releases/download/all_public_uvr_models/${uvr}`
-  const whisper = (file) => `${HF}/${WHISPER_REPO}/resolve/${WHISPER_REV}/${file}`
-  const whisperMirror = (file) => `${HF_MIRROR}/${WHISPER_REPO}/resolve/${WHISPER_REV}/${file}`
-  const whisperCn = (file) => `${MODELSCOPE}/${file}`
+  const whisperEn = (file) => `${HF}/${WHISPER_EN_REPO}/resolve/${WHISPER_EN_REV}/${file}`
+  const whisperEnMirror = (file) => `${HF_MIRROR}/${WHISPER_EN_REPO}/resolve/${WHISPER_EN_REV}/${file}`
+  const whisperEnCn = (file) => `${WHISPER_EN_MIRROR}/${file}`
+  const whisperSmallCn = (file) => `${MODELSCOPE}/${file}`
   const game = (file) => `${HF}/${GAME_REPO}/resolve/${GAME_REV}/${file}`
   const gameMirror = (file) => `${HF_MIRROR}/${GAME_REPO}/resolve/${GAME_REV}/${file}`
+  const funasr = (repo) => (file) => funasrUrl(repo, file)
 
   const separate = [
     { ...modelFile('models/uvr/UVR-MDX-NET-Voc_FT.onnx', 66762490, '534b2070fcc7df514b13ef660dc8cbb328679c2374d04354a5c42bb14ecce111'), urls: [GH_PROXIES[0] + uvrFile, GH_PROXIES[1] + uvrFile, uvrFile] },
@@ -124,10 +174,40 @@ export function defaultManifest() {
   // model.bin is the weights; the three small json/txt files are the tokenizer
   // and vocabulary that must match it, so they move with it.
   const transcribe = [
-    { ...modelFile('models/whisper/faster-whisper-small/model.bin', 483546902, '3e305921506d8872816023e4c273e75d2419fb89b24da97b4fe7bce14170d671'), urls: [whisperCn('model.bin'), whisperMirror('model.bin'), whisper('model.bin')] },
-    { ...modelFile('models/whisper/faster-whisper-small/config.json', 2370, 'b55496ac7940a7ae47d2c01eab40edfd8701feec1229d9cce3b40014383fb828'), urls: [whisperCn('config.json'), whisperMirror('config.json'), whisper('config.json')] },
-    { ...modelFile('models/whisper/faster-whisper-small/tokenizer.json', 2203239, 'fb7b63191e9bb045082c79fd742a3106a12c99513ab30df4a0d47fa6cb6fd0ab'), urls: [whisperCn('tokenizer.json'), whisperMirror('tokenizer.json'), whisper('tokenizer.json')] },
-    { ...modelFile('models/whisper/faster-whisper-small/vocabulary.txt', 459861, '34ce3fe1c5041027b3f8d42912270993f986dbc4bb34cf27f951e34a1e453913'), urls: [whisperCn('vocabulary.txt'), whisperMirror('vocabulary.txt'), whisper('vocabulary.txt')] },
+    { ...modelFile('models/whisper/faster-whisper-medium/model.bin', 1527906378, '9b45e1009dcc4ab601eff815b61d80e60ce3fd8c74c1a14f4a282258286b51ae'), urls: [whisperEnCn('model.bin'), whisperEnMirror('model.bin'), whisperEn('model.bin')] },
+    { ...modelFile('models/whisper/faster-whisper-medium/config.json', 2257, '3622a2ddc41ec0e0fd4e68c13c6830f03b90c38d89aaad184de02c8c642cf807'), urls: [whisperEnCn('config.json'), whisperEnMirror('config.json'), whisperEn('config.json')] },
+    { ...modelFile('models/whisper/faster-whisper-medium/tokenizer.json', 2203239, 'fb7b63191e9bb045082c79fd742a3106a12c99513ab30df4a0d47fa6cb6fd0ab'), urls: [whisperEnCn('tokenizer.json'), whisperEnMirror('tokenizer.json'), whisperEn('tokenizer.json')] },
+    { ...modelFile('models/whisper/faster-whisper-medium/vocabulary.txt', 459861, '34ce3fe1c5041027b3f8d42912270993f986dbc4bb34cf27f951e34a1e453913'), urls: [whisperEnCn('vocabulary.txt'), whisperEnMirror('vocabulary.txt'), whisperEn('vocabulary.txt')] },
+  ]
+  // The compatibility model stays listed so a job folder from an older install
+  // is still readable; it is not an install item and never counts as ready.
+  const legacy = [
+    { ...modelFile(`${WHISPER_SMALL_DIR}/model.bin`, 483546902, '3e305921506d8872816023e4c273e75d2419fb89b24da97b4fe7bce14170d671'), urls: [whisperSmallCn('model.bin')] },
+    { ...modelFile(`${WHISPER_SMALL_DIR}/config.json`, 2370, 'b55496ac7940a7ae47d2c01eab40edfd8701feec1229d9cce3b40014383fb828'), urls: [whisperSmallCn('config.json')] },
+    { ...modelFile(`${WHISPER_SMALL_DIR}/tokenizer.json`, 2203239, 'fb7b63191e9bb045082c79fd742a3106a12c99513ab30df4a0d47fa6cb6fd0ab'), urls: [whisperSmallCn('tokenizer.json')] },
+    { ...modelFile(`${WHISPER_SMALL_DIR}/vocabulary.txt`, 459861, '34ce3fe1c5041027b3f8d42912270993f986dbc4bb34cf27f951e34a1e453913'), urls: [whisperSmallCn('vocabulary.txt')] },
+  ]
+  // Chinese: the three FunASR folders, file by file. `configuration.json` and
+  // `config.yaml` are what FunASR reads to build the graph; `am.mvn` and
+  // `seg_dict` are the feature normalisation and the segmentation dictionary.
+  const zhAsr = funasr(FUNASR_ASR)
+  const zhVad = funasr(FUNASR_VAD)
+  const zhPunc = funasr(FUNASR_PUNC)
+  const transcribeZh = [
+    { ...modelFile('models/funasr/asr/configuration.json', 478, '1acac324430b5a4680ef5ee2947575443ab2039a92c8a0551665f6bc9a606b41'), urls: [zhAsr('configuration.json')] },
+    { ...modelFile('models/funasr/asr/config.yaml', 3477, '6602efa95e4c7248e1d1030f7ff454a3c9af0f57c335ed87f35260cd7faec35d'), urls: [zhAsr('config.yaml')] },
+    { ...modelFile('models/funasr/asr/am.mvn', 11203, '29b3c740a2c0cfc6b308126d31d7f265fa2be74f3bb095cd2f143ea970896ae5'), urls: [zhAsr('am.mvn')] },
+    { ...modelFile('models/funasr/asr/tokens.json', 93676, '2b20c2b12572d682afff84ce1c8d560f67b8b32a4c1f21567411d141ed352127'), urls: [zhAsr('tokens.json')] },
+    { ...modelFile('models/funasr/asr/seg_dict', 8287834, '59a2ef803a3f1648ad03a2e1480db1c1ee0c0d7dc4ef4dbd16cea33944329022'), urls: [zhAsr('seg_dict')] },
+    { ...modelFile('models/funasr/asr/model.pt', 989763045, '3d491689244ec5dfbf9170ef3827c358aa10f1f20e42a7c59e15e688647946d1'), urls: [zhAsr('model.pt')] },
+    { ...modelFile('models/funasr/vad/configuration.json', 365, '7bce8867e37d55c3dd8f672695ced18077a2be199ea529a5d432d5350fc0acba'), urls: [zhVad('configuration.json')] },
+    { ...modelFile('models/funasr/vad/config.yaml', 1215, '486861ca26ddb79081663b6179cb204c6bfae71c52f04aafc48a9e9d8dde1e93'), urls: [zhVad('config.yaml')] },
+    { ...modelFile('models/funasr/vad/am.mvn', 8040, '6820fef9687708c4fc3fab2530179c8fcea6262daa25514380056cd8f6eb1754'), urls: [zhVad('am.mvn')] },
+    { ...modelFile('models/funasr/vad/model.pt', 1721366, 'b3be75be477f0780277f3bae0fe489f48718f585f3a6e45d7dd1fbb1a4255fc5'), urls: [zhVad('model.pt')] },
+    { ...modelFile('models/funasr/punc/configuration.json', 373, 'ebca5ff883e03585b2eec84ce80573f851658bdc61f2887db7d076afe6facd91'), urls: [zhPunc('configuration.json')] },
+    { ...modelFile('models/funasr/punc/config.yaml', 810, 'a56ec10925b06fa976ad51af373396be2b13e1eb8dc62a5426b5adebaba7071d'), urls: [zhPunc('config.yaml')] },
+    { ...modelFile('models/funasr/punc/tokens.json', 4207480, 'c960ab87bccea4aa15cf49a59f71973c2c330b46668048cd8da253749ec71ee3'), urls: [zhPunc('tokens.json')] },
+    { ...modelFile('models/funasr/punc/model.pt', 291979892, 'a5818bb9d933805a916eebe41eb41648f7f9caad30b4bd59d56f3ca135421916'), urls: [zhPunc('model.pt')] },
   ]
   // Five ONNX graphs; the three big ones do the work, the two tiny ones convert
   // between durations and boundaries.
@@ -170,13 +250,24 @@ export function defaultManifest() {
       pipMb: 140,
       estimated: true,
       // What the base actually installs, so the settings page (and the tests)
-     },
+    },
     pipPackages: PIP_SPECS,
     components: [
       { id: 'separate', mb: mb(sum(separate)), files: separate },
-      { id: 'transcribe', mb: mb(sum(transcribe)), files: transcribe },
+      { id: 'transcribe', mb: mb(sum(transcribe)), files: transcribe, dir: 'models/whisper/faster-whisper-medium' },
+      {
+        id: 'transcribe-zh',
+        mb: mb(sum(transcribeZh)) + ZH_ENV_MB,
+        modelsMb: mb(sum(transcribeZh)),
+        pipMb: ZH_ENV_MB,
+        estimated: true,
+        files: transcribeZh,
+        env: { id: 'zh', dir: 'zh-env', pipPackages: ZH_PIP_SPECS },
+        dirs: { asr: 'models/funasr/asr', vad: 'models/funasr/vad', punc: 'models/funasr/punc' },
+      },
       { id: 'score', mb: mb(sum(score)), files: score, archive: scoreArchive },
     ],
+    legacy: { id: 'transcribe-small', dir: WHISPER_SMALL_DIR, mb: mb(sum(legacy)), files: legacy },
   }
 }
 
@@ -196,19 +287,54 @@ export function earsPython(root) {
   return join(root, 'runtime', platform() === 'win32' ? 'python.exe' : 'python')
 }
 
+/**
+ * The Chinese environment's interpreter: a venv the installer builds under this
+ * root, so torch and FunASR never enter the base runtime. A person may point
+ * ANYAUDIO_EARS_ZH_PYTHON at an environment they already maintain; the status
+ * check then reports what that interpreter can actually import.
+ */
+export function earsZhPython(root) {
+  const override = process.env.ANYAUDIO_EARS_ZH_PYTHON
+  if (override && override.trim()) return resolve(override.trim())
+  return join(root, 'zh-env', platform() === 'win32' ? 'Scripts' : 'bin',
+    platform() === 'win32' ? 'python.exe' : 'python')
+}
+
 /** Where the worker expects each model; kept in one place so status and the
  *  worker cannot disagree about a path. */
 export function earsPaths(root, manifest = defaultManifest()) {
-  const out = { root, python: earsPython(root), uvr: null, whisper: null, game: null }
+  const out = {
+    root,
+    python: earsPython(root),
+    uvr: null,
+    whisper: null,
+    whisperLegacy: join(root, manifest.legacy?.dir ?? WHISPER_SMALL_DIR),
+    funasr: { asr: null, vad: null, punc: null },
+    game: null,
+    zhPython: earsZhPython(root),
+    zhEnv: join(root, 'zh-env'),
+    zhDeps: join(root, 'zh-env', 'deps.ok'),
+    cache: join(root, 'cache'),
+  }
   for (const component of manifest.components) {
-    for (const file of component.files) {
-      const path = join(root, file.path)
-      if (component.id === 'separate') out.uvr = path
-      if (component.id === 'transcribe') out.whisper = dirname(path)
-      if (component.id === 'score') out.game = dirname(path)
+    if (component.id === 'separate') out.uvr = join(root, component.files[0].path)
+    if (component.id === 'transcribe') out.whisper = join(root, component.dir)
+    if (component.id === 'score') out.game = dirname(join(root, component.files[0].path))
+    if (component.id === 'transcribe-zh') {
+      for (const key of Object.keys(out.funasr)) out.funasr[key] = join(root, component.dirs[key])
     }
   }
   return out
+}
+
+/** Every file of the compatibility model on disk with the exact bytes. */
+async function legacyInstalled(root, manifest) {
+  if (!manifest.legacy?.files?.length) return false
+  for (const spec of manifest.legacy.files) {
+    const path = join(root, spec.path)
+    if (!existsSync(path) || await fileSize(path) !== spec.bytes) return false
+  }
+  return true
 }
 
 async function fileSize(path) {
@@ -749,6 +875,133 @@ async function defaultPip(python, ctx) {
   })
 }
 
+/** The Chinese environment's pip run: same index ranking, its own wheel list. */
+async function defaultZhPip(python, ctx) {
+  const index = ctx.pipIndex ?? PIP_INDEX
+  const proxyArgs = ctx.network?.proxy && !ctx.fetch?.proxyState?.dead
+    ? ['--proxy', ctx.network.proxy]
+    : []
+  const args = [
+    '-m', 'pip', 'install', '--no-input', '--disable-pip-version-check',
+    '--timeout', '60', '--retries', '2', '-i', index, ...proxyArgs, ...(ctx.specs ?? ZH_PIP_SPECS),
+  ]
+  await runProcess(python, args, {
+    signal: ctx.signal,
+    env: ctx.pipEnv,
+    onLine: (line) => ctx.onProgress?.({ phase: 'zh-env', message: line }),
+  })
+}
+
+/**
+ * Build the Chinese environment: a venv under this root, filled from the same
+ * package indexes the base environment uses.
+ *
+ * A venv on purpose. Installing torch and FunASR into the base interpreter would
+ * make the base environment's numpy and scipy depend on FunASR's pins, and the
+ * base environment is what separates stems and reads notes — the Chinese side
+ * must be able to break without taking that down. `deps.ok` is written only
+ * after the wheels import, so "half installed" stays visible in the status.
+ */
+async function ensureZhEnvironment(root, component, ctx, options = {}) {
+  const env = component?.env
+  if (!env) return
+  const envDir = join(root, env.dir)
+  const python = join(envDir, platform() === 'win32' ? 'Scripts' : 'bin',
+    platform() === 'win32' ? 'python.exe' : 'python')
+  const marker = join(envDir, 'deps.ok')
+  const note = (message) => ctx.onProgress?.({ phase: 'zh-env', item: 'transcribe-zh', message })
+  if (existsSync(python) && existsSync(marker)) {
+    note('Chinese environment already present, skipping')
+    return
+  }
+  const basePython = earsPython(root)
+  if (!existsSync(basePython)) {
+    const failure = new Error('the ears base environment is not installed, so the Chinese environment cannot be built')
+    failure.code = 'ENV_MISSING'
+    throw failure
+  }
+  if (!existsSync(python)) {
+    note('creating the Chinese environment')
+    await rm(envDir, { recursive: true, force: true })
+    const createVenv = options.venvImpl ?? ((command, target, context) => runProcess(command, ['-m', 'venv', target], {
+      signal: context.signal,
+      onLine: (line) => note(line),
+    }))
+    await createVenv(basePython, envDir, ctx)
+  }
+  if (existsSync(marker)) return
+  const specs = env.pipPackages ?? ZH_PIP_SPECS
+  const order = await rankPipSources(ctx)
+  const errors = []
+  let chosen = null
+  for (const item of order) {
+    if (ctx.signal?.aborted) throw new Error('install cancelled')
+    const speed = item.ok ? ` (${formatSpeed(item.speed)})` : ' (probe failed)'
+    note(`installing ${specs.length} Chinese packages from ${item.source.label ?? item.source.id}${speed}`)
+    try {
+      const runner = options.zhPipImpl ?? defaultZhPip
+      await runner(python, { ...ctx, pipIndex: item.source.url, specs })
+      chosen = item.source
+      break
+    } catch (error) {
+      errors.push(`${item.source.id}: ${errorMessage(error)}`)
+      note(`${item.source.id} failed, trying the next package index`)
+    }
+  }
+  if (!chosen) {
+    const failure = new Error(`all pip sources failed for the Chinese environment: ${errors.join(' | ')}`)
+    failure.code = 'PIP_FAILED'
+    throw failure
+  }
+  // pip can report success and still leave a wheel that will not import; a
+  // person told "installed" must not find that out on their first Chinese song.
+  const checkImports = options.zhCheckImpl
+    ?? ((command, context) => runProcess(command, ['-c', 'import funasr, torch, soundfile'], { signal: context.signal }))
+  try {
+    await checkImports(python, ctx)
+    note('Chinese environment ready')
+  } catch (error) {
+    const failure = new Error(`the Chinese environment installed but cannot import FunASR: ${errorMessage(error)}`)
+    failure.code = 'SELF_CHECK_FAILED'
+    throw failure
+  }
+  await writeFile(marker, `${new Date().toISOString()}\n`, 'utf8')
+}
+
+/**
+ * Copy the Chinese models from folders the person already has, instead of
+ * downloading them again. Every file is checked against the manifest digest
+ * before it is kept, so an unrelated folder cannot be imported by name only.
+ */
+async function importZhModels(root, component, sources, ctx) {
+  const note = (message) => ctx.onProgress?.({ phase: 'transcribe-zh', item: 'transcribe-zh', message })
+  const keys = Object.keys(component.dirs)
+  for (const spec of component.files) {
+    const relative = spec.path.slice('models/funasr/'.length)
+    const key = relative.split('/')[0]
+    const name = relative.slice(key.length + 1)
+    const sourceDir = sources?.[key] || sources?.[keys.find((item) => relative.startsWith(`${item}/`))]
+    if (!sourceDir) continue
+    const from = join(sourceDir, name)
+    if (!existsSync(from)) continue
+    const to = join(root, spec.path)
+    if (existsSync(to) && await fileSize(to) === spec.bytes) continue
+    await mkdir(dirname(to), { recursive: true })
+    note(`importing ${key}/${name}`)
+    await copyFile(from, to)
+    const size = await fileSize(to)
+    if (size !== spec.bytes) {
+      await rm(to, { force: true })
+      throw new Error(`${key}/${name} was imported but its size is ${size} instead of ${spec.bytes}`)
+    }
+    const digest = await sha256File(to)
+    if (spec.sha256 && digest !== spec.sha256) {
+      await rm(to, { force: true })
+      throw new Error(`${key}/${name} was imported but its digest does not match the published model`)
+    }
+  }
+}
+
 /** Rank the package indexes by measured throughput; failures keep their order. */
 async function rankPipSources(ctx) {
   const sources = ctx.pipSources ?? PIP_INDEXES
@@ -788,9 +1041,40 @@ export async function earsStatus(options = {}) {
       const size = await fileSize(path)
       files.push({ path, present: size > 0, bytes: spec.bytes, actualBytes: size })
     }
-    const installed = files.every((file) => file.present && file.actualBytes === file.bytes)
+    const filesInstalled = files.every((file) => file.present && file.actualBytes === file.bytes)
     const presentBytes = files.reduce((total, file) => total + file.actualBytes, 0)
-    components.push({ id: component.id, mb: component.mb, installed, files, presentBytes })
+    // The Chinese models are useless without the environment that reads them, so
+    // "installed" covers both. A models folder without its interpreter is
+    // reported as half installed, never as ready.
+    let env = null
+    if (component.env) {
+      const zhPython = earsZhPython(root)
+      const runtimeInstalled = existsSync(zhPython)
+      const depsReady = existsSync(join(root, component.env.dir, 'deps.ok'))
+      env = {
+        id: component.env.id,
+        python: zhPython,
+        dir: join(root, component.env.dir),
+        runtimeInstalled,
+        depsReady,
+        ready: runtimeInstalled && depsReady,
+        mb: component.pipMb ?? null,
+        packages: component.env.pipPackages ?? [],
+      }
+    }
+    const installed = filesInstalled && (!env || env.ready)
+    components.push({
+      id: component.id,
+      mb: component.mb,
+      installed,
+      filesInstalled,
+      files,
+      presentBytes,
+      env,
+      modelsMb: component.modelsMb ?? null,
+      pipMb: component.pipMb ?? null,
+      estimated: Boolean(component.estimated),
+    })
   }
 
   const runtimeInstalled = existsSync(python)
@@ -812,11 +1096,20 @@ export async function earsStatus(options = {}) {
   }
 
   const installedById = new Map(components.map((item) => [item.id, item.installed]))
+  const englishReady = base.installed && Boolean(installedById.get('transcribe'))
+  const chineseReady = base.installed && Boolean(installedById.get('transcribe-zh'))
   const ready = {
     separate: base.installed && Boolean(installedById.get('separate')),
-    transcribe: base.installed && Boolean(installedById.get('transcribe')),
+    // "Dictation works": either accepted language is enough for the caller to
+    // read a track, and the per-language flags below say which one.
+    transcribe: englishReady || chineseReady,
+    transcribeEn: englishReady,
+    transcribeZh: chineseReady,
+    'transcribe-zh': chineseReady,
     score: base.installed && Boolean(installedById.get('score')),
   }
+  ready.transcription = ready.transcribe
+  const legacy = await legacyInstalled(root, manifest)
 
   let disk = null
   try {
@@ -826,7 +1119,30 @@ export async function earsStatus(options = {}) {
     // A missing root (nothing installed yet) has no filesystem stats to read.
   }
 
-  return { ok: true, root, paths, base, components, ready, disk }
+  const zhComponent = components.find((item) => item.id === 'transcribe-zh') ?? null
+  return {
+    ok: true,
+    root,
+    paths,
+    base,
+    components,
+    ready,
+    // What reads words, per language, plus the compatibility model that does not
+    // count. `compliant` is the point: small stays usable, never accepted.
+    transcribe: {
+      en: { ready: englishReady, engine: 'faster-whisper-medium' },
+      zh: {
+        ready: chineseReady, engine: 'funasr-seaco-paraformer-zh',
+        env: zhComponent?.env ?? null,
+      },
+      legacy: {
+        installed: legacy, engine: 'faster-whisper-small',
+        dir: join(root, manifest.legacy?.dir ?? WHISPER_SMALL_DIR), mb: manifest.legacy?.mb ?? null,
+      },
+      compliant: englishReady || chineseReady,
+    },
+    disk,
+  }
 }
 
 async function probePython(python) {
@@ -844,7 +1160,7 @@ async function probePython(python) {
   }
 }
 
-export const EARS_ITEM_IDS = ['base', 'separate', 'transcribe', 'score']
+export const EARS_ITEM_IDS = ['base', 'separate', 'transcribe', 'transcribe-zh', 'score']
 
 /**
  * Expand "all" / a single id / a list into a clean, ordered item list.
@@ -931,6 +1247,12 @@ export async function runEarsInstall(options = {}) {
       }
     }
     if (installed) continue
+    // A language pack that needs its own environment reserves the wheels' space
+    // too: the wheel set is the part people are surprised by, not the model.
+    if (component.env) {
+      const ready = existsSync(earsZhPython(root)) && existsSync(join(root, component.env.dir, 'deps.ok'))
+      if (!ready) pending.push((component.pipMb ?? ZH_ENV_MB) * 1024 * 1024)
+    }
     if (component.archive) {
       const archivePath = join(root, 'downloads', component.archive.file)
       const archiveReady = existsSync(archivePath) && await fileSize(archivePath) === component.archive.bytes
@@ -1006,6 +1328,14 @@ export async function runEarsInstall(options = {}) {
     }
   }
 
+  // The Chinese environment comes before its models: a folder of weights nobody
+  // can read is not an installed capability, and building the environment is
+  // the slow half. It is skipped when identical and never touches the base env.
+  if (items.includes('transcribe-zh')) {
+    const component = manifest.components.find((item) => item.id === 'transcribe-zh')
+    await ensureZhEnvironment(root, component, ctx, options)
+  }
+
   for (const component of manifest.components) {
     if (!items.includes(component.id)) continue
     ctx.item = component.id
@@ -1014,6 +1344,17 @@ export async function runEarsInstall(options = {}) {
     if (missing.length === 0) {
       note(`${component.id} already installed, skipping`)
       continue
+    }
+    // Models the person already has are copied in, digest-checked, before any
+    // download is attempted: re-downloading 1.3 GB that is already on the disk
+    // is the one thing this installer must not do.
+    if (component.id === 'transcribe-zh' && options.importFrom) {
+      await importZhModels(root, component, options.importFrom, ctx)
+      const stillMissing = await missingFiles(component, root)
+      if (stillMissing.length === 0) {
+        note('Chinese models imported from the local folders')
+        continue
+      }
     }
     let installed = false
     if (component.archive && options.noArchive !== true) {
@@ -1049,6 +1390,14 @@ export async function removeEarsInstall(options = {}) {
     if (!remove.includes(component.id)) continue
     const dirs = new Set(component.files.map((file) => join(root, dirname(file.path))))
     for (const dir of dirs) await rm(dir, { recursive: true, force: true })
+    if (component.env) await rm(join(root, component.env.dir), { recursive: true, force: true })
+    // The three FunASR folders live under one parent that only they use, so the
+    // parent goes too; the whisper folders must stay, the compatibility model
+    // lives beside them.
+    if (component.dirs) {
+      const parents = new Set(Object.values(component.dirs).map((path) => join(root, dirname(path))))
+      for (const parent of parents) await rm(parent, { recursive: true, force: true })
+    }
   }
   if (manifest.components.every((component) => remove.includes(component.id)) || remove.includes('base')) {
     await rm(join(root, 'runtime'), { recursive: true, force: true })
@@ -1061,4 +1410,5 @@ export async function removeEarsInstall(options = {}) {
 export const __earsInstallTest = {
   downloadUrl, downloadArtifact, ensureFile, ensureArchive, installFromArchive, missingFiles,
   sourceOrder, probeOrigins, rankPipSources, defaultExtract, defaultPip, runProcess, probePython, sum, mb,
+  defaultZhPip, ensureZhEnvironment, importZhModels, legacyInstalled, ZH_PIP_SPECS, ZH_ENV_MB,
 }

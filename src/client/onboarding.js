@@ -12,7 +12,7 @@
  * than a wall the person cannot get past.
  */
 import { h, Fragment, useState, useEffect, useCallback, C, S, Btn, Select, TextInput, Notice, useSurface } from './ui.js'
-import { t, jobFailure } from './i18n.js'
+import { t, language, jobFailure } from './i18n.js'
 import { api, API } from './api.js'
 import { BASE_PACK, DownloadLinks, VoicebankDownloadLinks, useVoicebankSources } from './base-pack.js'
 import { createPortal } from 'react-dom'
@@ -134,7 +134,7 @@ export function NarrationStep({ tts, engine, note, busy, keyInput, onPick, onKey
   const engines = tts?.providers ?? []
   const mimoReady = Boolean(tts?.mimoConfigured)
   const deepseekReady = Boolean(tts?.deepseekConfigured)
-  return h(Modal, { title: t('配音引擎'), step: 5, onClose },
+  return h(Modal, { title: t('配音引擎'), step: 4, onClose },
     h('p', { style: S.desc }, t('给视频或有声书配旁白的引擎。')),
     engines.length
       ? h(Select, {
@@ -190,7 +190,7 @@ export function SingingStep({ status, job, note, busy, sources, onInstall, onClo
     : []
   const percent = job && job.total ? Math.round((job.received / job.total) * 100) : 0
   const installing = Boolean(job && job.status === 'running')
-  return h(Modal, { title: t('装唱歌引擎'), step: 6, onClose },
+  return h(Modal, { title: t('装唱歌引擎'), step: 5, onClose },
     h('p', { style: S.desc }, t('让 agent 把你写的旋律唱出来。这一步装好运行环境、声库和声码器；现在跳过也能以后在设置页「唱歌」里补装。')),
     status?.ok
       ? h(Fragment, null,
@@ -256,7 +256,8 @@ export function installedSourceCount(fonts, vst3) {
 }
 
 /**
- * Step 3: the ears, as a step of their own.
+ * Step 6: the ears, as a step of their own — second to last, after the sound
+ * sources, the packs, narration and singing.
  *
  * It is skippable like every other install step: nothing here is required to
  * write a song, record narration or edit a score. The install button starts the
@@ -264,13 +265,20 @@ export function installedSourceCount(fonts, vst3) {
  * it, so closing the dialog cannot cancel a download already under way.
  */
 export function EarsStep({ status, job, note, busy, onInstall, onClose, onNext }) {
+  const enReady = Boolean(status?.transcribe?.en?.ready ?? status?.ready?.transcribe)
+  const zhReady = Boolean(status?.transcribe?.zh?.ready ?? status?.ready?.['transcribe-zh'])
+  // The guide installs one language of dictation — the one the interface is in,
+  // which is the best guess at the material this person has. Requiring both
+  // would keep a Chinese-only machine "not ready" forever.
+  const languageReady = language() === 'zh' ? zhReady : enReady
   const ready = Boolean(status?.ok
-    && status.base?.installed && status.ready?.separate && status.ready?.transcribe && status.ready?.score)
+    && status.base?.installed && status.ready?.separate && languageReady && status.ready?.score)
   const parts = status?.ok
     ? [
       { id: 'base', label: t('耳朵基础环境'), ok: Boolean(status.base?.installed) },
       { id: 'separate', label: t('分轨（人声与其余）'), ok: Boolean(status.ready?.separate) },
-      { id: 'transcribe', label: t('听写（多语 Whisper）'), ok: Boolean(status.ready?.transcribe) },
+      { id: 'transcribe', label: t('英文听写（Whisper Medium）'), ok: enReady },
+      { id: 'transcribe-zh', label: t('中文听写（FunASR）'), ok: zhReady },
       { id: 'score', label: t('识谱（GAME 1.0.3）'), ok: Boolean(status.ready?.score) },
     ]
     : []
@@ -279,9 +287,10 @@ export function EarsStep({ status, job, note, busy, onInstall, onClose, onNext }
   // A failed download must offer the button again; the next step stays reachable
   // either way, because the ears are skippable.
   const canInstall = !ready && (!job || job.status === 'error')
-  return h(Modal, { title: t('装耳朵'), step: 3, onClose },
+  return h(Modal, { title: t('装耳朵'), step: 6, onClose },
     h('p', { style: S.desc }, t('耳朵负责听：把混合音频拆成人声与伴奏、把词听成带时间的文字、把人声听成可改的谱。翻唱、有声书加音效、给已有视频重做声音都要它。')),
     h('p', { style: S.desc }, t('它只用自己的一套环境，和唱歌、VST3 互不影响；现在跳过，以后在设置页「耳朵」里装也一样。')),
+    h('p', { style: S.desc }, t('听写按语言各用一套：中文用 FunASR（重依赖会单独装进耳朵目录），英文用 Whisper Medium。这一步按界面语言装其中一套，另一种以后在设置页补装；它下载量最大，所以留到最后。')),
     status?.ok
       ? h(Fragment, null,
         h('div', { style: S.row, flexWrap: 'wrap' },
@@ -289,7 +298,7 @@ export function EarsStep({ status, job, note, busy, onInstall, onClose, onNext }
             `${part.label}：${part.ok ? t('已安装') : t('未安装')}`,
           )),
         ),
-        h('p', { style: S.desc }, ready ? t('耳朵已就绪：分轨、听写、识谱都能用。') : t('耳朵尚未就绪，装好上面四项即可。')),
+        h('p', { style: S.desc }, ready ? t('耳朵已就绪：分轨、听写、识谱都能用。') : t('耳朵尚未就绪，装好上面列出的各项即可。')),
       )
       : h('p', { style: S.desc }, status?.error ? t('状态检测失败：{0}', status.error) : t('正在检测…')),
     job ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4 } },
@@ -481,15 +490,19 @@ export function Guide() {
     }
   }
 
-  // Same shared route the ears tab uses. All four items are requested because a
-  // cover needs the whole chain; a person who only wants words can still install
-  // the parts on the settings page later.
+  // Same shared route the ears tab uses. Every item is requested because a cover
+  // needs the whole chain, in both languages; a person who only wants words for
+  // one language can still install the parts on the settings page later.
   async function installEars() {
     setBusy('ears')
     try {
+      // Both languages are listed on the step, but only the interface language is
+      // requested: that is the material this person is likely to have, and the
+      // other pack can be added later from Settings without downloading it now.
+      const dictation = language() === 'zh' ? 'transcribe-zh' : 'transcribe'
       const data = await api('/ears/install', {
         method: 'POST',
-        body: { items: ['base', 'separate', 'transcribe', 'score'] },
+        body: { items: ['base', 'separate', 'score', dictation] },
       })
       setJob(data.job)
       setNote(t('安装已开始，关掉设置页后仍会继续'))
@@ -552,21 +565,12 @@ export function Guide() {
   }
 
   if (step === 2) {
-    return h(EarsStep, {
-      status: ears, job, note, busy,
-      onInstall: installEars,
-      onClose: finish,
-      onNext: () => goTo(3),
-    })
-  }
-
-  if (step === 3) {
     // A fresh install has downloaded nothing yet, so the page leads with the
     // download and does not ask for a folder path: nobody has an unpacked folder
     // at this point, and offering the box reads as "you cannot continue without
     // one". The path lives in Settings, which is where someone returning from a
     // slow download will actually be.
-    return h(Modal, { title: t('装音效包'), step: 4, onClose: finish },
+    return h(Modal, { title: t('装音效包'), step: 3, onClose: finish },
       h('p', { style: S.desc }, t('真实录音的音效库。基础包 BaseSFX 有 {0} 条：{1}。', BASE_PACK.count, t(BASE_PACK.summary))),
       packInstalled ? h(Notice, null, t('已安装')) : null,
       packInstalled
@@ -577,26 +581,39 @@ export function Guide() {
         ),
       note ? h(Notice, null, note) : null,
       h(Actions, null,
-        h(Btn, { onClick: () => goTo(4) }, packInstalled ? t('下一步') : t('跳过')),
+        h(Btn, { onClick: () => goTo(3) }, packInstalled ? t('下一步') : t('跳过')),
       ),
     )
   }
 
-  if (step === 4) {
+  if (step === 3) {
     return h(NarrationStep, {
       tts, engine, note, busy, keyInput,
       onPick: pickEngine,
       onKeyInput: setKeyInput,
       onSaveKey: saveKey,
       onClose: finish,
+      onNext: () => goTo(4),
+    })
+  }
+
+  if (step === 4) {
+    return h(SingingStep, {
+      status: singing, job, note, busy, sources: voicebankSources,
+      onInstall: installSinging,
+      onClose: finish,
       onNext: () => goTo(5),
     })
   }
 
+  // The ears come after singing and right before the end: they are the step a
+  // person can most reasonably leave for later, and a guide that opens with a
+  // 1.5 GB download (plus the Chinese environment) loses the person before they
+  // have heard anything work.
   if (step === 5) {
-    return h(SingingStep, {
-      status: singing, job, note, busy, sources: voicebankSources,
-      onInstall: installSinging,
+    return h(EarsStep, {
+      status: ears, job, note, busy,
+      onInstall: installEars,
       onClose: finish,
       onNext: () => goTo(6),
     })
