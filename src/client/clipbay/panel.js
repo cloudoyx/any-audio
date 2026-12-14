@@ -13,7 +13,7 @@
  * data exists. The host re-checks the path against its own registry, so a
  * mismatched root fails closed (403) rather than reading someone else's folder.
  */
-import { h, useState, useEffect, useCallback, S, C, Btn, Notice, Select, Slider, Switch, useSurface } from '../ui.js'
+import { h, useState, useEffect, useCallback, useRef, S, C, Btn, Notice, Select, Slider, Switch, useSurface } from '../ui.js'
 import { api, API } from '../api.js'
 import { t, language, detectLanguage, setLanguage, languageFromLocale, setLanguagePreference } from '../i18n.js'
 import { useProject } from './state.js'
@@ -291,6 +291,16 @@ function noteName(midi) {
   return `${names[((value % 12) + 12) % 12]}${Math.floor(value / 12) - 1}`
 }
 
+/**
+ * One line, icon and label centred against each other.
+ *
+ * A plain `<button>` lays its children out on the text baseline, so a 14px glyph
+ * next to a 12px label sits a couple of pixels high — visible on every icon+text
+ * control in the tool row. Every such button shares this, so the fix is one
+ * decision instead of eight.
+ */
+const TOOL_BTN = { display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 5, lineHeight: 1.2 }
+
 function Glyph({ d, size = 16, title }) {
   return h('svg', {
     width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
@@ -441,33 +451,58 @@ function useNoInput() {
 }
 
 /**
- * Height of the message composer, which the host now draws *over* the view
- * rather than beside it. The panel has to reserve that band itself or the last
- * track ends up underneath the input.
+ * How much of the message composer actually covers the clip bay.
  *
- * Measured from the DOM instead of hard-coded: the composer grows when the draft
- * wraps, and its height differs between the plain and the side-panel layouts. A
- * `ResizeObserver` catches the wrap; the fallback constant is only for the first
- * paint, before that runs.
+ * The host draws the composer over the view, so something has to stay clear at the
+ * bottom — but only the part that really overlaps. Reserving the composer's whole
+ * height unconditionally was wrong twice over: the host already lays the view over
+ * the column when this panel carries `data-conversation-composer-overlay` (that is
+ * what the attribute is for), so the band got subtracted a second time and a whole
+ * 52px track vanished — measured at a 675px view: 8 rows instead of 9.
+ *
+ * The inset is therefore the overlap of the two boxes, read after paint:
+ *   max(0, panel.bottom − seat.top)
+ * No overlap → 0, and the panel uses every pixel the container gives it. Overlap →
+ * exactly the height the person cannot see through, which still keeps the last
+ * track off the input. Re-measured when the composer changes size (the draft
+ * wraps), when the panel changes size, and when the window does.
  */
-const COMPOSER_FALLBACK = 127
-
-function useComposerInset() {
-  const [inset, setInset] = useState(COMPOSER_FALLBACK)
+function useComposerInset(panel) {
+  const [inset, setInset] = useState(0)
   useEffect(() => {
     if (typeof document === 'undefined') return undefined
     const seat = document.querySelector('[data-composer-seat]')
-    if (!seat) return undefined
+    if (!seat || !panel) return undefined
     const read = () => {
-      const height = Math.round(seat.getBoundingClientRect().height)
-      if (height > 0) setInset(height)
+      const panelBox = panel.getBoundingClientRect()
+      const seatBox = seat.getBoundingClientRect()
+      const overlap = Math.round(panelBox.bottom - seatBox.top)
+      setInset(overlap > 0 ? overlap : 0)
     }
     read()
-    if (typeof ResizeObserver !== 'function') return undefined
-    const observer = new ResizeObserver(read)
-    observer.observe(seat)
-    return () => observer.disconnect()
-  }, [])
+    window.addEventListener('resize', read)
+    // The composer can also move without changing size — the host re-lays the
+    // column, or something above it scrolls. A resize observer would not fire for
+    // that (measured: the box overlapped by 84px and the inset stayed 0), so the
+    // position is re-read on scroll and once more after layout settles.
+    window.addEventListener('scroll', read, true)
+    const settle = typeof requestAnimationFrame === 'function'
+      ? requestAnimationFrame(read)
+      : null
+    const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(read) : null
+    observer?.observe(seat)
+    observer?.observe(panel)
+    return () => {
+      observer?.disconnect()
+      window.removeEventListener('resize', read)
+      window.removeEventListener('scroll', read, true)
+      if (settle !== null && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(settle)
+    }
+    // `panel` is a node from a callback ref, not a stable ref object: the panel
+    // renders a loading placeholder first, so on the first commit there is no node
+    // yet. With a `useRef` the effect ran once, found `null`, bailed — and never
+    // attached when the real panel appeared, so the inset stayed 0 forever.
+  }, [panel])
   return inset
 }
 
@@ -519,7 +554,12 @@ function ProjectShell({ root, projectId, onBack, inputActions, useInput, setting
   // 标准 / 紧凑 (交互稿 二稿 §3). Standard is the default: it is the tier the
   // reference window fits nine of, and compact is there for tall projects.
   const [density, setDensity] = useState('standard')
-  const composerInset = useComposerInset()
+  // The panel measures its own box against the composer, so it needs a handle on
+  // itself; that handle is what turns "reserve the composer's height" into
+  // "reserve the part of it that actually overlaps". A callback ref, because the
+  // loading placeholder renders before the panel does.
+  const [panelNode, setPanelNode] = useState(null)
+  const composerInset = useComposerInset(panelNode)
   // A floating surface has no shell ancestor to inherit from, so it names the
   // shell background explicitly (2026-11-10).
   const surface = useSurface()
@@ -847,12 +887,15 @@ function ProjectShell({ root, projectId, onBack, inputActions, useInput, setting
   // composer. The padding is the composer's own height, read after mount, so the
   // last track still clears it.
   return h('div', {
+    ref: setPanelNode,
     'data-conversation-composer-overlay': '',
     style: {
       ...S.workbench,
       height: '100%',
       minHeight: 300,
       overflow: 'hidden',
+      // Only the overlapping part of the composer: 0 when the host already ends
+      // the view above it (measured 675px view → 9 rows, was 8).
       paddingBottom: composerInset,
       // The guide is a drawer over the clip bay, not over the whole window: it
       // explains the surface the person is looking at, so it must not cover the
@@ -888,11 +931,16 @@ function ProjectShell({ root, projectId, onBack, inputActions, useInput, setting
       }, t('保存')),
       dirty ? h(Btn, { onClick: () => { cancel(); void discard() }, title: t('放弃未保存的修改') }, t('放弃')) : null,
       h('span', { style: { flex: 1 } }),
-      h(Btn, { onClick: undo, disabled: !canUndo, title: 'Ctrl+Z', style: { padding: '4px 8px' } },
+      h(Btn, { onClick: undo, disabled: !canUndo, title: 'Ctrl+Z', style: { ...TOOL_BTN, padding: '4px 8px' } },
         h(Glyph, { d: GLYPH.undo, title: t('撤销') })),
-      h(Btn, { onClick: redo, disabled: !canRedo, title: 'Ctrl+Shift+Z', style: { padding: '4px 8px' } },
+      h(Btn, { onClick: redo, disabled: !canRedo, title: 'Ctrl+Shift+Z', style: { ...TOOL_BTN, padding: '4px 8px' } },
         h(Glyph, { d: GLYPH.redo, title: t('重做') })),
-      h(Btn, { onClick: addToConversation, kind: (selection || range) ? 'primary' : undefined, disabled: !selection && !range },
+      h(Btn, {
+        onClick: addToConversation,
+        kind: (selection || range) ? 'primary' : undefined,
+        disabled: !selection && !range,
+        style: { ...TOOL_BTN, padding: '4px 10px' },
+      },
         h(Glyph, { d: GLYPH.send, size: 14 }), t('添加到对话')),
       h(HelpDot, { title: t('添加到对话'), text: t('把选中的片段或轨道作为引用放进输入框。它不会自己发消息，你可以先引用，再给指令。举例：「这段台词换个音色」「重新编排这段旋律」。') }),
       exporter.running
@@ -993,12 +1041,12 @@ function ProjectShell({ root, projectId, onBack, inputActions, useInput, setting
         kind: 'primary',
         onClick: () => (transport?.playing ? transport.pause() : transport?.play?.()),
         title: transport?.playing ? t('暂停') : t('播放'),
-        style: { width: 32, padding: '3px 0', justifyContent: 'center' },
+        style: { ...TOOL_BTN, width: 32, padding: '3px 0' },
       }, h(Glyph, { d: transport?.playing ? GLYPH.pause : GLYPH.play, size: 13 })),
       h(Btn, {
         onClick: () => { transport?.pause?.(); transport?.seek?.(0) },
         title: tr('停止并回到开头', 'Stop and go back to the start'),
-        style: { padding: '3px 7px' },
+        style: { ...TOOL_BTN, padding: '3px 7px' },
       }, h(Glyph, { d: GLYPH.stop, size: 11 })),
       h('span', { style: { ...S.mono, fontSize: 12, minWidth: 108 } },
         `${clockLabel(transport?.positionSec ?? 0)} / ${clockLabel(contentEnd)}`),
@@ -1019,7 +1067,7 @@ function ProjectShell({ root, projectId, onBack, inputActions, useInput, setting
         onClick: () => { setDockView('bin'); setDockOpen(true) },
         kind: dockOpen && dockView === 'bin' ? 'primary' : undefined,
         title: tr('打开素材箱', 'Open the material bin'),
-        style: { padding: '4px 8px' },
+        style: { ...TOOL_BTN, padding: '4px 8px' },
       }, h(Glyph, { d: GLYPH.bin, size: 14 }), t('素材箱')),
       // The bus fader keeps its place because it is pulled while the transport
       // runs; the chain beside it opens in the dock like every other editor.
@@ -1044,7 +1092,7 @@ function ProjectShell({ root, projectId, onBack, inputActions, useInput, setting
       h(Btn, {
         onClick: () => { setDockOpen(!dockOpen); setDockView('clip') },
         title: dockOpen ? tr('收起右栏，把宽度还给时间轴', 'Collapse the column and give the width back to the timeline') : tr('打开属性栏', 'Open the properties column'),
-        style: { padding: '4px 8px' },
+        style: { ...TOOL_BTN, padding: '4px 8px' },
       }, h(Glyph, { d: GLYPH.panel, size: 14 }), dockOpen ? tr('收起', 'Collapse') : tr('属性', 'Properties')),
     ),
     // The studio: the tracks take every pixel the title and tool rows do not, and

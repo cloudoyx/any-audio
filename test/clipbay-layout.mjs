@@ -93,6 +93,45 @@ test('the panel measures the composer instead of assuming a height', () => {
   assert.match(panel, /\[data-composer-seat\]/, 'the observer watches the composer seat')
 })
 
+test('the panel reserves only the part of the composer that really overlaps', () => {
+  // Reserving the composer's whole height was a double subtraction: the host
+  // already ends the view above the composer when the panel carries the overlay
+  // attribute, so at a 675px view a whole 52px track disappeared (8 rows, not 9).
+  // What is reserved now is the intersection of the two boxes, measured after
+  // paint — 0 when they do not overlap, the visible height when they do.
+  assert.equal(/COMPOSER_FALLBACK/.test(panel), false, 'no guessed band is left')
+  assert.match(panel, /const overlap = Math\.round\(panelBox\.bottom - seatBox\.top\)/, 'the overlap is measured, not assumed')
+  assert.match(panel, /setInset\(overlap > 0 \? overlap : 0\)/, 'and never goes negative')
+  const hook = panel.slice(panel.indexOf('function useComposerInset('), panel.indexOf('function ProjectShell('))
+  assert.match(hook, /observer\?\.observe\(seat\)/, 'the composer is watched for wrapping')
+  assert.match(hook, /observer\?\.observe\(panel\)/, 'and so is the panel, because the host can resize the view')
+  assert.match(hook, /addEventListener\('resize', read\)/, 'a plain resize still re-measures')
+  // A composer that moves without changing size (host re-layout, scroll) would
+  // slip past a resize observer — the box overlapped by 84px and the inset stayed 0.
+  assert.match(hook, /addEventListener\('scroll', read, true\)/, 'moving it is caught too')
+  // Still reserved on the root, so the last track never sits under the input.
+  assert.match(panel, /paddingBottom: composerInset/, 'the panel still keeps the band clear')
+  // A callback ref, not useRef: the panel paints a loading placeholder first, so a
+  // ref object is still null on the first effect — which bailed and never attached
+  // the listeners (measured: the composer overlapped by 84px and the inset stayed 0).
+  assert.match(panel, /const \[panelNode, setPanelNode\] = useState\(null\)/, 'it needs a handle on itself to measure')
+  assert.match(panel, /ref: setPanelNode,/, 'and the handle is attached to the root')
+  assert.match(panel, /function useComposerInset\(panel\)/, 'the effect takes the node, so it re-runs when the node appears')
+  assert.match(panel, /\}, \[panel\]\)/, 'and depends on that node')
+})
+
+test('icon and label sit on one centred line in the tool rows', () => {
+  // A <button> lays its children out on the text baseline, so a 14px glyph beside a
+  // 12px label rides a couple of pixels high on every icon+text control.
+  assert.match(panel, /const TOOL_BTN = \{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center'/, 'one shared rule')
+  for (const label of ['GLYPH.send', 'GLYPH.bin', 'GLYPH.panel', 'transport?.playing ? GLYPH.pause']) {
+    const at = panel.indexOf(`h(Glyph, { d: ${label}`)
+    assert.ok(at > 0, `${label} is rendered`)
+    const before = panel.slice(Math.max(0, at - 320), at)
+    assert.match(before, /\.\.\.TOOL_BTN/, `${label}'s button uses the shared rule`)
+  }
+})
+
 test('the panel clips its overflow so the frozen parts really stay put', () => {
   const head = panel.slice(panel.indexOf("height: '100%'"))
   assert.match(head.slice(0, 200), /overflow: 'hidden'/, 'the panel hides overflow')
