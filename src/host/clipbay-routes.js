@@ -502,7 +502,9 @@ async function handle(req, res, { url, method, path, ctx }) {
       voicebank: body?.voicebank ?? null,
       device: body?.device ?? null,
     })
-    if (result.unchanged) return json(res, 200, { ok: true, unchanged: true })
+    if (result.unchanged) {
+      return json(res, 200, { ok: true, unchanged: true, durationSec: nextScore.durationSec, notes: nextScore.notes })
+    }
     const previewId = `pv_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`
     await writePreviewWav(root, projectId, previewId, result.wav)
     const digest = notesDigest(nextScore.notes)
@@ -530,6 +532,7 @@ async function handle(req, res, { url, method, path, ctx }) {
       durationSec: result.durationSec,
       changedPhrases: result.changedPhrases,
       digest,
+      notes: nextScore.notes,
       voicebank: result.score.voicebank,
       device: result.score.device,
     })

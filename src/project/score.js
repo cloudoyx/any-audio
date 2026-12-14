@@ -448,7 +448,7 @@ export async function resolveMaterialScore(projectDirPath, material) {
     }
   }
 
-  if (kind === 'sing' || (snapshot && source.kind === 'generated')) {
+  if (kind === 'sing') {
     return {
       ...base,
       editable: false,

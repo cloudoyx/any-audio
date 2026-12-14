@@ -1,0 +1,94 @@
+# 轨内卷帘窗（演唱改谱）
+
+方案第 4 节的实现。只负责「唱歌保存原谱 + 轨内改谱」：谱跟着素材冻结，编辑产生新素材，
+原演唱和原谱在任何一步都不被改写。
+
+## 文件
+
+| 文件 | 作用 |
+|---|---|
+| `model.js` | 纯编辑模型：增删改、拆分、合并、延音、邻音夹取、改动范围、工程时间映射 |
+| `geometry.js` | 时间/音高到像素、命中测试、网格步长、波形列聚合 |
+| `draw.js` | 钢琴网格、歌词、波形、标尺、播放线绘制 |
+| `piano.js` | 内置钢琴（WebAudio，三谐波） |
+| `api.js` | 谱读取、导入、试听、应用、草稿、波形与试听音频请求 |
+| `roll.js` | 覆盖式界面与试听运输（三种模式、含伴奏、撤销、歌词、应用） |
+| `index.js` | 面板挂载入口：`canEditSingMaterial` / `rollTargetFor` / `SingRollEntryButton` / `SingRoll` |
+
+## 面板接线
+
+```js
+import { SingRoll, SingRollEntryButton, rollTargetFor } from './roll/index.js'
+
+const target = rollTargetFor(project, selection)
+// 轨头（timeline.js 的 TrackHead 里，素材 kind === 'sing' 时）：
+h(SingRollEntryButton, { material, onOpen: () => setRolling(target) })
+
+// 面板容器内（需 position: relative）：
+rolling && h(SingRoll, {
+  root, projectId, project, materials,
+  trackId: rolling.track.id,
+  trackName: rolling.track.name,
+  item: rolling.item,
+  update,                 // useProject 的 update(mutator, note)
+  refreshMaterials,       // 应用后重新读 index.json
+  onClose: () => setRolling(null),
+  embedded: true,
+})
+```
+
+应用修改时，卷帘窗调用 `update(...)` 把**所选片段**的 `material` 换成新素材，并记一条
+「改谱后只替换所选演唱片段」的撤销记录；不写别处、不动其他片段。原素材留在素材索引里，
+撤销即恢复。
+
+另外两个可选接线：
+
+- 导出前：`await unappliedRollDrafts(root, projectId)` 返回未应用草稿；面板据此提示
+  「先应用或另存」，不自动应用。
+- 添加到对话：`rollMentionPayload(editor, selectedNoteId, { trackName })` 给出轨道、片段、
+  工程时间范围、所选音和歌词，沿用原有提及交互。
+
+## 与负责人的衔接点
+
+- `panel.js` / `timeline.js` 未改：轨头按钮和覆盖层都由上面两段接线完成。`TrackHead`
+  需要多一个 `onEditSheet`（或类似）回调，把选中的演唱素材交给 `setRolling`。
+- 试听依赖 WebAudio；无 WebAudio 时钢琴和修改后试听会报错，但谱仍可编辑、应用照常
+  （应用由宿主渲染，不经浏览器）。
+- 声库未安装时，试听返回失败并在右栏显示原因；不拿旧声音冒充新结果，可重试。
+- 旧工程只有歌词记录时，卷帘窗显示导入入口；耳朵恢复接口已留（`source:'ears'` 会标为
+  估算），需要耳朵工具接入后打开按钮。
+- 唱歌谱已经是完整音符+歌词；MIDI 导出若要把演唱轨也纳入，可直接读
+  `sources/<materialId>.score.json`（尚未接入 `midi-export.js`，属待衔接项）。
+
+## 宿主接口（已实现，`src/host/clipbay-routes.js`）
+
+- `GET /clipbay/score?root&project&id=`：谱与可编辑状态；旧素材返回 `editable:false` 和
+  `legacy`（歌词、设备），不造谱。
+- `POST /clipbay/score/import`：导入已有谱（`source:'imported'`）或耳朵恢复的估算谱
+  （`source:'ears'`，`estimated:true`）；已有谱要 `replace:true` 才覆盖。
+- `POST /clipbay/score/render`：只重唱改动句并拼回原素材，返回工程内临时 WAV 地址；
+  不登记素材、不写 `project.json`。
+- `GET /clipbay/score/preview`：提供上面的临时 WAV。
+- `POST /clipbay/score/apply`：优先复用刚试听的那一版；登记**新素材**（新 WAV + 新谱），
+  原素材文件、原谱、作品工程都不动。
+- `GET/POST/DELETE /clipbay/score/draft`：未应用草稿，按片段（`itemId`）分开，复制片段
+  后改谱只影响副本。
+
+## 行为约定
+
+- 新唱素材在 `sources/<materialId>.score.json` 保存音高、起始、时长、歌词、声库、设备；
+  素材时间轴保留停顿（不再把分句首尾相接），所以谱与波形同一时间原点。
+- 旧素材（只有 `*.sing.json` 的歌词与设备）只读；可以先导入谱，或等耳朵接入后恢复。
+- 试听只采用最后一次修改；旧请求即使晚到也不会覆盖新结果，失败时保留已应用声音。
+- 停止拖动约 0.65 秒后自动重唱；只在「修改后演唱」模式下触发，避免白跑声库。
+- 空格播放/暂停；歌词输入框里 Shift+空格才输入空格；Esc 退出并保存草稿。
+
+## 验证
+
+```powershell
+node test/roll-model.mjs
+node test/roll-geometry.mjs
+node test/roll-bundle.mjs
+```
+
+浏览器实测由负责人整合后用 dsh-browser-debug 进行；本模块不修改 `panel.js` / `timeline.js`。
