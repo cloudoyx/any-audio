@@ -703,7 +703,7 @@ step('nothing still points at a tab that was renamed or removed', async () => {
   const files = [
     join(root, 'src', 'client', 'onboarding.js'),
     join(root, 'src', 'client', 'i18n.js'),
-    join(root, 'src', 'skills', 'anyaudio-clipbay.md'),
+    join(root, 'src', 'skills', 'anyaudio.md'),
     join(root, 'src', 'tools', 'sfx.js'),
     join(root, 'README.md'),
     join(root, 'README.zh-CN.md'),

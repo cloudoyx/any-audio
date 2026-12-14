@@ -56,7 +56,7 @@ const step = async (label, run) => {
 }
 
 const EXPECTED_TOOLS = ['anyaudio_sources', 'anyaudio_music', 'anyaudio_sing', 'anyaudio_tts', 'anyaudio_sfx', 'anyaudio_ears', 'anyaudio_project']
-const EXPECTED_SKILLS = ['anyaudio-scoring', 'anyaudio-clipbay', 'anyaudio-ears']
+const EXPECTED_SKILLS = ['anyaudio']
 
 console.log(`plugin: ${name}, inject: ${JSON.stringify(inject)}`)
 apply(ctx, {})

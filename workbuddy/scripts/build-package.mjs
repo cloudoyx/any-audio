@@ -75,17 +75,11 @@ for (const file of ['LICENSE', 'THIRD_PARTY_NOTICES.md']) {
 
 await writeFile(path.join(runtime, 'package.json'), JSON.stringify({ name: 'anyaudio-runtime', type: 'module', private: true }, null, 2) + '\n');
 
-// 两份方法论原样搬进包里（只加 frontmatter，正文一字不改），和 DSH 共用同一份源文件。
-const METHOD_SKILLS = [
-  { id: 'anyaudio-scoring', description: '视频配乐方法论：按画面配乐、写乐谱、混音与平衡。' },
-  { id: 'anyaudio-clipbay', description: '剪辑台方法论：把声音做成一份人还能继续编辑的多轨工程。' },
-];
-for (const skill of METHOD_SKILLS) {
-  const source = await readFile(path.join(repo, 'src', 'skills', `${skill.id}.md`), 'utf8');
-  const dir = path.join(out, 'skills', skill.id);
-  await mkdir(dir, { recursive: true });
-  await writeFile(path.join(dir, 'SKILL.md'), `---\nname: ${skill.id}\ndescription: ${skill.description}\n---\n\n${source}`);
-}
+// Keep host setup instructions and the shared production guide in one skill.
+const skillPath = path.join(out, 'skills', 'anyaudio', 'SKILL.md');
+const hostGuide = await readFile(skillPath, 'utf8');
+const productionGuide = await readFile(path.join(repo, 'src', 'skills', 'anyaudio.md'), 'utf8');
+await writeFile(skillPath, hostGuide.trimEnd() + '\n\n' + productionGuide, 'utf8');
 
 const deps = await collectDeps();
 for (const name of deps) {

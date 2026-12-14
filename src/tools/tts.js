@@ -196,15 +196,10 @@ export function resolveProviders(items, fallbackProvider, { explicitFallback = f
 export const ttsToolDefinition = finalizeTool({
   name: 'anyaudio_tts',
   description:
-    'Synthesize narration and add it to a clip bay project as material on a track, so the person can open, hear and adjust it. ' +
-    'This is the only supported way to make narration for a video: it honours the engine and voice the user picked in Settings → AnyAudio, so do not shell out to edge-tts or any other TTS library. ' +
-    'Pass projectId: the lines are placed on its narration track one after another, and a copy of each WAV is kept under the project folder — that copy is what the project plays, the "output" path is only an extra deliverable. ' +
-    'Three providers: "edge" (no key, unofficial Microsoft Edge service, MP3 → WAV via ffmpeg), "mimo" (MiMo-V2.5-TTS, needs a normal Open Platform API key saved in Settings → AnyAudio) and "deepseek" (DeepSeek TTS, uses the DeepSeek account DSH is signed in with — no key to save). ' +
-    `When "provider" is omitted the configured default is used. A voice name belongs to one engine and never works on another; the tool is told which engine owns a name, and settles it for you when the engine came from configuration alone — pass "provider" explicitly to override that. ` +
+    'Synthesize speech into projectId using text for one clip or items for multiple lines. Each WAV is saved in the project. Output is an optional extra copy. Omit provider and voice to respect configured defaults. Voice names are engine-specific. ' +
+    'Edge uses an online service without a key. MiMo requires its API key in Settings → AnyAudio. DeepSeek uses the signed-in DSH account. ' +
     `Edge voices: ${EDGE_VOICES.join(', ')}. MiMo voices: ${MIMO_VOICES.join(', ')} ("${MIMO_VOICES[0]}" is resolved by the server cluster and may differ between clusters). DeepSeek voices: ${DEEPSEEK_VOICES.join(', ')} (${DEEPSEEK_VOICES[0]} female, ${DEEPSEEK_VOICES[1]} male). ` +
-    'rate/pitch/volume apply to Edge ("-12%", "-3Hz"); for MiMo they are folded into a style instruction. **DeepSeek has none of them**: the service exposes no speed, pitch or volume control, so a rate/pitch/volume sent to it is ignored and reported in "warnings" — do not send them for deepseek, and if the delivery has to be shaped, use Edge or MiMo. ' +
-    'Pass "style" to steer MiMo delivery, "text" for one clip, or "items" for several. ' +
-    'Failures are explicit: missing key, network errors and service errors all throw instead of producing silence.',
+    'Edge accepts rate, pitch and volume. MiMo maps these to style instructions and accepts style directly. DeepSeek has none of them and returns warnings for ignored controls. Missing credentials or service failures return errors.',
   parameters: {
     type: 'object',
     properties: {

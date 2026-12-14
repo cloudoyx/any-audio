@@ -169,7 +169,7 @@ export function resolveInstrument(spec) {
     const nearby = suggestInstruments(key)
     throw new Error(
       `unknown instrument "${spec}"; ${nearby.length > 0 ? `closest names: ${nearby.join(', ')}. ` : 'there is nothing close to that name. '}`
-      + 'The full list is in the anyaudio-scoring skill, or pass a GM program number.',
+      + 'Use anyaudio_sources action "instruments" for GM aliases, or pass a GM program number.',
     )
   }
   if (typeof spec === 'object') {

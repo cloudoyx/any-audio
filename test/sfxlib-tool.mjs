@@ -371,7 +371,7 @@ await test('the tool description carries the placement guidance', async () => {
   assert(/place several clips offset/i.test(description), 'the description should say to place several clips')
   assert(/trim it with inSec\/outSec/i.test(description), 'the description should name the trimming parameters')
   assert(/never splits a recording on its own/i.test(description), 'the description should say the tool does not split')
-  assert(/does exactly what you ask/i.test(description), 'the description should say the tool executes parameters')
+  assert(/each item becomes one editable clip/i.test(description), 'placement must preserve editable clips')
 })
 
 await test('the items parameter names the three sources and the clip parameters', async () => {

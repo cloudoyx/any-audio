@@ -78,25 +78,11 @@ for (const file of ['LICENSE', 'THIRD_PARTY_NOTICES.md']) {
   if (existsSync(path.join(repo, file))) await copy(path.join(repo, file), path.join(pluginDir, file));
 }
 
-// 两份方法论原样搬进包里（只加 frontmatter，正文一字不改），和 DSH 共用同一份源文件。
-const METHOD_SKILLS = [
-  {
-    id: 'anyaudio-scoring',
-    description:
-      '作曲与配乐的做法：音色与乐器选择、和声与织体、段落安排、音量平衡、混音参数。只要任务涉及写谱、编曲、配背景音乐，动手之前读这份。',
-  },
-  {
-    id: 'anyaudio-clipbay',
-    description:
-      '剪辑台工程的操作规则：新建工程、加素材、改 clip 的起点与增益与淡入淡出、导出成品，以及人和 Agent 共用同一份工程的约定。改工程之前读这份。',
-  },
-];
-for (const skill of METHOD_SKILLS) {
-  const source = await readFile(path.join(repo, 'src', 'skills', `${skill.id}.md`), 'utf8');
-  const dir = path.join(pluginDir, 'skills', skill.id);
-  await mkdir(dir, { recursive: true });
-  await writeFile(path.join(dir, 'SKILL.md'), `---\nname: ${skill.id}\ndescription: ${skill.description}\n---\n\n${source}`);
-}
+// Keep host setup instructions and the shared production guide in one skill.
+const skillPath = path.join(pluginDir, 'skills', 'anyaudio', 'SKILL.md');
+const hostGuide = await readFile(skillPath, 'utf8');
+const productionGuide = await readFile(path.join(repo, 'src', 'skills', 'anyaudio.md'), 'utf8');
+await writeFile(skillPath, hostGuide.trimEnd() + '\n\n' + productionGuide, 'utf8');
 
 await writeFile(path.join(runtime, 'package.json'), JSON.stringify({ name: 'anyaudio-runtime', type: 'module', private: true }, null, 2) + '\n');
 

@@ -19,9 +19,9 @@ process.env.ANYAUDIO_CONFIG = `${root}/.anyaudio/test-tmp-tts/config.json`
 process.env.ANYAUDIO_STATE = `${root}/.anyaudio/test-tmp-tts/state.json`
 process.env.ANYAUDIO_FONT_DIR = `${root}/.anyaudio/test-tmp-tts/fonts`
 
-const { resolveProviders, resolveItems } = await import(new URL('../src/tools/tts.js', import.meta.url).href)
+const { resolveProviders, resolveItems, ttsToolDefinition } = await import(new URL('../src/tools/tts.js', import.meta.url).href)
 const { providerForVoice, resolveVoice, MIMO_VOICES } = await import(new URL('../src/audio/tts-providers.js', import.meta.url).href)
-const SCORING = readFileSync(join(root, 'src', 'skills', 'anyaudio-scoring.md'), 'utf8')
+const GUIDE = readFileSync(join(root, 'src', 'skills', 'anyaudio.md'), 'utf8')
 
 let passed = 0
 let failed = 0
@@ -226,15 +226,12 @@ test('items are labelled by position so a warning names the right line', () => {
   assert.deepEqual(items.map((item) => item.label), ['item #1', 'item #2'])
 })
 
-test('the tool description names both engines\u2019 voices, including all of MiMo\u2019s', () => {
-  // Improvement plan 03, I-46. The scoring skill listed only Edge voices while
-  // the user's config said `tts.provider = "mimo"`; the Agent thought in Edge
-  // names, sent provider:"edge" to override the person's setting, hit HTTP 429
-  // twice and only found the MiMo voices by reading the config file by hand.
+test('voice names follow the active tool rather than a duplicate catalog in the guide', () => {
   for (const voice of MIMO_VOICES) {
-    assert.ok(SCORING.includes(voice), `the scoring skill must name the MiMo voice ${voice}`)
+    assert.ok(ttsToolDefinition.description.includes(voice), `the tool must name the MiMo voice ${voice}`)
   }
-  assert.match(SCORING, /mimo_default/, 'including the cluster-resolved default')
+  assert.match(ttsToolDefinition.description, /mimo_default/)
+  assert.match(GUIDE, /没有指定换声就沿用默认设置/)
 })
 
 test('nothing tells the Agent that Edge is the default', () => {

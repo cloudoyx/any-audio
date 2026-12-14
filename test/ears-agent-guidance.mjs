@@ -1,13 +1,10 @@
-// Agent-facing guidance for the ears → singing handoff: the tool descriptions,
-// the two skills and the compact review evidence must keep saying the same
-// things. This checks wording and the review payload, not the audio algorithms.
+// Independent analysis belongs to ears. Decisions about the result belong to the guide.
 import assert from 'node:assert/strict'
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { loadEarsScore, summarizeEarsScore } from '../src/audio/ears-score-ref.js'
 import { earsToolDefinition } from '../src/tools/ears.js'
-import { singToolDefinition } from '../src/tools/sing.js'
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
 const workspace = join(root, '.anyaudio', 'test-ears-guidance')
@@ -80,22 +77,13 @@ const report = {
 await writeFile(join(earsRoot, job, 'score.json'), JSON.stringify(score, null, 1), 'utf8')
 await writeFile(join(earsRoot, job, 'report.json'), JSON.stringify(report, null, 1), 'utf8')
 
-await test('routine covers have a complete path without loading a skill', () => {
-  const ears = earsToolDefinition.description
-  const sing = singToolDefinition.description
-  assert.match(ears, /separate \+ transcribe \+ score/)
-  assert.match(ears, /confirm analysis used the separated vocal/i)
-  assert.match(ears, /earsJob straight to anyaudio_sing.*projectId.*voicebank/i)
-  assert.match(ears, /lyricEdits.*within the phrase/i)
-  assert.match(ears, /backing\.wav once.*separate track/i)
-  assert.match(sing, /editable score/i)
-  assert.match(sing, /earsJob preserves phrase boundaries/i)
-  assert.match(sing, /Settings → AnyAudio → 唱歌/)
-  assert.doesNotMatch(ears + sing, /(?:load|read|consult).*?skill/i)
+await test('ears works independently of creation, mixing and lyric review', () => {
+  assert.doesNotMatch(earsText, /projectId|lyricEdits|create a project|add backing|render once|for covers/i)
+  assert.match(earsText, /No project or voicebank is required/i)
+  assert.match(earsText, /For stems alone use separate/i)
 })
 
-await test('ears description makes the wish enough and picks tasks by input', () => {
-  assert.match(earsText, /only need to say the wish/i, 'the person only has to say the wish')
+await test('ears describes the inputs for its analysis tasks', () => {
   assert.match(earsText, /mixed song[^.]*all three/i, 'a mixed song takes all three tasks')
   assert.match(earsText, /dry vocal|their own recording/i, 'a dry vocal or supplied recording skips separation')
   assert.match(earsText, /dialogue[^.]*transcribe only/i, 'dialogue is words only')
@@ -126,13 +114,11 @@ await test('the reply promises the engine from the run, never install state', ()
   assert.equal(field.properties.reusedLegacy.type, 'boolean')
 })
 
-await test('ears description carries the review handoff contract', () => {
-  assert.match(earsText, /earsJob/i, 'the job is referenced, not copied')
-  assert.match(earsText, /review evidence/i, 'the handoff is evidence, not a certificate')
-  assert.match(earsText, /homophones, phrase starts and missing words/i, 'the review targets are named')
-  assert.match(earsText, /never pitch, start[^.]*duration or sustains/i, 'pitch and timing must not move')
-  assert.match(earsText, /no free note[\s\S]*doubt/i, 'a missing word without an empty note stays a doubt')
-  assert.match(earsText, /lyrics string is not automatically the correction/i, 'supplied lyrics are not a correction by itself')
+await test('ears exposes the evidence and signal used for a score', () => {
+  assert.match(earsText, /earsJob/)
+  assert.match(earsText, /note ranges, unmatched words and warnings/i)
+  assert.match(earsText, /actual signal used/i)
+  assert.match(earsText, /timing is then estimated/i)
   assert.match(earsText, /retry\.outDir/i, 'a retry reuses and confirms the vocal')
   assert.match(earsText, /never download models/i, 'missing capabilities are installed from settings, not downloaded')
 })
@@ -167,49 +153,25 @@ await test('the handoff carries compact review evidence from the job', async () 
   assert(textOf(summary).length < 4000, 'the handoff stays compact')
 })
 
-await test('both skills keep the same review and cover rules', async () => {
-  const ears = await readFile(join(root, 'src', 'skills', 'anyaudio-ears.md'), 'utf8')
-  assert.match(ears, /复核交接：有据才改，只改本句/)
-  assert.match(ears, /录音优先，名曲查谱/)
-  assert.match(ears, /一字多音/)
-  assert.match(ears, /独立人声|静音轨/)
-  assert.match(ears, /已对轨的有声书/)
-  assert.doesNotMatch(ears, /anyaudio_ears\(input:/)
-  assert.match(ears, /以录音为准/)
-  assert.match(ears, /只允许[\s\S]*本句内[\s\S]*lyricEdits/)
-  assert.match(ears, /猜一个字/)
-  assert.match(ears, /不声称“与某成品同响度”/)
-  assert.match(ears, /第一次 `render`[\s\S]*−1\.5 dBFS/)
-  assert.match(ears, /fadeOutSec` 留 0/)
-  assert.match(ears, /修改成本/)
-  assert.match(ears, /中文由 FunASR 逐字听写/)
-  assert.match(ears, /英文由 Whisper Medium 听写/)
-  assert.match(ears, /旧的 Whisper small/, 'the compatibility model is described')
-  assert.match(ears, /补装「中文听写（FunASR）」或「英文听写（Whisper Medium）」/, 'the fix is in product words')
-  assert.doesNotMatch(ears, /中文用同一个多语 Whisper/, 'the old one-model claim is gone')
-  assert.doesNotMatch(ears, /boundary_kept` 非空/, 'the moved-boundary doubt is gone')
-  assert.match(ears, /分句在认词之前就按音符网格定好/)
-  assert.match(ears, /分句按音符网格里的休止/)
-
-  const scoring = await readFile(join(root, 'src', 'skills', 'anyaudio-scoring.md'), 'utf8')
-  assert.match(scoring, /以录音的实际唱法为准/)
-  assert.match(scoring, /复核只改本句、要有证据/)
-  assert.match(scoring, /用户给的歌词与听写不一致/)
-  assert.match(scoring, /翻唱混音口径/)
-  assert.match(scoring, /第一次 render[\s\S]*−1\.5 dBFS/)
+await test('the shared guide distinguishes analysis from production and safeguards review', async () => {
+  const guide = await readFile(join(root, 'src', 'skills', 'anyaudio.md'), 'utf8')
+  for (const rule of [
+    /不必创建工程/, /只分轨用/, /只听写用/, /以录音为准/, /先查真实曲谱/,
+    /同音字/, /一字多音/, /句首和漏词/, /不能单凭它猜一个字/, /没有合适音位/,
+    /本句内通过 `lyricEdits`/, /不得改变音高、起点、时值和延音/, /禁止跨句借音/,
+    /用户给的歌词与听写不一致/, /分句在认词之前就按音符网格定好/, /修改成本/,
+    /中文由 FunASR 逐字听写/, /英文由 Whisper Medium 听写/, /旧的 Whisper small/,
+    /补装「中文听写（FunASR）」或「英文听写（Whisper Medium）」/,
+    /已对轨干音/, /就是被关掉了/, /不要为此读源码/
+  ]) assert.match(guide, rule)
 })
 
-await test('the prompt section points at the same rules', async () => {
+await test('one registered skill for production, analysis needs no project', async () => {
   const index = await readFile(join(root, 'src', 'index.js'), 'utf8')
-  assert.match(index, /Routine covers need only the tool descriptions/i)
-  assert.doesNotMatch(index, /load it before using the ears/i)
-  assert.match(index, /dry vocal or their own recording → transcribe \+ score/)
-  assert.match(index, /never hand-copy the notes/)
-  assert.match(index, /lyrics string is not automatically the correction/)
-  assert.match(index, /recording is the performance/)
-  assert.match(index, /Chinese FunASR, English Whisper Medium/)
-  assert.match(index, /old Whisper small is only a compatibility fallback/)
-  assert.match(index, /never pass internal status codes or field names/i)
+  assert.match(index, /const SKILL_NAME = 'anyaudio'/)
+  assert.match(index, /analysis alone.*without creating a project/i)
+  assert.doesNotMatch(index, /anyaudio-(?:ears|scoring|clipbay)\b/)
+  assert.match(index, /only tools on your list/i)
 })
 
 await rm(workspace, { recursive: true, force: true })

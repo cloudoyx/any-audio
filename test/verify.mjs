@@ -1046,7 +1046,7 @@ await test('the runtime skill declares a string source for the dsh-skill contrac
 await test('the system prompt keeps the rules that decide whether a project survives', async () => {
   // The skill is only loaded when the agent thinks to load it. In the session
   // that prompted this, `skill` was called zero times in a whole build — so
-  // everything that lived only in `anyaudio-clipbay.md` was invisible, and one
+  // everything that lived only in `anyaudio.md` was invisible, and one
   // narrator ended up spread across eleven tracks. The rules that change whether
   // the deliverable is still editable therefore have to be in the prompt itself,
   // which is injected every turn.
@@ -1149,23 +1149,19 @@ await test('the music tool no longer sells the old balance story', async () => {
 await test('no document still calls a track a fader', async () => {
   // A track is a grouping now (I-41). "一条轨就是一个推子" was true for one round
   // and would send the next Agent looking for a control that no longer exists.
-  for (const rel of ['src/skills/anyaudio-clipbay.md', 'src/skills/anyaudio-scoring.md']) {
-    const text = await readFile(join(repoRoot, rel), 'utf8')
-    assert(!/一条轨就是一个推子/.test(text), `${rel} still calls a track a fader`)
-    assert(!/用那条轨道的 `?gainDb`? 修/.test(text), `${rel} still sends the Agent to the score's gainDb`)
-  }
-  const scoring = await readFile(join(repoRoot, 'src', 'skills', 'anyaudio-scoring.md'), 'utf8')
-  assert(/改片段增益|改\*\*片段增益\*\*/.test(scoring), 'the skill has to name clip gain as the way to rebalance')
-  assert(/为了调音量把整首曲子重新生成/.test(scoring), 'and the anti-pattern has to be written down somewhere')
+  const guide = await readFile(join(repoRoot, 'src', 'skills', 'anyaudio.md'), 'utf8')
+  assert(!/一条轨就是一个推子|用那条轨道的 `?gainDb`? 修|volumeDb/.test(guide))
+  assert(/改片段增益/.test(guide), 'rebalance at clip level')
+  assert(/为了调音量把整首曲子重新生成/.test(guide), 'avoid regenerating for a level change')
 })
 
-await test('creating a project points at the clip bay skill', async () => {
+await test('creating a project points at the unified skill', async () => {
   // B of the same fix: a file listed in the catalog does not tell an agent when
   // to open it, but a sentence in the reply it is already reading does.
   const result = await tools.get('anyaudio_project').execute({ mode: 'create', name: '提示用工程' }, { agent: { workspaceRoot: repoRoot } })
   const rendered = tools.get('anyaudio_project').output.render({ mode: 'create' }, result)
   const text = rendered.map((block) => block.text ?? '').join('\n')
-  assert(/anyaudio-clipbay/.test(text), 'the reply has to name the skill')
+  assert(/"anyaudio" skill/.test(text), 'the reply has to name the skill')
   assert(/never/i.test(text) || /do not/i.test(text), 'and say what not to do')
   assert(!/give each generated file its own track/i.test(text), 'the sentence that split one narrator across eleven tracks must not come back')
   await rm(join(repoRoot, '.anyaudio', 'projects', result.projectId), { recursive: true, force: true })

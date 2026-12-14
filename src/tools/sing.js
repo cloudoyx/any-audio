@@ -107,17 +107,15 @@ async function readWavMono(path) {
 export const singToolDefinition = finalizeTool({
   name: 'anyaudio_sing',
   description:
-    'Sing locally with DiffSinger. Create or reuse an anyaudio_project project and pass projectId and the requested voicebank. The tool adds a vocal track and saves the editable score with its material. Do not reimport the WAV. For missing runtime or voicebank, direct the user to Settings → AnyAudio → 唱歌. ' +
-    'Use either earsJob or notes. If the user supplied their own recording, that recording is the performance. For a cover, analyse it with anyaudio_ears and pass earsJob unchanged. Do not replace it with a web score. For a named song without audio, look up its real score first and cite the source. ' +
-    'earsJob preserves phrase boundaries, pitch, timing and sustains. Optional lyricEdits [{index, lyric}] use zero-based note indices. Each change needs evidence for that note from the sung words, supplied line or report. Change only lyrics within the phrase, never pitch, start, duration or sustains. Never add or remove notes or insert a guessed character. A supplied lyrics string is not automatically the correction. Report unresolved doubts. ' +
-    'For direct notes use [startSec, durSec, midi, lyric] in absolute seconds. A null pitch marks a rest. Write a syllable once and use "" on its following notes. Phrases split at rests. Use the roll to edit and regenerate affected phrases. ' +
-    'When keeping the accompaniment, add the original backing at its original start on its own track. Keep both at import default gain (no auto-gain, no fades), render once and check the render peak.',
+    'Synthesize vocals with DiffSinger in projectId. Provide either notes or earsJob. The configured voicebank is used unless overridden. Each call adds a vocal clip with the editable score, phrase positions, voicebank and device. Reusing a WAV alone loses this link. ' +
+    'Direct notes are [startSec, durSec, midi, lyric]. Times are absolute seconds. A null MIDI pitch marks a rest and phrase break. For a melisma put the syllable on the first note and "" on following notes. ' +
+    'earsJob accepts a completed workspace vocal score. It preserves original pitch, timing, phrase boundaries and sustains. lyricEdits replaces text by zero-based note index without altering the source score. The saved score supports local regeneration in the piano roll.',
   parameters: {
     type: 'object',
     properties: {
       notes: {
         type: 'array',
-        description: 'Song notes in four-field form: [startSec, durSec, midi|null, lyric]. startSec and durSec are numbers, midi is an integer or null for a rest, lyric is a string (empty = melisma continuing the previous character). Absolutely positioned in seconds; the tool zeroes each phrase before sending it to the engine. For a named song with no recording, write the melody from a real score and say which source; never paste an ears score here — pass earsJob. Pass either notes or earsJob, never both.',
+        description: 'Direct notes in singing order. Pass notes or earsJob, never both. Rest: [startSec,durSec,null,""]. Continued syllable: [startSec,durSec,midi,""].',
         items: {
           type: 'array',
           items: { oneOf: [{ type: 'number' }, { type: 'string' }, { type: 'null' }] },
@@ -125,11 +123,11 @@ export const singToolDefinition = finalizeTool({
       },
       earsJob: {
         type: 'string',
-        description: 'Name of a finished anyaudio_ears job under <workspace>/.anyaudio/ears/<name> (e.g. "danyuanrenchangjiu"). The tool reads score.json + report.json from that job, keeps every note\'s original start/dur/pitch/sustain, assembles the real phrases with explicit rests, and skips a lyric-less interlude. When the person supplied their own recording, that job\'s score is that performance, not a stand-in. Mutually exclusive with notes. Only job folder names are accepted (no paths, no ..).',
+        description: 'Folder name of a completed anyaudio_ears score under .anyaudio/ears/ in this workspace. No paths or .. segments. Uses the recorded phrase breaks and skips lyric-less interludes.',
       },
       lyricEdits: {
         type: 'array',
-        description: 'Lyric review when earsJob is used: [{index, lyric}] with index = 0-based note index in that job\'s score.json. Only the lyric of that note changes; timing, pitch, sustains and the ears job on disk are untouched. Each change needs evidence from the transcript, the supplied lyric line or the report\'s missing/flags, must stay inside that note\'s phrase, and must not guess a character, add a note or cross a phrase boundary. Unresolved doubts stay as doubts in the reply; a supplied lyrics string is not automatically the correction. There is no fixed count limit (a Chinese song may need many homophone fixes), but each note appears at most once and every index must exist. Do not use this to rewrite a whole song.',
+        description: 'Only with earsJob. Pass [{index, lyric}] using original score indices. Each index must exist and occur at most once. Only the lyric changes.',
         items: {
           type: 'object',
           properties: {

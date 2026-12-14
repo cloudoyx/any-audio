@@ -490,14 +490,8 @@ async function runRender(workspaceRoot, args, exec) {
 export const projectToolDefinition = finalizeTool({
   name: 'anyaudio_project',
   description:
-    'Read and write a clip bay project (multi-track timeline). Use it to build a project from material you generated: ' +
-    'mode "create" makes one in this workspace, mode "add_material" moves a generated file into the project, registers it ' +
-    'and places a clip on a track (creating the track if it does not exist). mode "read" returns the whole arrangement so ' +
-    'you can see what is where before changing it; mode "update" edits tracks and clips by their stable ids; mode "render" ' +
-    'mixes the project down to a WAV, MP3 or MP4. ' +
-    `Every write is validated against the hard limits (${LIMITS.tracks} tracks, ${LIMITS.durationSec / 60} minutes) and appends a history entry ` +
-    'so the person can see what changed. When the person asks you to redo a range, change only the clips inside that range and ' +
-    'leave the other tracks untouched.',
+    'Manage a multitrack project. "create" returns projectId. "add_material" imports an external file and places its clip. Generated clips already in the project need no second import. "read" returns the arrangement, material levels and stable identifiers. "update" edits by identifier. Tracks group clips, while gain, pan, fades and effects belong to clips. "render" exports WAV or MP3, or MP4 when video is attached. ' +
+    `Limits: ${LIMITS.tracks} tracks and ${LIMITS.durationSec / 60} minutes. Writes are validated and recorded in project history.`,
   parameters: {
     type: 'object',
     properties: {
@@ -595,14 +589,7 @@ export const projectToolDefinition = finalizeTool({
           // want to move — one per stem, one per voice, one per ambience/foley
           // family — not one per file.
           'Put each instrument stem on its own track, keep every line of one voice on a single narration track (a second voice gets a second track), and keep ambience apart from foley. Do not open a track per sentence.',
-          // The pointer has to arrive here, not only in the system prompt. The
-          // session this came from never loaded the skill at all: `skill` was
-          // called zero times, so every rule that lived only in
-          // `anyaudio-clipbay.md` — frozen snapshots, "only the range that was
-          // asked about", no hand-rolled ffmpeg — was invisible to it. A file
-          // listed in the catalog does not tell an agent when to open it; a line
-          // in the reply it is reading right now does.
-          'Before laying out tracks or editing this project, load the "anyaudio-clipbay" skill — it carries the placement rules, how to change one range without touching the rest, and how a finished file is meant to be produced.',
+          'See the "anyaudio" skill for placement and editing. Read before changes and never modify unrelated clips.',
           // The one sentence that has to arrive with the project itself: a
           // material is measured when it lands, and rebalancing is a clip field,
           // not a second render (improvement plan 03, I-42).

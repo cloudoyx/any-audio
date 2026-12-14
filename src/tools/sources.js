@@ -146,9 +146,8 @@ function formatWriteHint(entry, kind) {
 export const sourcesToolDefinition = finalizeTool({
   name: 'anyaudio_sources',
   description:
-    'Inspect and manage the sound sources used by anyaudio_music and anyaudio_sfx. Actions: "list" (every connected source — SoundFont banks and VST3 instruments — with its 1-10 instrument-family scores, measured range, and the timbres it offers, each with the exact score field to write), "install" (download a recommended bank or copy a .sf2/.sf3/.dls from disk into the shared library), "use" (choose the bank drum kits come from), "instruments" (GM alias reference — the names this plugin understands; not the list of available timbres, use "list" for that), "presets" (list one source\'s timbres — a SoundFont bank or a VST3 instrument — each with the exact score field to write), "kinds" (what source types exist, including planned ones such as sample packs and narration voices). ' +
-    'The font library is shared by every project and agent session on this machine, so a bank installed once is available everywhere. ' +
-    'Run "install" once if anyaudio_music reports that no SoundFont is installed. Custom banks are supported: pass "fromPath" to a local file or "url" to a direct download. Each track in a score names its source and timbre explicitly — the list action gives the exact field to write — and different tracks may use different sources. Drum kits always come from the default bank.',
+    'List and manage installed instrument sources shared across projects. "list" returns connected SoundFont banks and VST3 instruments, their family scores, measured ranges, timbres and exact score fields. "presets" lists patches for one source. "instruments" lists GM aliases independent of installation. "kinds" includes planned categories, which may be unavailable. ' +
+    '"use" selects the default bank for drums. "install" changes the shared library by downloading a recommended bank or URL or copying a local .sf2, .sf3 or .dls from fromPath. Require explicit approval for installation. Use returned source ids and patch fields in instrumental scores.',
   parameters: {
     type: 'object',
     properties: {

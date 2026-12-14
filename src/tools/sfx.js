@@ -621,18 +621,8 @@ function renderText(args, value) {
 export const sfxToolDefinition = finalizeTool({
   name: 'anyaudio_sfx',
   description:
-    'Add sound effects to a clip bay project, so the person can open, hear and move them. ' +
-    'Three sources, in this order: ' +
-    '① the installed sound library — {sound:"门-木门-敲门-三下-中等"}; run action:"catalog" to see the names of the priority packs, and action:"search" to find one in the others; ' +
-    '② online CC0 — when the library has nothing, action:"search" also looks at Freesound and returns {sound:"freesound/<id>"} plus the previewUrl to pass back; that site is English, so search it with English words (spaceship landing, not 飞船降落); ' +
-    '③ SoundFont presets — {preset:"rain"} or {preset:"gun-shot"} (birds, seashore, wind, door, car, applause, explosion …); ' +
-    '④ procedural generators — {type:"wind"} etc. (wind, rain, water, fire, birds, footsteps, stones, whoosh, impact, bell, gong, drum, riser, heartbeat, thunder). ' +
-    'One name is one recording, and it may already contain several hits: 门-木门-敲门-三下 is three knocks. To make a sound denser or longer, place several clips offset in time — do not look for a "five knocks" entry, the library has none and should not. ' +
-    'You decide how each clip is used: trim it with inSec/outSec, overlap two clips with fades, set gainDb and pan. The tool never splits a recording on its own (detecting hits is unreliable), but it does exactly what you ask. ' +
-    'Every effect becomes its own clip; the clips are placed on the project timeline as they are created — pass startSec to say where, or leave it out and each effect follows the previous one on its own track. ' +
-    'It needs projectId; a copy of every file is kept under the project folder. ' +
-    'Music itself comes from anyaudio_music; narration from anyaudio_tts. ' +
-    'Every effect stays an editable clip: this tool never bakes effects together, and there is no flat-bed mode.',
+    'Find, inspect or place sound effects. "catalog" lists priority sound names and synthesis options. "search" looks up local names and can fall back to Freesound CC0 using English queries. "inspect" returns sound details including peak position. Use the exact sound name, or freesound/<id> with its previewUrl. SoundFont effects use preset and procedural generators use type. ' +
+    'Omit action to place items in projectId. Each item becomes one editable clip. One name is one recording and can contain multiple hits. The tool never splits a recording on its own. Trim it with inSec/outSec, set gainDb, pan and fades, or place several clips offset using startSec. Without startSec each follows the previous clip on its track. Files are copied into the project.',
   parameters: {
     type: 'object',
     properties: {

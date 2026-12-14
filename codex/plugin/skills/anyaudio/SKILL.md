@@ -14,7 +14,7 @@ description: AnyAudio 音频工作台的总入口。任何配音、编曲/配乐
 - 素材：`anyaudio_sources`（已安装的音源 / VST3 / 音效包）
 - 入口：`anyaudio_open_editor`（剪辑台）、`anyaudio_settings`（配置页）
 
-编曲与剪辑台的写法看同目录下的 `anyaudio-scoring` 和 `anyaudio-clipbay` 两份方法论，不要凭感觉写乐谱。
+以下为本平台的环境、安装与交付约定。制作方法见后面的《AnyAudio 音频创作与编辑指南》。只使用当前工具清单中可用的能力。
 
 ## 第一步永远是看环境
 

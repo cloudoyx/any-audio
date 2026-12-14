@@ -1,8 +1,8 @@
-// Agent-facing guidance for anyaudio_sing: the description must keep the
-// supplied recording ahead of a web score, the real-score lookup for a named
-// song, and the lyric-only review rules.
+// Singing inputs and outputs are tool contracts. The shared guide owns cover decisions.
 import assert from 'node:assert/strict'
 import { singToolDefinition } from '../src/tools/sing.js'
+import { readFileSync } from 'node:fs'
+const guide = readFileSync(new URL('../src/skills/anyaudio.md', import.meta.url), 'utf8')
 
 const singText = [singToolDefinition.description, ...Object.values(singToolDefinition.parameters.properties).map((p) => p.description ?? '')].join('\n')
 
@@ -19,22 +19,20 @@ function test(name, run) {
   }
 }
 
-test('sing description keeps recording, score lookup and review apart', () => {
-  assert.match(singText, /supplied their own recording[^.]*recording is the performance/i, 'a supplied recording wins')
-  assert.match(singText, /look up its real score first/i, 'a named song without a recording gets a real score')
-  assert.match(singText, /do not replace it with a web score/i, 'a recording is not overwritten by a web score')
-  assert.match(singText, /needs evidence/i, 'review changes need evidence')
-  assert.match(singText, /never pitch, start, duration or sustains/i, 'review is lyric-only')
-  assert.match(singText, /guessed character/i, 'guessing is refused')
-  assert.match(singText, /unresolved doubts/i, 'doubts stay visible')
-  assert.match(singText, /lyrics string is not automatically the correction/i, 'lyrics are not a correction by themselves')
+test('sing accepts notes or a score reference without prescribing a cover mix', () => {
+  assert.match(singText, /either notes or earsJob/i)
+  assert.match(singText, /editable score/)
+  assert.match(singText, /zero-based note index/)
+  assert.match(singText, /pitch, timing, phrase boundaries and sustains/)
+  assert.doesNotMatch(singText, /backing|auto-gain|look up|render peak/i)
 })
 
-test('sing description states the accepted cover mix', () => {
-  assert.match(singText, /original backing at its original start/i, 'the backing starts where it started')
-  assert.match(singText, /import default gain/i, 'no extra fader is invented')
-  assert.match(singText, /no auto-gain, no fades/i, 'import does not normalise or fade')
-  assert.match(singText, /check the render peak/i, 'the peak is checked, not re-normalised')
+test('cover choices and delivery belong to the shared guide', () => {
+  for (const rule of [
+    /以录音为准/, /先查真实曲谱/, /不要手抄整首音符/, /复核依据/, /没有合适音位/,
+    /伴奏和新主唱都从工程零点对齐/, /两轨保持默认 0 dB/, /静音轨/,
+    /fadeOutSec` 留 0/, /第一次 `render`.*−1\.5 dBFS/, /核对实际峰值/, /避免重复归一化/
+  ]) assert.match(guide, rule)
 })
 
 console.log(`\n${passed}/${passed + failed} passed`)

@@ -225,15 +225,10 @@ function failureMessage({ error, status, outDir, workspaceRoot, separated, vocal
 export const earsToolDefinition = finalizeTool({
   name: 'anyaudio_ears',
   description:
-    'Analyse local audio. Users only need to say the wish. Use their recording and choose tasks by content and goal. ' +
-    'For a cover or vocal score from a mixed song, run all three (separate + transcribe + score). For a dry vocal use transcribe + score. Dialogue, audiobook or timed words → transcribe only. For stems alone use separate. ' +
-    'Pass language:"zh" for Chinese or "en" for English, "auto" only if unknown. Chinese is read by FunASR and English by Whisper Medium. Report the engine that actually read the words if relevant. A leftover Whisper small is a compatibility fallback. Recommend upgrading only when the old small ran. ' +
-    'For missing components, name the required item in Settings → AnyAudio → 耳朵 and let the user install it. Never download models or run substitute scripts. ' +
-    'For covers keep the default output folder. From a mix confirm analysis used the separated vocal. Retry the same input with retry.outDir as outDir to reuse verified stems. If separation failed, resolve it before scoring. ' +
-    'Use the handoff as review evidence for homophones, phrase starts and missing words. Supplied lyrics can fill in for missing transcription with estimated timing. A lyrics string is not automatically the correction. ' +
-    'Create or reuse an anyaudio_project project. Pass earsJob straight to anyaudio_sing with projectId and the requested voicebank. This preserves phrases and saves an editable score. Never copy the note list or import a rendered substitute. ' +
-    'Use lyricEdits only for supported corrections within the phrase, never pitch, start, duration or sustains. With no free note, leave a missing word as a doubt. Report unresolved words and flags. ' +
-    'For unchanged backing add backing.wav once on a separate track at zero. Keep the original vocal out of the mix.',
+    'Analyse local audio. Choose tasks independently or combine them in order: separate (vocal and backing stems), transcribe (timed words), score (vocal notes with lyrics, phrase boundaries and alignment flags). Results are local files and timing data. No project or voicebank is required. ' +
+    'For a vocal score from a mixed song run all three. For a dry vocal use transcribe + score. For dialogue or timed words use transcribe only. For stems alone use separate. ' +
+    'Use language:"zh" for Chinese or "en" for English, "auto" if unknown. Chinese is read by FunASR and English by Whisper Medium. A leftover Whisper small is a compatibility fallback. The result identifies the engine that actually read the words. The upgrade hint applies only when the old small ran. ' +
+    'Default workspace jobs return product paths and, for a score, earsJob and a compact handoff with note ranges, unmatched words and warnings. The reference is accepted by anyaudio_sing. Check analysis for the actual signal used. To retry the same input pass retry.outDir as outDir. Missing components are named under Settings → AnyAudio → 耳朵. Never download models yourself.',
   parameters: {
     type: 'object',
     properties: {
@@ -245,12 +240,8 @@ export const earsToolDefinition = finalizeTool({
         type: 'array',
         items: { type: 'string', enum: EARS_TASKS },
         description:
-          'What to do, in the fixed order separate → transcribe → score. ' +
-          'A mixed song: all three for a cover, separate alone for stems. A dry vocal: transcribe + score, no separate. ' +
-          'Dialogue, audiobook or words only: transcribe. separate: vocal/backing stems. ' +
-          'transcribe: timed words (Chinese FunASR, English Whisper Medium; old Whisper small is a compatibility fallback). ' +
-          'score: notes with lyrics attached (needs transcribe output; it runs transcription itself when tasks only lists score). ' +
-          'Default: all three.',
+          'Default: all three in order. For a mixed song select separate alone for stems or all three for a vocal score. ' +
+          'A dry vocal needs transcribe + score. Dialogue needs transcribe only. Selecting score alone runs transcription as needed.',
       },
       language: {
         type: 'string',
@@ -340,7 +331,7 @@ export const earsToolDefinition = finalizeTool({
           oneOf: [{ type: 'object' }, { type: 'null' }],
           description:
             'Compact score handoff and review evidence: note/phrase counts, per-phrase note index ranges with text, words that found no note, ' +
-            'flags and the engine\'s own review operations. No full note list; pass earsJob to anyaudio_sing instead of copying notes.',
+            'flags and automatic review operations. The reference preserves the source score without copying notes.',
         },
         warnings: { type: 'array', items: { type: 'string' } },
         analysis: {
@@ -401,7 +392,7 @@ export const earsToolDefinition = finalizeTool({
       if (value.products?.words) lines.push(`听写：${value.wordCount ?? 0} 个词 → ${value.products.words}`)
       if (value.products?.score) lines.push(`谱面文件：${value.products.score}`)
       if (value.earsJob) {
-        lines.push(`交接：anyaudio_sing 传 earsJob="${value.earsJob}"，不要手抄 ${value.handoff?.notes ?? 0} 个音`)
+        lines.push(`谱面引用 earsJob="${value.earsJob}"，共 ${value.handoff?.notes ?? 0} 个音。如需演唱，anyaudio_sing 可直接引用，不要手抄音符。`)
         if (value.handoff?.phrases_detail?.length) {
           const ranges = value.handoff.phrases_detail.slice(0, 30).map((p) => `${p.index}:${p.from}-${p.to}`)
           lines.push(`分句与音符下标：${ranges.join('，')}${value.handoff.phrases_detail.length > 30 ? ' …' : ''}`)
@@ -588,7 +579,7 @@ export const earsToolDefinition = finalizeTool({
       // Only filled when no reference can be made (custom outDir outside the workspace ears folder).
       notes: handoff ? [] : singingNotes,
       notesNote: handoff
-        ? `交接：anyaudio_sing 传 earsJob="${handoff.earsJob}"（要改词只传 lyricEdits），不要手抄 ${handoff.notes} 个音。`
+        ? `谱面引用 earsJob="${handoff.earsJob}"，共 ${handoff.notes} 个音，可用于 anyaudio_sing。`
         : products.score
           ? `谱面文件：${relative(products.score)}；可直接把 notes 传给 anyaudio_sing。`
           : undefined,
