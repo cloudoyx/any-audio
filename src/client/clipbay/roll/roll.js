@@ -166,6 +166,7 @@ export function SingRoll({
   trackName = '',
   item,
   update,
+  applyMaterial,
   refreshMaterials,
   onClose,
   embedded = false,
@@ -920,13 +921,17 @@ export function SingRoll({
         return
       }
       const material = result.material
-      if (typeof update === 'function' && item?.id) {
+      const label = (current.notes.map((note) => note.lyric).join('') || item?.label || material.id).slice(0, 24)
+      if (typeof applyMaterial === 'function' && item?.id) {
+        // 走剪辑台自己的 onEdit：与普通剪辑共用撤销、自动保存和脏标记。
+        applyMaterial(material.id, { label })
+      } else if (typeof update === 'function' && item?.id) {
         update((draft) => {
           const track = (draft.tracks ?? []).find((entry) => entry.id === trackId)
           const clip = track?.items?.find((entry) => entry.id === item.id)
           if (clip) {
             clip.material = material.id
-            clip.label = (current.notes.map((note) => note.lyric).join('') || clip.label).slice(0, 24)
+            clip.label = label
           }
           return draft
         }, '改谱后只替换所选演唱片段')
@@ -961,7 +966,7 @@ export function SingRoll({
     } catch (error) {
       setApplyState({ status: 'error', error: error.message })
     }
-  }, [dirty, applyState.status, stopPlaying, root, projectId, update, item?.id, trackId, refreshMaterials, onClose, showNotice, setEditor])
+  }, [dirty, applyState.status, stopPlaying, root, projectId, update, applyMaterial, item?.id, item?.label, trackId, refreshMaterials, onClose, showNotice, setEditor])
 
   const discardChanges = useCallback(async () => {
     const current = editorRef.current

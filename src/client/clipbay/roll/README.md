@@ -15,31 +15,43 @@
 | `roll.js` | 覆盖式界面与试听运输（三种模式、含伴奏、撤销、歌词、应用） |
 | `index.js` | 面板挂载入口：`canEditSingMaterial` / `rollTargetFor` / `SingRollEntryButton` / `SingRoll` |
 
-## 面板接线
+## 面板接线（剪辑台已有 `roll-hook.js` 挂点）
 
 ```js
-import { SingRoll, SingRollEntryButton, rollTargetFor } from './roll/index.js'
+import { SingRoll } from './roll/index.js'
+import { rollPropsFromOpen } from './roll/hook-props.js'
+import { registerPianoRoll } from './roll-hook.js'
 
-const target = rollTargetFor(project, selection)
-// 轨头（timeline.js 的 TrackHead 里，素材 kind === 'sing' 时）：
-h(SingRollEntryButton, { material, onOpen: () => setRolling(target) })
+// 插件加载时注册；没有实现时轨头不会出现「改谱」。
+registerPianoRoll({
+  open(context) {
+    const props = rollPropsFromOpen(context, { onClose: () => setRolling(null) })
+    if (props) setRolling(props)
+  },
+})
 
 // 面板容器内（需 position: relative）：
-rolling && h(SingRoll, {
-  root, projectId, project, materials,
-  trackId: rolling.track.id,
-  trackName: rolling.track.name,
-  item: rolling.item,
-  update,                 // useProject 的 update(mutator, note)
-  refreshMaterials,       // 应用后重新读 index.json
-  onClose: () => setRolling(null),
-  embedded: true,
-})
+rolling && h(SingRoll, { ...rolling, embedded: true, onClose: () => setRolling(null) })
 ```
 
-应用修改时，卷帘窗调用 `update(...)` 把**所选片段**的 `material` 换成新素材，并记一条
-「改谱后只替换所选演唱片段」的撤销记录；不写别处、不动其他片段。原素材留在素材索引里，
-撤销即恢复。
+`rollPropsFromOpen` 已经处理「优先选中片段，其次播放线下的片段」并把上下文转成
+props。应用修改时调用 `onEdit({ kind: 'clip-material', trackId, itemId, materialId, label })`；
+面板只需在自己的编辑分发里加一个 case（`roll/material-edit.js` 提供纯函数）：
+
+```js
+case 'clip-material':
+  result = setClipMaterial(project, {
+    trackId, itemId, materialId: request.materialId, label: request.label,
+  })
+  break
+```
+
+这条 case 只换**所选片段**的素材与标签，位置、入出点、增益、效果和撤销都不动；
+其他片段、其他轨道和原素材保持不变。应用后请重新读取素材索引（`refreshMaterials`），
+新片段的波形才会立刻出现。
+
+若宿主愿意把 `useProject` 的 `update(mutator, note)` 一并传进 `open` 上下文，
+`rollPropsFromOpen` 会自动使用它，连上面的 case 都不需要。
 
 另外两个可选接线：
 
