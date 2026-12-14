@@ -133,7 +133,9 @@ export function defaultManifest() {
       runtimeMb: mb(runtime.bytes),
       pipMb: 140,
       estimated: true,
-    },
+      // What the base actually installs, so the settings page (and the tests)
+     },
+    pipPackages: PIP_SPECS,
     components: [
       { id: 'separate', mb: mb(sum(separate)), files: separate },
       { id: 'transcribe', mb: mb(sum(transcribe)), files: transcribe },

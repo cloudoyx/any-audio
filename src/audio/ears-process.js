@@ -13,9 +13,10 @@
  * task and reads the same output directory.
  */
 import { spawn } from 'node:child_process'
+import { spawnSync } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
 import { mkdir, mkdtemp, open, rm, writeFile } from 'node:fs/promises'
-import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
+import { basename, dirname, extname, isAbsolute, join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { earsPaths, earsPython, earsRoot } from './ears-install.js'
@@ -25,6 +26,23 @@ const DEFAULT_WORKER = resolve(here, '..', '..', 'engine', 'ears_worker.py')
 
 export const EARS_TASKS = ['separate', 'transcribe', 'score']
 const DEFAULT_TIMEOUT_MS = 45 * 60 * 1000
+// Formats the analysis can read without a converter. Everything else goes
+// through ffmpeg, which the ears environment deliberately does NOT install: the
+// plugin reuses the ffmpeg already on the machine.
+const NATIVE_FORMATS = new Set(['.wav', '.flac'])
+
+function canRun(command) {
+  if (!command) return false
+  if (looksLikePath(command)) return existsSync(command)
+  // No pipes on purpose: a captured stdio can be refused by the host sandbox,
+  // and this is only a yes/no question.
+  try {
+    const result = spawnSync(command, ['-version'], { windowsHide: true, stdio: 'ignore' })
+    return result.status === 0
+  } catch {
+    return false
+  }
+}
 
 export class EarsError extends Error {
   constructor(message, { code = 'EARS_ERROR', component, hint } = {}) {
@@ -83,6 +101,18 @@ export async function runEarsJob(options = {}) {
   const tasks = (options.tasks ?? EARS_TASKS).filter((task) => EARS_TASKS.includes(task))
   if (tasks.length === 0) throw new EarsError('no task selected', { code: 'BAD_TASKS' })
 
+  // A compressed input needs a converter, and the ears environment does not
+  // install one — so say that here, in words, instead of failing deep inside the
+  // worker with a Python traceback about a missing executable.
+  const ffmpeg = options.ffmpeg ?? process.env.ANYAUDIO_FFMPEG ?? 'ffmpeg'
+  if (!NATIVE_FORMATS.has(extname(source).toLowerCase()) && !canRun(ffmpeg)) {
+    throw new EarsError(
+      `this input (${extname(source) || 'unknown format'}) needs ffmpeg, which was not found. ` +
+      'Install ffmpeg (or point ANYAUDIO_FFMPEG at it), or convert the file to WAV first.',
+      { code: 'FFMPEG_MISSING', hint: 'install ffmpeg, or convert the audio to WAV' },
+    )
+  }
+
   const outDir = options.outDir
     ? (isAbsolute(options.outDir) ? options.outDir : resolve(options.workspaceRoot ?? process.cwd(), options.outDir))
     : join(options.workspaceRoot ?? process.cwd(), '.anyaudio', 'ears', `${basename(source).replace(/\.[^.]+$/, '')}-${Date.now()}`)
@@ -133,7 +163,7 @@ export async function runEarsJob(options = {}) {
     triple: Boolean(options.triple),
     pitch: options.pitch !== false,
     threads: Number(options.threads ?? 4),
-    ffmpeg: options.ffmpeg ?? process.env.ANYAUDIO_FFMPEG ?? 'ffmpeg',
+    ffmpeg,
     uvr: effective.uvr,
     whisper: effective.whisper,
     game: effective.game,

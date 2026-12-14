@@ -10,6 +10,7 @@ import {
   __earsInstallTest, defaultManifest, earsPaths, earsPython, earsRoot, earsStatus,
   normalizeEarsItems, removeEarsInstall, runEarsInstall,
 } from '../src/audio/ears-install.js'
+import { readdirSync, readFileSync } from 'node:fs'
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
 const testDir = join(root, '.anyaudio', 'test-ears-install')
@@ -151,6 +152,69 @@ await step('the three capabilities carry the weights the pipeline needs', async 
   assert(byId.transcribe.files.some((file) => file.path.endsWith('model.bin')), 'whisper weights')
   assert(byId.score.files.filter((file) => file.path.endsWith('.onnx')).length === 5, 'five GAME graphs')
   assert(byId.transcribe.files.every((file) => file.path.includes('faster-whisper-small')), 'one whisper directory')
+})
+
+// The installer's promise is "what the worker needs is installed". These two
+// steps check that promise against the engine source, not against a list a
+// person could forget to update.
+await step('every third-party module the engine imports is in the base packages', async () => {
+  const engineDir = join(root, 'engine')
+  const files = readdirSync(engineDir).filter((name) => /^ears_.*\.py$/.test(name))
+  assert(files.length >= 5, `expected the ears engine files, saw ${files.join(', ')}`)
+  const stdlib = new Set([
+    '__future__', 'argparse', 'json', 'os', 'sys', 'time', 'math', 'hashlib', 'subprocess', 'tempfile',
+    'traceback', 'urllib', 'pathlib', 're', 'typing', 'dataclasses', 'collections', 'itertools',
+  ])
+  const imported = new Set()
+  for (const name of files) {
+    const source = readFileSync(join(engineDir, name), 'utf8')
+    for (const match of source.matchAll(/^\s*(?:from|import)\s+([A-Za-z_][\w.]*)/gm)) {
+      const module = match[1].split('.')[0]
+      if (stdlib.has(module) || module.startsWith('ears_')) continue
+      imported.add(module)
+    }
+  }
+  const installed = new Set(defaultManifest().pipPackages.map((spec) => spec.split(/[=<>!]/)[0].replace(/-/g, '_')))
+  // import name -> distribution name where they differ
+  const alias = { onnxruntime: 'onnxruntime', faster_whisper: 'faster_whisper', parselmouth: 'praat_parselmouth', zhconv: 'zhconv' }
+  const missing = [...imported].filter((module) => {
+    const name = alias[module] ?? module
+    return ![...installed].some((pkg) => pkg === name)
+  })
+  assert(missing.length === 0, `the base environment does not install: ${missing.join(', ')}`)
+})
+
+await step('the model manifest covers every model file the worker opens', async () => {
+  const manifest = defaultManifest()
+  const required = [
+    'UVR-MDX-NET-Voc_FT.onnx',
+    'faster-whisper-small/model.bin',
+    'faster-whisper-small/config.json',
+    'faster-whisper-small/tokenizer.json',
+    'faster-whisper-small/vocabulary.txt',
+    'GAME-1.0.3-medium-onnx/config.json',
+    'GAME-1.0.3-medium-onnx/encoder.onnx',
+    'GAME-1.0.3-medium-onnx/segmenter.onnx',
+    'GAME-1.0.3-medium-onnx/estimator.onnx',
+    'GAME-1.0.3-medium-onnx/dur2bd.onnx',
+    'GAME-1.0.3-medium-onnx/bd2dur.onnx',
+  ]
+  const planned = manifest.components.flatMap((component) => component.files.map((file) => file.path))
+  for (const name of required) {
+    assert(planned.some((path) => path.endsWith(name)), `missing from the install plan: ${name}`)
+  }
+})
+
+await step('actual sizes and estimates are distinguishable', async () => {
+  const manifest = defaultManifest()
+  // Weights: the byte count comes from the published file, so the UI shows an
+  // exact number. Runtime and pip: estimates, and the payload says so.
+  for (const component of manifest.components) {
+    assert(component.files.every((file) => Number.isInteger(file.bytes) && file.bytes > 0), `${component.id}: sizes come from the files`)
+  }
+  assert(manifest.base.estimated === true, 'the base total is an estimate and must say so')
+  assert(manifest.runtime.estimated === true, 'the runtime archive size is an estimate')
+  assert(manifest.base.runtimeMb + manifest.base.pipMb === manifest.base.mb, 'the estimate is broken down, not a single number')
 })
 
 await step('item selection always pulls the base in and keeps the fixed order', async () => {

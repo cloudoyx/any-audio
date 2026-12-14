@@ -80,6 +80,34 @@ await step('a missing input is reported before anything runs', async () => {
   assert(error.code === 'INPUT_NOT_FOUND', `expected INPUT_NOT_FOUND, got ${error.code}`)
 })
 
+await step('a compressed input without ffmpeg is refused in words, not a traceback', async () => {
+  const compressed = join(testDir, 'song.mp3')
+  await writeFile(compressed, Buffer.from('ID3-not-really-mp3'))
+  let error = null
+  try {
+    await runEarsJob(inject({
+      input: compressed,
+      outDir: join(testDir, 'job-ffmpeg'),
+      tasks: ['transcribe'],
+      ffmpeg: join(testDir, 'no-such-ffmpeg.exe'),
+    }))
+  } catch (caught) {
+    error = caught
+  }
+  assert(error && error.code === 'FFMPEG_MISSING', `expected FFMPEG_MISSING, got ${error?.code}`)
+  assert(/ffmpeg/i.test(error.message) && /WAV/i.test(error.message), 'the message names the fix')
+})
+
+await step('a WAV input needs no converter at all', async () => {
+  const result = await runEarsJob(inject({
+    input: source,
+    outDir: join(testDir, 'job-wav'),
+    tasks: ['transcribe'],
+    ffmpeg: join(testDir, 'no-such-ffmpeg.exe'),
+  }))
+  assert(result.ok, 'a native wav goes straight to the worker')
+})
+
 await step('a missing capability names the install item', async () => {
   let error = null
   try {
