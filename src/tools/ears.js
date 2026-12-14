@@ -97,6 +97,9 @@ function transcribeSummary(result) {
   if (!info || typeof info !== 'object' || !info.engine) return null
   const legacySmall = info.compliant === false || info.engine === 'faster-whisper-small'
   const wordsState = result?.reuse?.words
+  // A missing reuse state is "not recorded", not "fresh": the answer must not
+  // turn an old transcript into this run's dictation.
+  const fresh = wordsState === 'fresh'
   const reused = typeof wordsState === 'string'
     && !['fresh', 'estimated', 'absent', 'none', 'stale'].includes(wordsState)
   const language = info.language === 'zh' || info.language === 'en' ? info.language : null
@@ -109,7 +112,9 @@ function transcribeSummary(result) {
   const message = legacySmall
     ? reused
       ? `这次沿用的听写来自兼容小模型（Whisper small），不是正式配置；要更准请到设置页 AnyAudio → 耳朵 装「${item}」后重跑听写。`
-      : `这次听写用的是兼容小模型（Whisper small），不是正式配置；要更准请到设置页 AnyAudio → 耳朵 装「${item}」。`
+      : fresh
+        ? `这次听写用的是兼容小模型（Whisper small），不是正式配置；要更准请到设置页 AnyAudio → 耳朵 装「${item}」。`
+        : `这次记录里的听写来自兼容小模型（Whisper small），不是正式配置；要更准请到设置页 AnyAudio → 耳朵 装「${item}」。`
     : undefined
   return {
     engine: String(info.engine),
@@ -117,6 +122,7 @@ function transcribeSummary(result) {
     language,
     accepted: !legacySmall,
     legacySmall,
+    fresh,
     reused,
     reusedLegacy: legacySmall && reused,
     ...(info.note ? { note: String(info.note) } : {}),
@@ -316,7 +322,7 @@ export const earsToolDefinition = finalizeTool({
           type: 'object',
           description:
             'The engine that actually produced this job\'s words, taken from the run itself: engine id, label, language, accepted/legacySmall, ' +
-            'reused/reusedLegacy, and (only for the old small) a ready Chinese hint. Absent when no dictation ran and no stored engine record exists; ' +
+            'fresh/reused/reusedLegacy, and (only for the old small) a ready Chinese hint. Absent when no dictation ran and no stored engine record exists; ' +
             'never inferred from install state.',
           properties: {
             engine: { type: 'string' },
@@ -324,6 +330,7 @@ export const earsToolDefinition = finalizeTool({
             language: { oneOf: [{ type: 'string' }, { type: 'null' }] },
             accepted: { type: 'boolean' },
             legacySmall: { type: 'boolean' },
+            fresh: { type: 'boolean' },
             reused: { type: 'boolean' },
             reusedLegacy: { type: 'boolean' },
             note: { type: 'string' },
@@ -396,7 +403,10 @@ export const earsToolDefinition = finalizeTool({
         lines.push(`分析来源：${value.analysis.label}${how}`)
       }
       if (value.transcribe) {
-        lines.push(`听写引擎：${value.transcribe.label}${value.transcribe.reused ? '（沿用本任务已有听写）' : '（本次听写）'}`)
+        const when = value.transcribe.reused
+          ? '（沿用本任务已有听写）'
+          : value.transcribe.fresh ? '（本次听写）' : ''
+        lines.push(`听写引擎：${value.transcribe.label}${when}`)
         if (value.transcribe.message) lines.push(value.transcribe.message)
       }
       if (value.timings) {

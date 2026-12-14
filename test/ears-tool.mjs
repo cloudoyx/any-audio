@@ -339,6 +339,7 @@ await step('the engine that ran is reported, and an accepted dictation stays qui
   assert.equal(value.transcribe.label, '中文听写（FunASR）')
   assert.equal(value.transcribe.accepted, true)
   assert.equal(value.transcribe.legacySmall, false)
+  assert.equal(value.transcribe.fresh, true)
   assert.equal(value.transcribe.reused, false)
   assert.equal(value.transcribe.message, undefined, 'the accepted engine needs no install hint')
   const text = renderText(value)
@@ -353,6 +354,7 @@ await step('a legacy small dictation is named from the run, fresh or reused', as
   })
   assert.equal(fresh.legacySmall, true)
   assert.equal(fresh.accepted, false)
+  assert.equal(fresh.fresh, true)
   assert.equal(fresh.reused, false)
   assert.equal(fresh.reusedLegacy, false)
   assert.match(fresh.message, /兼容小模型/)
@@ -362,10 +364,21 @@ await step('a legacy small dictation is named from the run, fresh or reused', as
     transcribe: { engine: 'faster-whisper-small', language: 'en', compliant: false, note: '' },
     reuse: { words: 'verified' },
   })
+  assert.equal(reused.fresh, false)
   assert.equal(reused.reused, true)
   assert.equal(reused.reusedLegacy, true)
   assert.match(reused.message, /沿用/)
   assert.match(reused.message, /英文听写（Whisper Medium）/)
+
+  // An old record with an engine but no reuse marker says "the record", never
+  // that this run just transcribed it.
+  const unmarked = __earsToolTest.transcribeSummary({
+    transcribe: { engine: 'faster-whisper-small', language: 'zh', compliant: false, note: '' },
+  })
+  assert.equal(unmarked.fresh, false)
+  assert.equal(unmarked.reused, false)
+  assert.equal(unmarked.reusedLegacy, false)
+  assert.match(unmarked.message, /记录里的听写/)
 
   setEarsJobRunner(async () => fakeResult({
     transcribe: { engine: 'faster-whisper-small', language: 'zh', compliant: false, note: '' },
