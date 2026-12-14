@@ -307,6 +307,7 @@ export const singToolDefinition = finalizeTool({
             notes: phrase,
             out,
             maxSeconds,
+            ...(earsJob ? { method: 'ears' } : {}),
             ...(args.speaker ? { speaker: args.speaker } : {}),
           })
         } catch (error) {
@@ -321,7 +322,7 @@ export const singToolDefinition = finalizeTool({
         chunks.push({ start: plan.start, mono: chunk })
         const range = reference?.phraseRanges?.find((item) => Math.abs(item.start - plan.start) <= 1e-3) ?? null
         for (const item of Array.isArray(result.droppedWords) ? result.droppedWords : []) {
-          warnings.push(`第 ${index + 1} 句「${item.word}」声库查不到读音，只丢这个字、按延音唱，音的时间不变`)
+          warnings.push(`第 ${index + 1} 句「${item.word}」声库查不到读音：这一字按延音唱，谱面保留原词，音的时间不变`)
         }
         phraseInfo.push({
           index: index + 1,
@@ -350,11 +351,10 @@ export const singToolDefinition = finalizeTool({
     const merged = new Float32Array(totalFrames)
     for (const chunk of chunks) merged.set(chunk.mono, Math.round(chunk.start * sampleRate))
     const pcm = [merged]
-    // The engine already levels every phrase on its own (-6 dBFS peak). The only
-    // way the sum can leave full scale is phrases overlapping; converge that once
-    // and say so instead of normalising the phrases a second time.
+    // 耳朵来源的达标版已经把每句各自定到 -6 dBFS；只有句间重叠才可能过满刻度，
+    // 这里整体收敛一次并说出来，不再对每句做第二遍补偿。直创保持原行为。
     const summedPeak = peakOf(pcm)
-    if (summedPeak > 0.99) {
+    if (earsJob && summedPeak > 0.99) {
       const scale = 0.99 / summedPeak
       for (let i = 0; i < merged.length; i++) merged[i] *= scale
       warnings.push(`各句原位相加后峰值 ${toDb(summedPeak).toFixed(2)} dBFS，已整体收敛到 0.99（句间有重叠）`)
@@ -369,6 +369,7 @@ export const singToolDefinition = finalizeTool({
       notes: notes
         .filter((note) => note[2] !== null)
         .map(([start, dur, midi, lyric]) => ({ start, dur, midi, lyric })),
+      method: earsJob ? 'ears' : 'direct',
       phrases: plans.map((plan, index) => {
         const upper = index + 1 < plans.length ? plans[index + 1].start : Infinity
         const ends = notes
