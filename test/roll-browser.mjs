@@ -140,8 +140,9 @@ const bundle = await build({
       import { SingRoll } from './src/client/clipbay/roll/index.js'
       import { setLanguage } from './src/client/i18n.js'
       if (window.__ROLL_LANG === 'en') setLanguage('en')
-      const fixtureProject = ${JSON.stringify(project)}
-      const fixtureMaterials = ${JSON.stringify(materials)}
+      const fixture = window.__FIXTURE
+      const fixtureProject = fixture.project
+      const fixtureMaterials = fixture.materials
       window.__project = structuredClone(fixtureProject)
       window.__updateNotes = []
       window.__closed = null
@@ -156,9 +157,9 @@ const bundle = await build({
         projectId: 'prj_probe',
         project: fixtureProject,
         materials: fixtureMaterials,
-        trackId: 'trk_sing',
-        trackName: '主唱',
-        item: fixtureProject.tracks[0].items[0],
+        trackId: fixture.trackId,
+        trackName: fixture.trackName,
+        item: fixture.item,
         update,
         onMentionPayload: (payload) => { window.__mentioned = payload },
         refreshMaterials: async () => {},
@@ -182,6 +183,90 @@ const bundle = await build({
   logLevel: 'warning',
 })
 const script = bundle.outputFiles[0].text
+const defaultFixture = {
+  project,
+  materials,
+  trackId: 'trk_sing',
+  trackName: '主唱',
+  item: project.tracks[0].items[0],
+}
+/** Fixtures are injected before the bundle, so one build serves every page. */
+async function mountRoll(page, fixture = defaultFixture, extra = '') {
+  await page.addScriptTag({ content: `window.__FIXTURE = ${JSON.stringify(fixture)};${extra}` })
+  await page.addScriptTag({ content: script })
+}
+
+async function readView(page) {
+  return JSON.parse(await page.locator('[data-roll-view]').getAttribute('data-roll-view'))
+}
+
+async function readClock(page) {
+  const text = await page.locator('[data-roll-clock]').innerText()
+  const [minutes, seconds] = text.split(':')
+  return Number(minutes) * 60 + Number(seconds)
+}
+
+/**
+ * The x of the red playhead in one canvas, read from the real pixels. Used to
+ * prove the ruler, the waveform and the piano grid put the same second at the
+ * same place, rather than trusting the layout object that drew them.
+ */
+async function playheadX(page, selector) {
+  return page.evaluate((target) => {
+    const canvas = document.querySelector(target)
+    if (!canvas) return null
+    const context = canvas.getContext('2d')
+    const { width, height } = canvas
+    const pixels = context.getImageData(0, 0, width, height).data
+    const counts = new Array(width).fill(0)
+    for (let y = 0; y < height; y += 2) {
+      for (let x = 0; x < width; x++) {
+        const at = (y * width + x) * 4
+        const r = pixels[at]
+        const g = pixels[at + 1]
+        const b = pixels[at + 2]
+        if (r > 190 && g < 175 && b < 175 && Math.abs(g - b) < 45) counts[x]++
+      }
+    }
+    let best = -1
+    let bestCount = 0
+    for (let x = 0; x < width; x++) {
+      if (counts[x] > bestCount) { bestCount = counts[x]; best = x }
+    }
+    return bestCount > 2 ? { x: best, count: bestCount, width } : null
+  }, selector)
+}
+
+/**
+ * Put an analyser in front of every AudioContext destination, so the test reads
+ * the samples the browser actually renders instead of trusting a button state.
+ * The analyser passes straight through to the real destination.
+ */
+const AUDIO_TAP_SCRIPT = `(() => {
+  const proto = window.AudioContext && window.AudioContext.prototype
+  if (!proto) return
+  const base = Object.getPrototypeOf(proto)
+  const descriptor = Object.getOwnPropertyDescriptor(base, 'destination')
+  if (!descriptor || typeof descriptor.get !== 'function') return
+  window.__tap = { contexts: [] }
+  Object.defineProperty(proto, 'destination', {
+    configurable: true,
+    get() {
+      if (!this.__tapAnalyser) {
+        const analyser = this.createAnalyser()
+        analyser.fftSize = 8192
+        // 0 keeps each reading instantaneous: with the browser's default
+        // smoothing, a tone measured once stays visible for several calls and
+        // an accompaniment that has really stopped would still read as present.
+        analyser.smoothingTimeConstant = 0
+        analyser.connect(descriptor.get.call(this))
+        this.__tapAnalyser = analyser
+        window.__tap.contexts.push(this)
+      }
+      return this.__tapAnalyser
+    },
+  })
+})();`
 
 const browser = await chromium.launch({
   executablePath,
@@ -191,6 +276,10 @@ const browser = await chromium.launch({
 let passed = 0
 let failed = 0
 async function test(name, run) {
+  if (process.env.ROLL_ONLY && !name.includes(process.env.ROLL_ONLY)) {
+    console.log(`skip ${name}`)
+    return
+  }
   try {
     await run()
     passed++
@@ -286,7 +375,7 @@ try {
   // A base URL is what makes the component's relative /api requests testable;
   // about:blank has no origin and fetch() refuses them.
   await page.setContent('<!doctype html><base href="http://roll.test/"><meta charset="utf-8"><style>html,body{margin:0;height:100%;background:#15181e;color:#ecedf2} #root{position:relative;width:100%;height:675px;background:#15181e;color:#ecedf2;overflow:hidden}</style><div id="root"></div>')
-  await page.addScriptTag({ content: script })
+  await mountRoll(page)
   await page.waitForSelector('canvas')
 
   await test('the roll renders the saved score and waveform', async () => {
@@ -382,6 +471,34 @@ try {
     assert.equal(await field.inputValue(), '新')
   })
 
+  await test('a plain space types in the lyric box, works with an IME, and only plays outside it', async () => {
+    const field = page.locator('input[data-roll-lyric]').first()
+    await field.waitFor({ timeout: 3000 })
+    await field.click()
+    // Inside the box a space is a space (English lyrics and IME need it); it
+    // must not switch the transport.
+    await field.press('Space')
+    await page.waitForTimeout(100)
+    assert.ok((await field.inputValue()).endsWith(' '), 'the space reached the lyric')
+    assert.equal(await page.getByRole('button', { name: '播放', exact: true }).count(), 1, 'the space did not start playback')
+
+    // A composition session may contain anything; it must stay in the field and
+    // not be swallowed as a shortcut.
+    await field.evaluate((node) => node.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true })))
+    await page.keyboard.insertText('你好')
+    await field.evaluate((node) => node.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true })))
+    await page.waitForTimeout(100)
+    assert.ok((await field.inputValue()).includes('你好'), 'composed text is kept')
+    assert.equal(await page.getByRole('button', { name: '播放', exact: true }).count(), 1, 'composing did not start playback')
+
+    // Outside any field the same key is the transport, as promised.
+    await page.getByText('音符属性', { exact: true }).click()
+    await page.keyboard.press('Space')
+    await page.getByRole('button', { name: '暂停', exact: true }).waitFor({ timeout: 3000 })
+    await page.keyboard.press('Space')
+    await page.getByRole('button', { name: '播放', exact: true }).waitFor({ timeout: 3000 })
+  })
+
   await test('applying replaces only the selected clip and records one undoable edit', async () => {
     await page.getByRole('button', { name: '应用修改', exact: true }).click()
     await page.waitForFunction(() => window.__closed !== null, null, { timeout: 8000 })
@@ -412,7 +529,7 @@ try {
     light.on('pageerror', (error) => lightErrors.push(error.message))
     await light.route('**/api/dsh-any-audio/**', handleApi)
     await light.setContent('<!doctype html><base href="http://roll.test/"><meta charset="utf-8"><style>html,body{margin:0;height:100%;background:#ffffff;color:#1a1a1a} #root{position:relative;width:100%;height:675px;background:#ffffff;color:#1a1a1a;overflow:hidden}</style><div id="root"></div>')
-    await light.addScriptTag({ content: script })
+    await mountRoll(light)
     await light.getByText('3 个音').waitFor({ timeout: 5000 })
     const colors = await light.evaluate(() => {
       const overlay = document.querySelector('[data-roll-overlay]')
@@ -455,7 +572,7 @@ try {
       return handleApi(route)
     })
     await low.setContent('<!doctype html><base href="http://roll.test/"><meta charset="utf-8"><style>html,body{margin:0;height:100%;background:#15181e;color:#ecedf2} #root{position:relative;width:100%;height:675px;background:#15181e;color:#ecedf2;overflow:hidden}</style><div id="root"></div>')
-    await low.addScriptTag({ content: script })
+    await mountRoll(low)
     await low.getByText('2 个音').waitFor({ timeout: 5000 })
     const metrics = await low.evaluate(() => {
       const keys = [...document.querySelectorAll('[data-roll-key]')]
@@ -485,7 +602,7 @@ try {
     compact.setDefaultTimeout(8000)
     await compact.route('**/api/dsh-any-audio/**', handleApi)
     await compact.setContent('<!doctype html><base href="http://roll.test/"><meta charset="utf-8"><style>html,body{margin:0;height:100%;background:#15181e;color:#ecedf2} #root{position:relative;width:100%;height:460px;background:#15181e;color:#ecedf2;overflow:hidden}</style><div id="root"></div>')
-    await compact.addScriptTag({ content: script })
+    await mountRoll(compact)
     await compact.getByText('3 个音').waitFor({ timeout: 5000 })
     const metrics = await compact.evaluate(() => {
       const keys = [...document.querySelectorAll('[data-roll-key]')]
@@ -514,8 +631,7 @@ try {
     english.on('pageerror', (error) => englishErrors.push(error.message))
     await english.route('**/api/dsh-any-audio/**', handleApi)
     await english.setContent('<!doctype html><base href="http://roll.test/"><meta charset="utf-8"><style>html,body{margin:0;height:100%;background:#15181e;color:#ecedf2} #root{position:relative;width:100%;height:675px;background:#15181e;color:#ecedf2;overflow:hidden}</style><div id="root"></div>')
-    await english.addScriptTag({ content: "window.__ROLL_LANG = 'en'" })
-    await english.addScriptTag({ content: script })
+    await mountRoll(english, defaultFixture, "window.__ROLL_LANG = 'en'")
     await english.getByText('3 notes').waitFor({ timeout: 5000 })
     for (const label of ['Current take', 'Piano', 'Modified take', 'Apply changes', 'Undo', 'Redo', 'Add to chat']) {
       assert.ok(await english.getByRole('button', { name: label, exact: true }).count(), `missing English button: ${label}`)
@@ -579,7 +695,7 @@ try {
       return handleApi(route)
     })
     await recovery.setContent('<!doctype html><base href="http://roll.test/"><meta charset="utf-8"><style>html,body{margin:0;height:100%;background:#15181e;color:#ecedf2} #root{position:relative;width:100%;height:675px;background:#15181e;color:#ecedf2;overflow:hidden}</style><div id="root"></div>')
-    await recovery.addScriptTag({ content: script })
+    await mountRoll(recovery)
     await recovery.getByText('这段演唱没有可编辑的谱').waitFor({ timeout: 5000 })
     assert.equal(recoveryPosts, 0, 'opening the old take never runs Ears')
     const recoverButton = recovery.getByRole('button', { name: '恢复可编辑谱（估算）', exact: true })
@@ -593,6 +709,456 @@ try {
     assert.equal(await recovery.getByRole('button', { name: '应用修改', exact: true }).count(), 1)
     await recovery.locator('[data-roll-overlay]').screenshot({ path: join(root, 'test', 'out', 'roll-recover-after.png') })
     await recovery.close()
+  })
+
+  await test('a four-minute song opens with readable lyrics; zoom, fit, wheel and scroll stay aligned', async () => {
+    // Neutral syllables, not a real song's words: the fixture exists to make the
+    // canvas paint lyrics, and no song's transcription belongs in a test.
+    const lyricCycle = ['啊', '哦', '呃', '咿', '呜', '呀', '哎', '哟']
+    const longNotes = []
+    let at = 3
+    for (let index = 0; index < 420; index++) {
+      longNotes.push({
+        id: `n${index + 1}`,
+        start: Number(at.toFixed(3)),
+        dur: 0.4,
+        midi: 57 + ((index * 5) % 14),
+        lyric: lyricCycle[index % lyricCycle.length],
+      })
+      at += 0.52
+    }
+    const longScore = {
+      ...score, materialId: 'mat_long', durationSec: 240, notes: longNotes, phrases: [], legacy: null,
+    }
+    const longProject = {
+      ...project,
+      durationSec: 240,
+      tracks: [
+        {
+          id: 'trk_sing', name: '主唱', category: 'tts', muted: false, solo: false,
+          items: [{
+            id: 'itm_1', material: 'mat_long', startSec: 0, inSec: 0, outSec: 240,
+            gainDb: 0, pan: 0, fadeInSec: 0, fadeOutSec: 0, muted: false, label: '长曲', fx: [],
+          }],
+        },
+        {
+          id: 'trk_band', name: '伴奏', category: 'music', muted: false, solo: false,
+          items: [{
+            id: 'itm_2', material: 'mat_pad', startSec: 0, inSec: 0, outSec: 240,
+            gainDb: -6, pan: 0, fadeInSec: 0, fadeOutSec: 0, muted: false, label: '伴奏', fx: [],
+          }],
+        },
+      ],
+    }
+    const longMaterials = [
+      { id: 'mat_long', file: 'materials/mat_long.wav', durationSec: 240, sampleRate: 48000, channels: 2, kind: 'sing', source: { kind: 'generated', score: 'sources/mat_long.score.json' }, peakDb: -1, rmsDb: -18 },
+      { id: 'mat_pad', file: 'materials/mat_pad.wav', durationSec: 8, sampleRate: 48000, channels: 2, kind: 'music', source: { kind: 'generated' }, peakDb: -12, rmsDb: -24 },
+    ]
+    const longPeaks = {
+      bucketsPerSecond: 50,
+      min: Array.from({ length: 12000 }, (_, index) => -Math.abs(Math.sin(index / 3)) * 0.7),
+      max: Array.from({ length: 12000 }, (_, index) => Math.abs(Math.sin(index / 3)) * 0.7),
+    }
+    const fixture = {
+      project: longProject, materials: longMaterials,
+      trackId: 'trk_sing', trackName: '主唱', item: longProject.tracks[0].items[0],
+    }
+    const longPage = await browser.newPage({ viewport: { width: 1550, height: 805 } })
+    longPage.setDefaultTimeout(10000)
+    const longErrors = []
+    longPage.on('pageerror', (error) => longErrors.push(error.message))
+    longPage.on('console', (message) => { if (message.type() === 'error') longErrors.push(message.text()) })
+    await longPage.route('**/api/dsh-any-audio/**', async (route) => {
+      const request = route.request()
+      const url = new URL(request.url())
+      const suffix = url.pathname.replace('/api/dsh-any-audio', '')
+      const json = (body) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) })
+      if (suffix === '/clipbay/score' && request.method() === 'GET') return json(longScore)
+      if (suffix === '/clipbay/score/draft') {
+        return request.method() === 'GET' ? json({ ok: true, drafts: {} }) : json({ ok: true })
+      }
+      if (suffix === '/clipbay/peaks') return json(longPeaks)
+      if (suffix === '/clipbay/media') return route.fulfill({ status: 200, contentType: 'audio/wav', body: mediaBytes })
+      if (suffix === '/clipbay/score/render') {
+        const body = request.postDataJSON()
+        return json({
+          ok: true, unchanged: false, previewId: 'pv_long',
+          url: '/api/dsh-any-audio/clipbay/score/preview?root=C%3A%5CWorkspace&project=prj_probe&preview=pv_long',
+          durationSec: 240, changedPhrases: [{ startSec: 6, endSec: 7 }], digest: 'probe',
+          notes: body.notes, voicebank: 'Qixuan', device: 'cpu',
+        })
+      }
+      if (suffix === '/clipbay/score/preview') {
+        return route.fulfill({ status: 200, contentType: 'audio/wav', body: previewBytes })
+      }
+      return json({ ok: true })
+    })
+    await longPage.setContent('<!doctype html><base href="http://roll.test/"><meta charset="utf-8"><style>html,body{margin:0;height:100%;background:#15181e;color:#ecedf2} #root{position:relative;width:100%;height:675px;background:#15181e;color:#ecedf2;overflow:hidden}</style><div id="root"></div>')
+    // Record every text the canvases actually paint: that is the honest test of
+    // "the lyrics are readable", not the layout numbers alone.
+    const textProbe = "window.__drawnTexts=[];(function(){const original=CanvasRenderingContext2D.prototype.fillText;CanvasRenderingContext2D.prototype.fillText=function(text,x,y){window.__drawnTexts.push({text:String(text),x:x,y:y,font:this.font});return original.call(this,text,x,y)}})();"
+    await mountRoll(longPage, fixture, textProbe)
+    await longPage.getByText('420 个音').waitFor({ timeout: 8000 })
+    await longPage.waitForTimeout(300)
+
+    const opened = await readView(longPage)
+    assert.equal(opened.durationSec, 240)
+    assert.ok(Math.abs(opened.spanSec - 15) < 0.05, `default window is 15s, got ${opened.spanSec}`)
+    assert.equal(opened.fromSec, 0, 'the first note is early, so the window starts at the playhead')
+    assert.ok(opened.pxPerSec * 0.4 >= 13, `a median 0.4s note is wide enough for a lyric (${opened.pxPerSec * 0.4}px)`)
+
+    // ＋ zooms in around the playhead (which is at 0, outside the window, so the
+    // window centre is the anchor — it must not jump to the start).
+    await longPage.evaluate(() => { window.__drawnTexts = [] })
+    await longPage.getByRole('button', { name: '放大', exact: true }).click()
+    await longPage.waitForTimeout(150)
+    const zoomed = await readView(longPage)
+    assert.ok(Math.abs(zoomed.spanSec - 15 / 1.5) < 0.1, `zoom-in shrinks the window (${zoomed.spanSec})`)
+    assert.ok(zoomed.pxPerSec > opened.pxPerSec + 5)
+    // Only the draws made after the reset count: earlier renders used other
+    // widths, and their coordinates are no longer on this screen.
+    const lyricTexts = await longPage.evaluate(() => window.__drawnTexts.filter((entry) => /[\u4e00-\u9fff]/.test(entry.text)))
+    assert.ok(lyricTexts.length >= 6, `the zoomed view actually paints lyrics (${lyricTexts.length})`)
+    for (const entry of lyricTexts) {
+      const size = Number((entry.font.match(/(\d+(?:\.\d+)?)px/) || [])[1] || 0)
+      assert.ok(size >= 10, `lyric font is at least 10px (${entry.font})`)
+    }
+    await longPage.getByRole('button', { name: '缩小', exact: true }).click()
+    await longPage.waitForTimeout(200)
+    await longPage.locator('[data-roll-overlay]').screenshot({ path: join(root, 'test', 'out', 'roll-long-lyrics.png') })
+
+    // 适应 puts the whole song on one screen, and the button then reports the
+    // whole song instead of a number of seconds.
+    await longPage.getByRole('button', { name: '适应', exact: true }).click()
+    await longPage.waitForTimeout(150)
+    const fitted = await readView(longPage)
+    assert.equal(Math.round(fitted.spanSec), 240)
+    assert.equal(await longPage.locator('[data-roll-span]').innerText(), '全曲')
+
+    // Wheel zoom keeps the second under the pointer in place.
+    const gridBox = await longPage.locator('[data-roll-canvas]').boundingBox()
+    await longPage.mouse.move(gridBox.x + gridBox.width * 0.25, gridBox.y + 30)
+    const beforeWheel = await readView(longPage)
+    const anchored = beforeWheel.fromSec + beforeWheel.spanSec * 0.25
+    await longPage.mouse.wheel(0, -600)
+    await longPage.waitForTimeout(200)
+    const afterWheel = await readView(longPage)
+    assert.ok(afterWheel.spanSec < beforeWheel.spanSec - 20, `wheel up zooms in (${afterWheel.spanSec})`)
+    const anchorAfter = afterWheel.fromSec + afterWheel.spanSec * 0.25
+    assert.ok(Math.abs(anchorAfter - anchored) < 1.5, `the anchored second stays under the mouse (${anchored} -> ${anchorAfter})`)
+
+    // The ruler seeks, and the three canvases put that playhead at the same x.
+    await longPage.getByRole('button', { name: '适应', exact: true }).click()
+    await longPage.waitForTimeout(150)
+    const ruler = longPage.locator('[data-roll-ruler]')
+    const rulerBox = await ruler.boundingBox()
+    await longPage.mouse.click(rulerBox.x + rulerBox.width * 0.4, rulerBox.y + rulerBox.height / 2)
+    await longPage.waitForTimeout(250)
+    const seekView = await readView(longPage)
+    const expectedSec = seekView.fromSec + seekView.spanSec * 0.4
+    assert.ok(Math.abs(await readClock(longPage) - expectedSec) < 0.25, 'the clock follows the ruler click')
+    const samples = await Promise.all([
+      playheadX(longPage, '[data-roll-canvas]'),
+      playheadX(longPage, '[data-roll-wave]'),
+      playheadX(longPage, '[data-roll-ruler]'),
+    ])
+    for (const sample of samples) {
+      assert.ok(sample, 'the playhead is painted on every canvas')
+      assert.ok(Math.abs(sample.x - samples[0].x) <= 1, `ruler, waveform and grid agree within 1px (${samples.map((item) => item.x).join(', ')})`)
+      assert.ok(Math.abs(sample.x - sample.width * 0.4) <= 2, 'the playhead sits where the click happened')
+    }
+
+    // A waveform click seeks and never adds; a grid blank click seeks too, and
+    // only a double click adds exactly one note.
+    const waveBox = await longPage.locator('[data-roll-wave]').boundingBox()
+    await longPage.mouse.click(waveBox.x + waveBox.width * 0.3, waveBox.y + waveBox.height / 2)
+    await longPage.waitForTimeout(200)
+    const waveView = await readView(longPage)
+    assert.ok(Math.abs(await readClock(longPage) - (waveView.fromSec + waveView.spanSec * 0.3)) < 0.25)
+    assert.equal(await longPage.getByText('420 个音').count(), 1, 'a single waveform click does not add a note')
+    await longPage.mouse.dblclick(waveBox.x + waveBox.width * 0.6, waveBox.y + waveBox.height / 2)
+    await longPage.waitForTimeout(250)
+    assert.equal(await longPage.getByText('420 个音').count(), 1, 'a waveform double click never adds a note')
+
+    // 1.2s is before the first note at 3s, so this blank click is unambiguous.
+    const blankX = gridBox.x + gridBox.width * 0.005
+    const blankY = gridBox.y + gridBox.height * 0.5
+    await longPage.mouse.click(blankX, blankY)
+    await longPage.waitForTimeout(200)
+    const blankView = await readView(longPage)
+    assert.ok(Math.abs(await readClock(longPage) - (blankView.fromSec + blankView.spanSec * 0.005)) < 0.25, 'a blank grid click seeks')
+    assert.equal(await longPage.getByText('420 个音').count(), 1, 'a single blank click does not add a note')
+    await longPage.mouse.dblclick(blankX, blankY)
+    await longPage.getByText('421 个音').waitFor({ timeout: 3000 })
+    await longPage.getByRole('button', { name: '撤销', exact: true }).click()
+    await longPage.getByText('420 个音').waitFor({ timeout: 3000 })
+
+    // Scrolling: zoom in to a 160s window (the thumb is then two thirds wide),
+    // jump with the track, then drag the thumb. The window must move and stay
+    // inside the song.
+    await longPage.getByRole('button', { name: '放大', exact: true }).click()
+    await longPage.waitForTimeout(150)
+    const scrollBox = await longPage.locator('[data-roll-scrollbar]').boundingBox()
+    await longPage.mouse.click(scrollBox.x + scrollBox.width * 0.8, scrollBox.y + scrollBox.height / 2)
+    await longPage.waitForTimeout(150)
+    const jumped = await readView(longPage)
+    assert.ok(jumped.fromSec > 50 && jumped.fromSec + jumped.spanSec <= 240 + 1e-6, `the track jumps the window (${jumped.fromSec})`)
+    const thumbBox = await longPage.locator('[data-roll-thumb]').boundingBox()
+    const beforeDrag = await readView(longPage)
+    await longPage.mouse.move(thumbBox.x + thumbBox.width / 2, thumbBox.y + thumbBox.height / 2)
+    await longPage.mouse.down()
+    await longPage.mouse.move(thumbBox.x + thumbBox.width / 2 - 60, thumbBox.y + thumbBox.height / 2, { steps: 5 })
+    await longPage.mouse.up()
+    await longPage.waitForTimeout(150)
+    const afterDrag = await readView(longPage)
+    assert.ok(afterDrag.fromSec < beforeDrag.fromSec - 1, `dragging the thumb scrolls (${beforeDrag.fromSec} -> ${afterDrag.fromSec})`)
+    await longPage.locator('[data-roll-overlay]').screenshot({ path: join(root, 'test', 'out', 'roll-long-scrolled.png') })
+
+    assert.equal(longErrors.length, 0, longErrors.join('\n'))
+    await longPage.close()
+  })
+
+  await test('the three audition modes share one transport; the accompaniment is measured on the real audio graph', async () => {
+    const tone = (seconds, frequency) => {
+      const frames = Math.round(seconds * 48000)
+      const channel = new Float32Array(frames)
+      for (let index = 0; index < frames; index++) {
+        channel[index] = 0.16 * Math.sin((2 * Math.PI * frequency * index) / 48000)
+      }
+      return Buffer.from(encodeWav({ sampleRate: 48000, channels: [channel, channel], bitDepth: 16 }))
+    }
+    const voiceBytes = tone(8, 220)
+    const padBytes = tone(8, 440)
+    const modifiedBytes = tone(8, 330)
+    // The same shape as the long-song page: four minutes, hundreds of notes,
+    // two tracks. The first two notes are what each mode is measured on; the
+    // rest keep the score realistic (and force the default 15s window).
+    const audioNotes = [
+      { id: 'n1', start: 0, dur: 5, midi: 60, lyric: '啦' },
+      { id: 'n2', start: 6, dur: 1, midi: 62, lyric: '哦' },
+    ]
+    let fillerAt = 60
+    for (let index = 0; index < 418; index++) {
+      audioNotes.push({
+        id: `n${index + 3}`,
+        start: Number(fillerAt.toFixed(2)),
+        dur: 0.35,
+        midi: 57 + ((index * 3) % 14),
+        lyric: '啦',
+      })
+      fillerAt += 0.43
+    }
+    const audioScore = {
+      ...score,
+      materialId: 'mat_voice',
+      durationSec: 240,
+      notes: audioNotes,
+      phrases: [],
+      legacy: null,
+    }
+    const audioProject = {
+      ...project,
+      durationSec: 240,
+      tracks: [
+        {
+          id: 'trk_sing', name: '主唱', category: 'tts', muted: false, solo: false,
+          items: [{
+            id: 'itm_1', material: 'mat_voice', startSec: 0, inSec: 0, outSec: 240,
+            gainDb: 0, pan: 0, fadeInSec: 0, fadeOutSec: 0, muted: false, label: '主唱', fx: [],
+          }],
+        },
+        {
+          id: 'trk_band', name: '伴奏', category: 'music', muted: false, solo: false,
+          items: [{
+            id: 'itm_2', material: 'mat_pad', startSec: 0, inSec: 0, outSec: 240,
+            gainDb: 0, pan: 0, fadeInSec: 0, fadeOutSec: 0, muted: false, label: '伴奏', fx: [],
+          }],
+        },
+      ],
+    }
+    const audioMaterials = [
+      { id: 'mat_voice', file: 'materials/mat_voice.wav', durationSec: 8, sampleRate: 48000, channels: 2, kind: 'sing', source: { kind: 'generated', score: 'sources/mat_voice.score.json' }, peakDb: -1, rmsDb: -18 },
+      { id: 'mat_pad', file: 'materials/mat_pad.wav', durationSec: 8, sampleRate: 48000, channels: 2, kind: 'music', source: { kind: 'generated' }, peakDb: -12, rmsDb: -24 },
+    ]
+    const audioPeaks = {
+      bucketsPerSecond: 50,
+      min: Array.from({ length: 12000 }, (_, index) => -Math.abs(Math.sin(index / 3)) * 0.6),
+      max: Array.from({ length: 12000 }, (_, index) => Math.abs(Math.sin(index / 3)) * 0.6),
+    }
+    const fixture = {
+      project: audioProject, materials: audioMaterials,
+      trackId: 'trk_sing', trackName: '主唱', item: audioProject.tracks[0].items[0],
+    }
+    const audioPage = await browser.newPage({ viewport: { width: 1550, height: 805 } })
+    audioPage.setDefaultTimeout(15000)
+    const audioErrors = []
+    audioPage.on('pageerror', (error) => audioErrors.push(error.message))
+    audioPage.on('console', (message) => { if (message.type() === 'error') audioErrors.push(message.text()) })
+    await audioPage.route('**/api/dsh-any-audio/**', async (route) => {
+      const request = route.request()
+      const url = new URL(request.url())
+      const suffix = url.pathname.replace('/api/dsh-any-audio', '')
+      const json = (body) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) })
+      if (suffix === '/clipbay/score' && request.method() === 'GET') return json(audioScore)
+      if (suffix === '/clipbay/score/draft') {
+        return request.method() === 'GET' ? json({ ok: true, drafts: {} }) : json({ ok: true })
+      }
+      if (suffix === '/clipbay/peaks') return json(audioPeaks)
+      if (suffix === '/clipbay/media') {
+        const id = url.searchParams.get('id')
+        return route.fulfill({ status: 200, contentType: 'audio/wav', body: id === 'mat_pad' ? padBytes : voiceBytes })
+      }
+      if (suffix === '/clipbay/score/render') {
+        const body = request.postDataJSON()
+        return json({
+          ok: true, unchanged: false, previewId: 'pv_audio',
+          url: '/api/dsh-any-audio/clipbay/score/preview?root=C%3A%5CWorkspace&project=prj_probe&preview=pv_audio',
+          durationSec: 8, changedPhrases: [{ startSec: 0, endSec: 6 }], digest: 'probe',
+          notes: body.notes, voicebank: 'Qixuan', device: 'cpu',
+        })
+      }
+      if (suffix === '/clipbay/score/preview') {
+        return route.fulfill({ status: 200, contentType: 'audio/wav', body: modifiedBytes })
+      }
+      return json({ ok: true })
+    })
+    await audioPage.setContent('<!doctype html><base href="http://roll.test/"><meta charset="utf-8"><style>html,body{margin:0;height:100%;background:#15181e;color:#ecedf2} #root{position:relative;width:100%;height:675px;background:#15181e;color:#ecedf2;overflow:hidden}</style><div id="root"></div>')
+    await mountRoll(audioPage, fixture, AUDIO_TAP_SCRIPT)
+    await audioPage.getByText('420 个音').waitFor({ timeout: 8000 })
+
+    const measure = () => audioPage.evaluate(() => {
+      const wanted = { take: 220, piano: 261.63, modified: 330, accompaniment: 440 }
+      const result = {}
+      let rms = 0
+      const contexts = window.__tap?.contexts ?? []
+      for (const context of contexts) {
+        const analyser = context.__tapAnalyser
+        if (!analyser) continue
+        const frequency = new Float32Array(analyser.frequencyBinCount)
+        analyser.getFloatFrequencyData(frequency)
+        const time = new Float32Array(analyser.fftSize)
+        analyser.getFloatTimeDomainData(time)
+        let sum = 0
+        for (const value of time) sum += value * value
+        rms = Math.max(rms, Math.sqrt(sum / time.length))
+        const binHz = context.sampleRate / analyser.fftSize
+        for (const [name, hz] of Object.entries(wanted)) {
+          const centre = hz / binHz
+          let best = -Infinity
+          for (let bin = Math.floor(centre) - 2; bin <= Math.ceil(centre) + 2; bin++) {
+            if (bin < 0 || bin >= frequency.length) continue
+            if (frequency[bin] > best) best = frequency[bin]
+          }
+          result[name] = Math.max(result[name] ?? -Infinity, best)
+        }
+        const bins = []
+        for (let bin = 10; bin < Math.min(frequency.length, 220); bin++) {
+          bins.push({ hz: Math.round(bin * binHz), db: frequency[bin] })
+        }
+        bins.sort((a, b) => b.db - a.db)
+        result.top = (result.top ?? []).concat(bins.slice(0, 6)).sort((a, b) => b.db - a.db).slice(0, 6)
+      }
+      result.rmsDb = 20 * Math.log10(Math.max(rms, 1e-9))
+      result.contexts = contexts.length
+      return result
+    })
+    const stop = () => audioPage.getByRole('button', { name: '停止', exact: true }).click()
+    const start = () => audioPage.getByRole('button', { name: '播放', exact: true }).click()
+    const transportTo = async (label) => {
+      await stop()
+      await start()
+      await audioPage.waitForTimeout(700)
+      const data = await measure()
+      measurements[label] = data
+      console.log(`     ${label.padEnd(18)} take ${data.take.toFixed(1)}  piano ${data.piano.toFixed(1)}  modified ${data.modified.toFixed(1)}  accomp ${data.accompaniment.toFixed(1)}  rms ${data.rmsDb.toFixed(1)}`)
+      return data
+    }
+    const checkbox = audioPage.locator('input[type="checkbox"]')
+    const toggleAccompaniment = async (on) => {
+      if ((await checkbox.isChecked()) !== on) await checkbox.click()
+      const state = await audioPage.locator('[data-roll-overlay]').getAttribute('data-roll-accompaniment')
+      assert.equal(state, on ? 'on' : 'off', 'the checkbox state is reported by the overlay')
+    }
+    const measurements = {}
+    const setMode = async (mode, name) => {
+      await audioPage.getByRole('button', { name, exact: true }).click()
+      assert.equal(await audioPage.locator('[data-roll-overlay]').getAttribute('data-roll-mode'), String(mode))
+    }
+
+    // 1. Current take, with the accompaniment: the 220Hz take and the 440Hz pad.
+    assert.equal(await checkbox.isChecked(), true, 'accompaniment starts on')
+    const currentOn = await transportTo('mode0-acc-on')
+    // 2. Current take, accompaniment off: really solo the take; it must not
+    // vanish (the earlier build returned an empty project and played nothing).
+    await toggleAccompaniment(false)
+    const currentOff = await transportTo('mode0-acc-off')
+    assert.ok(currentOn.take > -60 && currentOn.accompaniment > -60, 'both the take and the pad are audible with accompaniment')
+    assert.ok(currentOff.take > -60, 'the take stays audible when the accompaniment is off')
+    assert.ok(currentOff.accompaniment < -70, `440Hz accompaniment is gone when off (${currentOff.accompaniment.toFixed(1)}dB)`)
+    assert.ok(currentOn.accompaniment - currentOff.accompaniment > 20, 'the accompaniment level changes by more than 20dB')
+    assert.ok(Math.abs(currentOn.take - currentOff.take) < 6, 'soloing does not change the take level')
+    assert.ok(currentOn.modified < -70 && currentOff.modified < -70, 'no modified take plays in current-take mode')
+
+    // 3. Piano mode: the note is synthesised at 261.63Hz; the saved take is not played.
+    await toggleAccompaniment(true)
+    await setMode(1, '钢琴')
+    // Switching while the transport is running must swap the source, not layer
+    // the new one on top of the old take.
+    await audioPage.waitForTimeout(400)
+    const switched = await measure()
+    measurements['mode0-to-mode1-switch'] = switched
+    assert.ok(switched.piano > -70, 'the piano is already sounding after the switch')
+    assert.ok(switched.take < -75, `the saved take stopped when the mode switched (${switched.take.toFixed(1)}dB)`)
+    const pianoOn = await transportTo('mode1-acc-on')
+    assert.ok(pianoOn.piano > -60, 'piano mode sounds the note')
+    assert.ok(pianoOn.take < -70, `the saved take is not layered under the piano (${pianoOn.take.toFixed(1)}dB)`)
+    assert.ok(pianoOn.accompaniment > -60, 'the pad follows the accompaniment switch')
+    await toggleAccompaniment(false)
+    const pianoOff = await transportTo('mode1-acc-off')
+    assert.ok(pianoOff.piano > -60, 'piano still sounds with the accompaniment off')
+    assert.ok(pianoOff.accompaniment < -70)
+    assert.ok(pianoOff.take < -70)
+    assert.ok(pianoOn.accompaniment - pianoOff.accompaniment > 20)
+
+    // 4. Modified take: make one edit, let the preview render, then measure the
+    // 330Hz re-sung take instead of the saved 220Hz one.
+    await toggleAccompaniment(true)
+    await stop()
+    await audioPage.locator('input[data-roll-lyric]').first().fill('啦啊')
+    await audioPage.locator('input[data-roll-lyric]').first().press('Enter')
+    await setMode(2, '修改后演唱')
+    await audioPage.getByText('试听已就绪 · 未应用').waitFor({ timeout: 15000 })
+    const modifiedOn = await transportTo('mode2-acc-on')
+    assert.ok(modifiedOn.modified > -60, 'the modified take is audible')
+    assert.ok(modifiedOn.take < -70, `the saved take is replaced, not layered (${modifiedOn.take.toFixed(1)}dB)`)
+    assert.ok(modifiedOn.accompaniment > -60, 'the pad follows the accompaniment switch')
+    await toggleAccompaniment(false)
+    const modifiedOff = await transportTo('mode2-acc-off')
+    assert.ok(modifiedOff.modified > -60)
+    assert.ok(modifiedOff.accompaniment < -70)
+    assert.ok(modifiedOff.take < -70)
+    assert.ok(modifiedOn.accompaniment - modifiedOff.accompaniment > 20)
+
+    // 5. Pause is silence: one transport, nothing keeps ringing.
+    await audioPage.getByRole('button', { name: '暂停', exact: true }).click()
+    await audioPage.waitForTimeout(500)
+    const paused = await measure()
+    assert.ok(paused.rmsDb < -70, `pause really stops the sound (${paused.rmsDb.toFixed(1)}dB)`)
+    assert.ok(paused.take < -70 && paused.accompaniment < -70 && paused.modified < -70)
+
+    await audioPage.locator('[data-roll-overlay]').screenshot({ path: join(root, 'test', 'out', 'roll-audio-modes.png') })
+    await writeFile(join(root, 'test', 'out', 'roll-audio.json'), JSON.stringify(measurements, null, 2))
+    assert.equal(audioErrors.length, 0, audioErrors.join('\n'))
+
+    // 6. Leaving the editor stops the sound too: no engine keeps running behind
+    // the clip bay after 返回.
+    await audioPage.getByRole('button', { name: '← 返回', exact: true }).click()
+    await audioPage.waitForTimeout(600)
+    const exited = await measure()
+    measurements['after-exit'] = exited
+    assert.ok(exited.rmsDb < -70, `leaving the editor silences the roll (${exited.rmsDb.toFixed(1)}dB)`)
+    await writeFile(join(root, 'test', 'out', 'roll-audio.json'), JSON.stringify(measurements, null, 2))
+    await audioPage.close()
   })
 } finally {
   await browser.close()

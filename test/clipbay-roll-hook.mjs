@@ -138,6 +138,18 @@ test('the panel mounts an editor that wants to draw inside the clip bay', () => 
   assert.match(panel, /onClose: \(\) => \{ setRollState\(null\); setRollMention\(null\) \}/, 'with a close that clears the slot and its mention payload')
 })
 
+test('opening the score editor stops the clip bay transport before mounting it', () => {
+  // One transport at a time: the roll owns its own playhead, so the clip bay's
+  // engine must be stopped before the editor is mounted — otherwise the same
+  // take is scheduled twice and the person hears two voices.
+  const panel = readFileSync(join(root, 'src', 'client', 'clipbay', 'panel.js'), 'utf8').replace(/\r\n/g, '\n')
+  const body = panel.slice(panel.indexOf('const openScore = useCallback('), panel.indexOf('const startExport = useCallback('))
+  assert.match(body, /context\?\.transport\?\.pause\?\.\(\)/, 'the context transport is stopped')
+  assert.match(body, /transport\?\.pause\?\.\(\)/, 'and so is the panel-owned transport')
+  const stopped = Math.min(body.indexOf('transport?.pause?.()'), body.indexOf('context?.transport?.pause?.()'))
+  assert.ok(stopped > 0 && stopped < body.indexOf('setRollState'), 'the stop happens before the editor is mounted')
+})
+
 test('the hook module stays importable without a browser', () => {
   // It is loaded by node in this test, and by the bundle in the browser: no React,
   // no DOM, no host API.

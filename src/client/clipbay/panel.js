@@ -810,9 +810,13 @@ function ProjectShell({ root, projectId, onBack, inputActions, useInput, setting
   const openScore = useCallback((context) => {
     const roll = currentPianoRoll()
     if (!roll) return
+    // 卷帘窗有自己的走带，两个引擎同时播同一段演唱就是两个声音。先把剪辑台
+    // 停住；关闭卷帘窗不会自动接着播，是否继续由人决定。
+    context?.transport?.pause?.()
+    transport?.pause?.()
     setRollState({ roll, context })
     roll.open?.(context)
-  }, [])
+  }, [transport])
 
   /**
    * 导出成品, unless the score editor has an edit nobody applied yet.

@@ -8,8 +8,9 @@
  */
 import assert from 'node:assert/strict'
 import {
-  KEY_WIDTH, dragDeltaToNote, formatSeconds, gridStep, hitTest, isBlackKey, layoutRoll,
-  loopFromDrag, pitchName, waveformColumns,
+  DEFAULT_VIEW_SEC, KEY_WIDTH, defaultView, dragDeltaToNote, followView, formatSeconds,
+  fullView, gridStep, hitTest, isBlackKey, layoutRoll, loopFromDrag, normalizeView, panView,
+  pitchName, viewThumb, waveformColumns, zoomView,
 } from '../src/client/clipbay/roll/geometry.js'
 import { DARK, drawRoll, drawRuler, drawWaveform } from '../src/client/clipbay/roll/draw.js'
 
@@ -100,6 +101,68 @@ test('waveform columns aggregate the material buckets onto pixels', () => {
   assert.equal(waveformColumns(null, layoutWindows(), {}).length, 0)
 })
 
+test('a view window maps one second to the same x on every canvas', () => {
+  const viewed = layoutRoll({
+    width: 800, height: 200, durationSec: 60, low: 48, high: 72, keyWidth: 0,
+    view: { fromSec: 10, spanSec: 20 },
+  })
+  assert.equal(viewed.xOf(10), 0)
+  assert.equal(viewed.xOf(20), 400)
+  assert.equal(viewed.xOf(30), 800)
+  assert.equal(viewed.secOf(200), 15)
+  assert.equal(viewed.secOf(-50), 10, 'left of the window clamps to its start')
+  assert.equal(viewed.secOf(5000), 30, 'right of the window clamps to its end')
+  assert.ok(Math.abs(viewed.pxPerSec - 40) < 1e-9)
+  // 音符可以伸出窗口；画布负责裁，命中和绘制都不该被压扁到边上。
+  assert.ok(viewed.noteRect({ start: 5, dur: 1, midi: 60 }).x < 0)
+  const empty = hitTest(editor, viewed, viewed.xOf(24), viewed.yOf(60))
+  assert.equal(empty.kind, 'empty')
+  assert.ok(Math.abs(empty.sec - 24) < 1e-9)
+  assert.equal(hitTest(editor, viewed, viewed.xOf(1), viewed.yOf(60)).kind, 'empty', 'a note left of the window is not hit')
+})
+
+test('opening a long song starts in a readable window, not the whole song', () => {
+  const opened = defaultView(237, { firstNoteSec: 11.4 })
+  assert.equal(opened.spanSec, DEFAULT_VIEW_SEC)
+  assert.equal(DEFAULT_VIEW_SEC, 15)
+  assert.ok(opened.fromSec > 10.5 && opened.fromSec < 11.4, 'the first note sits near the left edge')
+  assert.ok(opened.fromSec + opened.spanSec <= 237)
+  const short = defaultView(9, { firstNoteSec: 1 })
+  assert.deepEqual(short, { fromSec: 0, spanSec: 9, toSec: 9 })
+  assert.equal(defaultView(237, { firstNoteSec: 236 }).fromSec, 222, 'never runs past the end')
+  assert.equal(defaultView(237, { firstNoteSec: 3 }).fromSec, 0, 'an early first note keeps the playhead in view')
+})
+
+test('zoom keeps the anchor fixed and clamps at both ends', () => {
+  const start = { fromSec: 10, spanSec: 20 }
+  const inside = zoomView(start, { anchorSec: 20, factor: 0.5, durationSec: 60 })
+  assert.equal(inside.spanSec, 10)
+  assert.equal(inside.fromSec, 15, 'the anchored second stays at the same relative position')
+  assert.equal((20 - inside.fromSec) / inside.spanSec, 0.5)
+  const left = zoomView({ fromSec: 0, spanSec: 20 }, { anchorSec: 0, factor: 2, durationSec: 60 })
+  assert.equal(left.fromSec, 0)
+  assert.equal(left.spanSec, 40)
+  const right = zoomView({ fromSec: 40, spanSec: 20 }, { anchorSec: 60, factor: 2, durationSec: 60 })
+  assert.equal(right.toSec, 60)
+  const tiny = zoomView(start, { anchorSec: 20, factor: 0.001, durationSec: 60 })
+  assert.ok(tiny.spanSec >= 2, 'zoom-in stops before a single note fills the screen')
+})
+
+test('pan, follow and the scrollbar thumb keep the window honest', () => {
+  assert.deepEqual(panView({ fromSec: 10, spanSec: 20 }, { deltaSec: 5, durationSec: 60 }),
+    { fromSec: 15, spanSec: 20, toSec: 35 })
+  assert.equal(panView({ fromSec: 10, spanSec: 20 }, { deltaSec: 500, durationSec: 60 }).toSec, 60)
+  assert.equal(followView({ fromSec: 10, spanSec: 20 }, 20, { durationSec: 60 }).fromSec, 10, 'a visible playhead does not move the page')
+  const paged = followView({ fromSec: 10, spanSec: 20 }, 31, { durationSec: 60 })
+  assert.ok(paged.fromSec > 10 && paged.fromSec + paged.spanSec > 31)
+  assert.equal(followView({ fromSec: 0, spanSec: 60 }, 30, { durationSec: 60 }).fromSec, 0, 'a fitted view never pages')
+  assert.deepEqual(viewThumb({ fromSec: 10, spanSec: 20 }, 60), { left: 1 / 6, width: 1 / 3 })
+  assert.deepEqual(fullView(60), { fromSec: 0, spanSec: 60, toSec: 60 })
+  assert.equal(normalizeView({ fromSec: 50, spanSec: 5 }, 60).toSec, 55, 'a window that already fits is not pushed right')
+  assert.equal(normalizeView({ fromSec: 58, spanSec: 5 }, 60).toSec, 60, 'a window that would run past the end is pulled back')
+  assert.equal(normalizeView({ fromSec: -5, spanSec: 5 }, 60).fromSec, 0)
+})
+
 function layoutWindows() {
   return layout
 }
@@ -120,6 +183,8 @@ function fakeContext() {
     stroke: remember('stroke'),
     fill: remember('fill'),
     roundRect: remember('roundRect'),
+    rect: remember('rect'),
+    clip: remember('clip'),
     save: remember('save'),
     restore: remember('restore'),
     set fillStyle(value) { calls.push({ name: 'fillStyle', args: [value] }) },
@@ -164,6 +229,40 @@ test('drawRuler and drawWaveform paint without a DOM', () => {
   }
   drawWaveform(wave, { layout: layoutRoll({ width: 1000, height: 56, durationSec: 10, low: 48, high: 72 }), peaks, colors: DARK })
   assert.ok(wave.calls.filter((call) => call.name === 'fillRect').length > 100)
+})
+
+test('drawing inside a window paints only that window and keeps the shared playhead', () => {
+  const windowed = layoutRoll({
+    width: 600, height: 220, durationSec: 60, low: 58, high: 66, keyWidth: 0,
+    view: { fromSec: 30, spanSec: 10 },
+  })
+  const grid = fakeContext()
+  drawRoll(grid, {
+    layout: windowed, editor: { durationSec: 60, notes: [
+      { id: 'a', start: 2, dur: 1, midi: 60, lyric: '早' },
+      { id: 'b', start: 33, dur: 1, midi: 64, lyric: '晚' },
+    ] },
+    colors: DARK, gridStepSec: 1, playheadSec: 35,
+    window: { from: 0, to: 60 }, phrases: [],
+  })
+  assert.equal(grid.calls.filter((call) => call.name === 'roundRect').length, 1, 'only the visible note is drawn')
+  assert.ok(grid.calls.some((call) => call.name === 'strokeStyle' && call.args[0] === DARK.playhead))
+  const lyric = grid.calls.filter((call) => call.name === 'fillText').map((call) => call.args[0])
+  assert.deepEqual(lyric, ['晚'])
+
+  const ruler = fakeContext()
+  drawRuler(ruler, { layout: windowed, colors: DARK, gridStepSec: 1, playheadSec: 35 })
+  const labels = ruler.calls.filter((call) => call.name === 'fillText')
+  assert.ok(labels.length >= 5 && labels.length <= 12, `one label per visible second (${labels.length})`)
+  assert.ok(labels.every((call) => call.args[1] >= 0 && call.args[1] <= windowed.width))
+
+  const wave = fakeContext()
+  drawWaveform(wave, {
+    layout: windowed, peaks: { bucketsPerSecond: 50, min: new Array(3000).fill(-0.4), max: new Array(3000).fill(0.4) },
+    colors: DARK, playheadSec: 35,
+  })
+  assert.ok(wave.calls.some((call) => call.name === 'strokeStyle' && call.args[0] === DARK.playhead))
+  assert.ok(wave.calls.filter((call) => call.name === 'fillRect').length >= 500, 'the whole window is filled with columns')
 })
 
 console.log(`\n${passed}/${passed + failed} passed`)

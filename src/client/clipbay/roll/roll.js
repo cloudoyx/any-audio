@@ -27,14 +27,17 @@ import {
   splitNote, updateNote,
 } from './model.js'
 import {
-  KEY_WIDTH, dragDeltaToNote, gridStep, hitTest, layoutRoll, loopFromDrag, pitchName,
+  DEFAULT_VIEW_SEC, KEY_WIDTH, MIN_VIEW_SEC, defaultView, dragDeltaToNote, followView, fullView,
+  gridStep, hitTest, layoutRoll, loopFromDrag, normalizeView, panView, pitchName, viewThumb, zoomView,
 } from './geometry.js'
 import { DARK, LIGHT, drawRoll, drawRuler, drawWaveform } from './draw.js'
 import { createPiano } from './piano.js'
+import { auditionProject } from './audition.js'
 import { tr } from '../copy.js'
 
 const RULER_HEIGHT = 24
 const WAVE_HEIGHT = 56
+const SCROLLBAR_HEIGHT = 12
 const DEFAULT_GRID_HEIGHT = 300
 
 function isDarkSurface(color) {
@@ -108,7 +111,7 @@ function Segment({ options, value, onChange }) {
     }, option.label)))
 }
 
-function LyricField({ note, nonce, onCommit, onSpaceToggle }) {
+function LyricField({ note, nonce, onCommit }) {
   const [text, setText] = useState(note.lyric)
   const ref = useRef(null)
   useEffect(() => { setText(note.lyric) }, [note.id, note.lyric])
@@ -124,6 +127,7 @@ function LyricField({ note, nonce, onCommit, onSpaceToggle }) {
   }
   return h('input', {
     ref,
+    'data-roll-lyric': true,
     value: text,
     placeholder: tr('歌词（空 = 延续上一个字）', 'Lyric (empty = hold the previous syllable)'),
     spellCheck: false,
@@ -132,13 +136,8 @@ function LyricField({ note, nonce, onCommit, onSpaceToggle }) {
     onKeyDown: (event) => {
       if (event.isComposing || event.keyCode === 229) return
       if (event.key === 'Enter') { event.preventDefault(); commit(); event.currentTarget.blur(); return }
-      if (event.code === 'Space' && !event.shiftKey) {
-        // 普通空格是播放/暂停；Shift+空格才是歌词里的空格（方案 §4 第 4 条）。
-        event.preventDefault()
-        commit()
-        event.currentTarget.blur()
-        onSpaceToggle()
-      }
+      // 歌词框里的普通空格就是空格（英文歌词和中文输入法都要用）；播放/暂停
+      // 只在编辑框外响应，见下面的 window keydown。
     },
     style: { ...S.input, fontSize: 12 },
   })
@@ -245,6 +244,9 @@ export function SingRoll({
   const [playing, setPlaying] = useState(false)
   const [positionSec, setPositionSec] = useState(0)
   const [loop, setLoop] = useState(null)
+  // 可视窗口（素材秒）：卷帘窗默认显示一组乐句而不是把整曲压进一屏，
+  // 缩放和横向滚动只改这里，谱本身不动。
+  const [view, setViewState] = useState({ fromSec: 0, spanSec: DEFAULT_VIEW_SEC })
   const [size, setSize] = useState({ width: 900, height: DEFAULT_GRID_HEIGHT })
   const [importBusy, setImportBusy] = useState(false)
   const [recovering, setRecovering] = useState(false)
@@ -257,6 +259,12 @@ export function SingRoll({
   const accompanimentRef = useRef(accompaniment)
   const loopRef = useRef(loop)
   const selectionRef = useRef(selection)
+  const viewRef = useRef(view)
+  const layoutRef = useRef(null)
+  const followRef = useRef(null)
+  const waveDragRef = useRef(null)
+  const scrollDragRef = useRef(null)
+  const lastNoteDragEndRef = useRef(0)
   const playingRef = useRef(false)
   const positionRef = useRef(0)
   const genRef = useRef(0)
@@ -283,11 +291,41 @@ export function SingRoll({
 
   const playback = usePlayback(root, projectId)
 
+  const scoreDuration = (editor && Number(editor.durationSec)) || Number(info?.durationSec) || 1
+
   const showNotice = useCallback((text) => {
     setNotice(text)
     clearTimeout(noticeTimerRef.current)
     noticeTimerRef.current = setTimeout(() => setNotice(''), 3200)
   }, [])
+
+  /** 设置可视窗口；长度和位置统一在这里收进 [0, duration]。 */
+  const applyView = useCallback((next) => {
+    const normalized = normalizeView(next, scoreDuration, { minSpanSec: MIN_VIEW_SEC })
+    viewRef.current = normalized
+    setViewState(normalized)
+  }, [scoreDuration])
+
+  const zoomAround = useCallback((anchorSec, factor) => {
+    applyView(zoomView(viewRef.current, { anchorSec, factor, durationSec: scoreDuration }))
+  }, [applyView, scoreDuration])
+
+  const panBy = useCallback((deltaSec) => {
+    applyView(panView(viewRef.current, { deltaSec, durationSec: scoreDuration }))
+  }, [applyView, scoreDuration])
+
+  const fitAll = useCallback(() => {
+    applyView(fullView(scoreDuration))
+  }, [applyView, scoreDuration])
+
+  // 按钮缩放围着播放线；播放线不在窗口里时围着窗口中心，免得一按就跳走。
+  const zoomFromPlayhead = useCallback((factor) => {
+    const current = editorRef.current
+    const v = viewRef.current
+    const at = current ? projectToScore(current, positionRef.current) : 0
+    const anchor = at >= v.fromSec && at <= v.toSec ? at : v.fromSec + v.spanSec / 2
+    zoomAround(anchor, factor)
+  }, [zoomAround])
 
   const setEditor = useCallback((next) => {
     editorRef.current = next
@@ -391,6 +429,11 @@ export function SingRoll({
       setPreview({ status: 'idle' })
       setPositionSec(Math.max(0, scoreToProject(baseEditor, 0)))
       setLoop(null)
+      // 长曲打开就看得到歌词：显示 15 秒；起唱在窗口前半段时从 0 开始，
+      // 长前奏才把第一个音放到靠左。看全曲用「适应」，不是默认。
+      const opened = defaultView(baseEditor.durationSec, { firstNoteSec: baseEditor.notes[0]?.start ?? 0 })
+      viewRef.current = opened
+      setViewState(opened)
       setLoad({ status: 'ready', error: '' })
       if (restored) showNotice(tr('已恢复上次未应用的修改', 'Restored the unapplied edits from last time'))
     } catch (error) {
@@ -537,10 +580,11 @@ export function SingRoll({
 
   const desiredProject = useCallback((current) => {
     const previewReady = previewRef.current.status === 'ready' && previewRef.current.key === draftKey(current)
-    if (modeRef.current === 0) return project
-    if (modeRef.current === 2 && !previewReady) return project
-    if (!accompanimentRef.current) return { ...project, tracks: [] }
-    return { ...project, tracks: (project?.tracks ?? []).filter((track) => track.id !== trackId) }
+    return auditionProject(project, trackId, {
+      mode: modeRef.current,
+      accompaniment: accompanimentRef.current,
+      previewReady,
+    })
   }, [project, trackId])
 
   const scheduleOwn = useCallback((current, fromProject, when) => {
@@ -607,6 +651,7 @@ export function SingRoll({
         setPositionSec(position)
       }
       const ed = editorRef.current
+      if (ed) followRef.current?.(projectToScore(ed, position))
       if (ed && modeRef.current === 1) {
         const score = projectToScore(ed, position)
         for (const note of ed.notes) {
@@ -651,11 +696,21 @@ export function SingRoll({
 
   const seek = useCallback((projectSec) => {
     const wanted = Math.max(0, Math.min(maxProjectSec, Number(projectSec) || 0))
+    // 跳到窗口外的时间点（停止回到循环起点、循环回卷）时把窗口带过去，
+    // 否则时钟变了、播放线却不在眼前。
+    const current = editorRef.current
+    if (current) {
+      const score = projectToScore(current, wanted)
+      const v = viewRef.current
+      if (score < v.fromSec + v.spanSec * 0.02 || score > v.fromSec + v.spanSec * 0.98) {
+        applyView({ fromSec: score - v.spanSec / 2, spanSec: v.spanSec })
+      }
+    }
     positionRef.current = wanted
     setPositionSec(wanted)
     if (playingRef.current) void startAt(wanted)
     else { positionRef.current = wanted; setPositionSec(wanted) }
-  }, [maxProjectSec, startAt])
+  }, [maxProjectSec, startAt, applyView])
 
   // 模式、伴奏、修改后声音是否就绪，任何一项变化都从当前位置继续，不跳位置。
   useEffect(() => {
@@ -685,9 +740,8 @@ export function SingRoll({
 
   const gridSize = useElementSize(mainColumnRef)
   const pitch = useMemo(() => (editor ? pitchRange(editor) : { low: 57, high: 72 }), [editor])
-  const scoreDuration = editor?.durationSec ?? info?.durationSec ?? 1
   const gridHeight = gridSize.height > 40
-    ? Math.max(120, gridSize.height - RULER_HEIGHT - WAVE_HEIGHT - 2)
+    ? Math.max(120, gridSize.height - RULER_HEIGHT - WAVE_HEIGHT - SCROLLBAR_HEIGHT - 4)
     : DEFAULT_GRID_HEIGHT
   const gridWidth = gridSize.width > 80 ? Math.max(200, gridSize.width - KEY_WIDTH - 1) : 900
   const layout = useMemo(() => layoutRoll({
@@ -698,7 +752,8 @@ export function SingRoll({
     high: pitch.high,
     // The piano keys are their own DOM column, so the canvas starts at zero.
     keyWidth: 0,
-  }), [gridWidth, gridHeight, scoreDuration, pitch.low, pitch.high])
+    view,
+  }), [gridWidth, gridHeight, scoreDuration, pitch.low, pitch.high, view])
   const waveLayout = useMemo(() => layoutRoll({
     width: gridWidth,
     height: WAVE_HEIGHT,
@@ -706,7 +761,8 @@ export function SingRoll({
     low: pitch.low,
     high: pitch.high,
     keyWidth: 0,
-  }), [gridWidth, scoreDuration, pitch.low, pitch.high])
+    view,
+  }), [gridWidth, scoreDuration, pitch.low, pitch.high, view])
   const rulerLayout = useMemo(() => layoutRoll({
     width: gridWidth,
     height: RULER_HEIGHT,
@@ -714,14 +770,59 @@ export function SingRoll({
     low: pitch.low,
     high: pitch.high,
     keyWidth: 0,
-  }), [gridWidth, scoreDuration, pitch.low, pitch.high])
-  const step = useMemo(() => gridStep(scoreDuration, gridWidth), [scoreDuration, gridWidth])
+    view,
+  }), [gridWidth, scoreDuration, pitch.low, pitch.high, view])
+  // 画布从 0 开始，键盘是独立的 DOM 列，所以步长按整条网格宽度算。
+  const step = useMemo(() => gridStep(view.spanSec, gridWidth, 0), [view.spanSec, gridWidth])
+  layoutRef.current = layout
+  const thumb = viewThumb(view, scoreDuration)
   const playheadScore = editor ? projectToScore(editor, positionSec) : 0
   const loopScore = useMemo(() => (loop && editor
     ? { from: projectToScore(editor, loop.from), to: projectToScore(editor, loop.to) }
     : null), [loop, editor])
   const windowScore = useMemo(() => (editor ? clipWindow(editor) : null), [editor])
   const phrases = useMemo(() => (editor ? displayPhrases(editor) : []), [editor])
+
+  // 打开/改谱后窗口要始终落在谱长之内；谱变短时不能留在空白处。
+  useEffect(() => {
+    const next = normalizeView(viewRef.current, scoreDuration, { minSpanSec: MIN_VIEW_SEC })
+    if (next.fromSec !== viewRef.current.fromSec || next.spanSec !== viewRef.current.spanSec) {
+      viewRef.current = next
+      setViewState(next)
+    }
+  }, [scoreDuration])
+
+  // 播放时自动翻页：播放线留在窗口里，越到右侧才翻，不每帧都动。
+  followRef.current = (scoreSec) => {
+    const next = followView(viewRef.current, scoreSec, { durationSec: scoreDuration })
+    if (next !== viewRef.current) {
+      viewRef.current = next
+      setViewState(next)
+    }
+  }
+
+  // 滚轮：上/下缩放（围着鼠标下的时间点），Shift 或横向滚动条手势是平移。
+  // 原生监听才能 preventDefault；React 的 onWheel 在根节点上是 passive 的。
+  useEffect(() => {
+    const node = mainColumnRef.current
+    if (!node) return undefined
+    const onWheel = (event) => {
+      const canvas = gridCanvasRef.current
+      const rect = canvas?.getBoundingClientRect()
+      if (!rect || event.clientX < rect.left || event.clientX > rect.right) return
+      event.preventDefault()
+      const horizontal = event.shiftKey || Math.abs(event.deltaX) > Math.abs(event.deltaY)
+      if (horizontal) {
+        const delta = (event.deltaX || event.deltaY) / 100
+        panBy(delta * viewRef.current.spanSec * 0.3)
+        return
+      }
+      const anchor = layoutRef.current?.secOf(event.clientX - rect.left)
+      zoomAround(anchor, Math.exp(event.deltaY * 0.0015))
+    }
+    node.addEventListener('wheel', onWheel, { passive: false })
+    return () => node.removeEventListener('wheel', onWheel)
+  }, [panBy, zoomAround])
 
   useEffect(() => {
     const painted = prepareCanvas(gridCanvasRef.current, layout.width, layout.height)
@@ -735,8 +836,11 @@ export function SingRoll({
   useEffect(() => {
     const painted = prepareCanvas(waveCanvasRef.current, waveLayout.width, waveLayout.height)
     if (!painted) return
-    drawWaveform(painted.context, { layout: waveLayout, peaks: info?.peaks ?? null, colors, window: windowScore })
-  }, [waveLayout, colors, windowScore, info?.peaks])
+    drawWaveform(painted.context, {
+      layout: waveLayout, peaks: info?.peaks ?? null, colors, window: windowScore,
+      loop: loopScore, playheadSec: playheadScore,
+    })
+  }, [waveLayout, colors, windowScore, info?.peaks, loopScore, playheadScore])
 
   useEffect(() => {
     const painted = prepareCanvas(rulerCanvasRef.current, rulerLayout.width, rulerLayout.height)
@@ -792,8 +896,11 @@ export function SingRoll({
       }
     } else {
       setSelection(null)
+      // 空白处单击定位：所有非音符的时间轴都落到播放线上。
+      const current = editorRef.current
+      if (current) seek(scoreToProject(current, hit.sec))
     }
-  }, [editor, layout, gridPoint, ensureContext])
+  }, [editor, layout, gridPoint, ensureContext, seek])
 
   const onGridPointerMove = useCallback((event) => {
     if (!editor) return
@@ -829,6 +936,9 @@ export function SingRoll({
     if (!drag) return
     const current = editorRef.current
     if (current && current !== drag.base) {
+      // Only a real move guards the next double click; a plain click on a note
+      // must not make the person wait to add a note elsewhere.
+      lastNoteDragEndRef.current = performance.now()
       pastRef.current.push(drag.base)
       if (pastRef.current.length > 100) pastRef.current.shift()
       futureRef.current = []
@@ -839,6 +949,8 @@ export function SingRoll({
 
   const onGridDoubleClick = useCallback((event) => {
     if (!editor) return
+    // 刚拖过音符的两下不是「新增」：避免拖完手一抖多出一个音。
+    if (performance.now() - lastNoteDragEndRef.current < 250) return
     const { x, y } = gridPoint(event)
     const hit = hitTest(editor, layout, x, y)
     if (hit.kind === 'note') {
@@ -846,6 +958,8 @@ export function SingRoll({
       setLyricNonce((value) => value + 1)
       return
     }
+    const current = editorRef.current
+    if (current) seek(scoreToProject(current, hit.sec))
     const beforeIds = new Set(editor.notes.map((note) => note.id))
     const next = commit((current) => addNote(current, {
       start: hit.sec,
@@ -858,7 +972,56 @@ export function SingRoll({
       setSelection(created?.id ?? null)
       setLyricNonce((value) => value + 1)
     }
-  }, [editor, layout, gridPoint, commit])
+  }, [editor, layout, gridPoint, commit, seek])
+
+  // 波形：单击（或按下拖到别处松手）定位到那个时间点。双击绝不新增音符，
+  // 新增只发生在钢琴网格的空白处。
+  const wavePoint = useCallback((event) => {
+    const rect = waveCanvasRef.current.getBoundingClientRect()
+    return event.clientX - rect.left
+  }, [])
+
+  const onWavePointerDown = useCallback((event) => {
+    waveDragRef.current = true
+    event.currentTarget.setPointerCapture?.(event.pointerId)
+  }, [])
+
+  const onWavePointerUp = useCallback((event) => {
+    const drag = waveDragRef.current
+    waveDragRef.current = null
+    if (!drag) return
+    const current = editorRef.current
+    if (!current) return
+    seek(scoreToProject(current, waveLayout.secOf(wavePoint(event))))
+  }, [waveLayout, wavePoint, seek])
+
+  // 底部横向滚动条：拖滑块平移窗口，点空白把窗口中心挪过去。
+  const onScrollPointerDown = useCallback((event) => {
+    const rect = event.currentTarget.getBoundingClientRect()
+    const x = event.clientX - rect.left
+    const current = viewRef.current
+    const t = viewThumb(current, scoreDuration)
+    const left = t.left * rect.width
+    const width = Math.max(8, t.width * rect.width)
+    if (x >= left && x <= left + width) {
+      scrollDragRef.current = { startX: event.clientX, startFrom: current.fromSec, width: rect.width }
+    } else {
+      const fraction = Math.max(0, Math.min(1, x / rect.width))
+      applyView({ fromSec: fraction * scoreDuration - current.spanSec / 2, spanSec: current.spanSec })
+    }
+    event.currentTarget.setPointerCapture?.(event.pointerId)
+  }, [applyView, scoreDuration])
+
+  const onScrollPointerMove = useCallback((event) => {
+    const drag = scrollDragRef.current
+    if (!drag) return
+    const delta = ((event.clientX - drag.startX) / drag.width) * scoreDuration
+    applyView({ fromSec: drag.startFrom + delta, spanSec: viewRef.current.spanSec })
+  }, [applyView, scoreDuration])
+
+  const endScrollDrag = useCallback(() => {
+    scrollDragRef.current = null
+  }, [])
 
   // 标尺：单击定位，拖动设循环，双击清除循环。
   const onRulerPointerDown = useCallback((event) => {
@@ -1164,7 +1327,12 @@ export function SingRoll({
         h(Btn, { onClick: close }, tr('返回', 'Back'))))
   }
 
-  return h('div', { 'data-roll-overlay': true, style: overlayStyle },
+  return h('div', {
+    'data-roll-overlay': true,
+    'data-roll-mode': String(mode),
+    'data-roll-accompaniment': accompaniment ? 'on' : 'off',
+    style: overlayStyle,
+  },
     // 顶部：返回、工程名、撤销重做、应用
     h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, padding: '6px 10px', borderBottom: `1px solid ${C.border}`, flexWrap: 'wrap' } },
       h(Btn, { onClick: close, title: tr('退出改谱，未应用的修改会保留', 'Leave the note editor; unapplied edits are kept') },
@@ -1211,7 +1379,32 @@ export function SingRoll({
         onClick: () => { stopPlaying(); seek(loop?.from ?? 0) },
         title: tr('停止并回到循环起点', 'Stop and return to the loop start'),
       }, tr('停止', 'Stop')),
-      h('span', { style: { fontFamily: 'Consolas, monospace', fontSize: 13, minWidth: 56, textAlign: 'center' } }, clock(positionSec)),
+      h('span', {
+        'data-roll-clock': true,
+        style: { fontFamily: 'Consolas, monospace', fontSize: 13, minWidth: 56, textAlign: 'center' },
+      }, clock(positionSec)),
+      h('span', { style: { width: 1, height: 18, background: C.border } }),
+      h('span', { style: { fontSize: 11, color: mutedText, whiteSpace: 'nowrap' } }, tr('显示', 'Show')),
+      h(Btn, {
+        onClick: () => zoomFromPlayhead(1.5),
+        title: tr('缩小：一屏看更多时间', 'Zoom out: show more time'),
+      }, tr('缩小', 'Out')),
+      h(Btn, {
+        onClick: () => zoomFromPlayhead(1 / 1.5),
+        title: tr('放大：看清单个字的歌词', 'Zoom in: read each lyric'),
+      }, tr('放大', 'In')),
+      h(Btn, {
+        onClick: fitAll,
+        disabled: view.spanSec >= scoreDuration - 1e-3,
+        title: tr('把整曲放进一屏（歌词会变小，可再放大）', 'Fit the whole song (lyrics get small; zoom back in)'),
+      }, tr('适应', 'Fit')),
+      h('span', {
+        'data-roll-span': true,
+        title: tr('一屏显示的时间长度；滚轮缩放，Shift+滚轮横向滚动', 'Time shown on screen; wheel zooms, Shift+wheel scrolls'),
+        style: { fontSize: 11, color: mutedText, minWidth: 54, whiteSpace: 'nowrap' },
+      }, view.spanSec >= scoreDuration - 1e-3
+        ? tr('全曲', 'Whole song')
+        : tr(`${view.spanSec.toFixed(1)} 秒`, `${view.spanSec.toFixed(1)} s`)),
       h('span', { style: { width: 1, height: 18, background: C.border } }),
       editable ? h(Segment, {
         value: mode,
@@ -1272,13 +1465,21 @@ export function SingRoll({
       }, tr('删除', 'Delete')) : null),
 
     h('div', { style: { display: 'flex', flex: 1, minHeight: 0, alignItems: 'stretch' } },
-      h('div', { ref: mainColumnRef, style: { display: 'flex', flexDirection: 'column', flex: 1, minWidth: 0, minHeight: 0 } },
+      h('div', {
+        ref: mainColumnRef,
+        'data-roll-view': JSON.stringify({
+          fromSec: view.fromSec, spanSec: view.spanSec, toSec: view.toSec,
+          pxPerSec: layout.pxPerSec, width: layout.width, durationSec: scoreDuration,
+        }),
+        style: { display: 'flex', flexDirection: 'column', flex: 1, minWidth: 0, minHeight: 0 },
+      },
         h('div', { style: { height: RULER_HEIGHT, flex: 'none', display: 'flex', borderBottom: `1px solid ${C.border}` } },
           h('div', { style: { width: KEY_WIDTH, flex: 'none', fontSize: 10, color: mutedText, display: 'flex', alignItems: 'center', justifyContent: 'center', borderRight: `1px solid ${C.border}` } },
             tr('秒', 's')),
           h('div', { style: { flex: 1, minWidth: 0, height: RULER_HEIGHT, position: 'relative', cursor: 'crosshair', overflow: 'hidden' } },
             h('canvas', {
               ref: rulerCanvasRef,
+              'data-roll-ruler': true,
               onPointerDown: onRulerPointerDown,
               onPointerMove: onRulerPointerMove,
               onPointerUp: onRulerPointerUp,
@@ -1289,7 +1490,18 @@ export function SingRoll({
           h('div', { style: { width: KEY_WIDTH, flex: 'none', fontSize: 10, color: mutedText, display: 'flex', alignItems: 'center', justifyContent: 'center', borderRight: `1px solid ${C.border}` } },
             tr('波形', 'Wave')),
           h('div', { style: { flex: 1, minWidth: 0, height: WAVE_HEIGHT, position: 'relative', overflow: 'hidden' } },
-            h('canvas', { ref: waveCanvasRef, style: { display: 'block', width: `${waveLayout.width}px`, height: `${WAVE_HEIGHT}px` } }))),
+            h('canvas', {
+              ref: waveCanvasRef,
+              'data-roll-wave': true,
+              onPointerDown: onWavePointerDown,
+              onPointerUp: onWavePointerUp,
+              onPointerCancel: () => { waveDragRef.current = null },
+              onDoubleClick: (event) => event.preventDefault(),
+              style: {
+                display: 'block', width: `${waveLayout.width}px`, height: `${WAVE_HEIGHT}px`,
+                touchAction: 'none', cursor: 'crosshair',
+              },
+            }))),
         editable
           ? h('div', { style: { display: 'flex', flex: 1, minHeight: 120, overflow: 'hidden', alignItems: 'flex-start' } },
           h('div', {
@@ -1348,7 +1560,27 @@ export function SingRoll({
               recovering,
               onRecover: recoverScore,
               onImport: () => fileInputRef.current?.click(),
-            }))),
+            })),
+        editable ? h('div', {
+          'data-roll-scrollbar': true,
+          onPointerDown: onScrollPointerDown,
+          onPointerMove: onScrollPointerMove,
+          onPointerUp: endScrollDrag,
+          onPointerCancel: endScrollDrag,
+          title: tr('拖动横向滚动；滚轮缩放，Shift+滚轮平移', 'Drag to scroll; wheel zooms, Shift+wheel pans'),
+          style: {
+            height: SCROLLBAR_HEIGHT, flex: 'none', position: 'relative', marginTop: 4, marginLeft: KEY_WIDTH,
+            borderRadius: 6, background: C.border, cursor: 'pointer', touchAction: 'none',
+            opacity: view.spanSec >= scoreDuration - 1e-3 ? 0.4 : 1,
+          },
+        }, h('div', {
+          'data-roll-thumb': true,
+          style: {
+            position: 'absolute', top: 2, bottom: 2,
+            left: `${thumb.left * 100}%`, width: `${thumb.width * 100}%`,
+            minWidth: 16, borderRadius: 5, background: C.accent,
+          },
+        })) : null),
 
       // 右侧：所选音符属性与状态
       editable ? h('div', {
@@ -1371,7 +1603,6 @@ export function SingRoll({
                 note: selectedNote,
                 nonce: lyricNonce,
                 onCommit: (value) => commit((current) => updateNote(current, selectedNote.id, { lyric: value })),
-                onSpaceToggle: () => { if (playingRef.current) stopPlaying(); else void startAt(positionRef.current) },
               }),
               h('div', { style: { display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 } },
                 h('label', { style: { fontSize: 11, color: mutedText, display: 'flex', flexDirection: 'column', gap: 3 } }, tr('起点 / 秒', 'Start / s'),
@@ -1398,8 +1629,8 @@ export function SingRoll({
                   'Double-click a note to write its lyric; an empty lyric holds the previous syllable. Drag either end to resize.')))
             : h('div', { style: { display: 'flex', flexDirection: 'column', gap: 8 } },
               h('p', { style: { ...descStyle, fontSize: 12, margin: 0, lineHeight: 1.7 } },
-                tr('双击空白新增音符，双击音符填词。拖动改时间和音高，拖两端改长短。',
-                  'Double-click empty space to add a note, double-click a note to write its lyric. Drag to change time and pitch, drag either end to resize.')),
+                tr('双击钢琴网格的空白新增音符，双击音符填词。单击任意时间轴空白（含波形）定位；拖动改时间和音高，拖两端改长短。',
+                  'Double-click empty space in the piano grid to add a note, double-click a note to write its lyric. Click any blank timeline area (waveform included) to seek; drag to change time and pitch, drag either end to resize.')),
               dirty ? h(Notice, null, changeSummary) : null,
               preview.status === 'error' ? h(Notice, { tone: 'error' }, preview.error) : null,
               preview.status === 'rendering' ? h('p', { style: { ...descStyle, fontSize: 11, margin: 0 } },
@@ -1424,8 +1655,8 @@ export function SingRoll({
           ),
           info?.estimated ? tr('　（估算谱）', '  (estimated score)') : ''),
         h('p', { style: { ...descStyle, fontSize: 11, margin: 0, lineHeight: 1.6 } },
-          tr('空格播放 / 暂停；Shift+空格在歌词里输入空格；Esc 退出。',
-            'Space plays/pauses; Shift+Space types a space in a lyric; Esc leaves.'))) : null),
+          tr('空格播放 / 暂停；歌词框里直接输入空格；滚轮缩放，Shift+滚轮横向滚动；Esc 退出。',
+            'Space plays/pauses; type spaces directly in a lyric; wheel zooms, Shift+wheel scrolls; Esc leaves.'))) : null),
 
     notice ? h('div', {
       style: {

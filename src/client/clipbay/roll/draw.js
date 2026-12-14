@@ -3,6 +3,10 @@
  *
  * 所有尺寸用 CSS 像素；组件负责 devicePixelRatio 缩放。绘制函数只读状态，
  * 不修改 editor，因此同一份状态可以在浏览器和测试桩上画。
+ *
+ * 三块画布共用 layout.view：网格、波形、标尺在同一时间窗口内取像素，
+ * 所以同一秒在三个画布上的 x 完全相同。窗口外的内容不画，音符只在边缘被
+ * 画布裁掉，不会被压扁。
  */
 import { formatSeconds, waveformColumns } from './geometry.js'
 
@@ -52,6 +56,18 @@ export const LIGHT = {
   rulerText: '#5b6575',
 }
 
+function viewOf(layout) {
+  return {
+    from: Number(layout?.view?.fromSec ?? 0),
+    to: Number(layout?.view?.toSec ?? layout?.durationSec ?? 0),
+  }
+}
+
+/** 这一屏里第一个可见刻度；不是从 0 开始画整曲。 */
+function firstTick(from, step) {
+  return Math.ceil((from - 1e-6) / step) * step
+}
+
 function roundedRect(ctx, x, y, width, height, radius) {
   const r = Math.max(0, Math.min(radius, width / 2, height / 2))
   if (typeof ctx.roundRect === 'function') {
@@ -72,12 +88,39 @@ function roundedRect(ctx, x, y, width, height, radius) {
   ctx.closePath()
 }
 
+/** 只在窗口内绘制，超出部分交给画布裁掉。 */
 function shadeRange(ctx, layout, colors, fromSec, toSec, color) {
-  const from = layout.xOf(fromSec)
-  const to = layout.xOf(toSec)
+  const view = viewOf(layout)
+  const from = Math.max(view.from, Number(fromSec) || 0)
+  const to = Math.min(view.to, Number(toSec) || 0)
   if (!(to > from)) return
+  const x = layout.xOf(from)
+  const width = layout.xOf(to) - x
+  if (!(width > 0)) return
   ctx.fillStyle = color
-  ctx.fillRect(from, 0, to - from, layout.height)
+  ctx.fillRect(x, 0, width, layout.height)
+}
+
+function drawPlayhead(ctx, layout, color, { withHandle = false } = {}) {
+  const view = viewOf(layout)
+  const sec = Number(layout.playheadSec)
+  if (!Number.isFinite(sec) || sec < view.from || sec > view.to) return
+  const x = layout.xOf(sec)
+  ctx.strokeStyle = color
+  ctx.lineWidth = 1.5
+  ctx.beginPath()
+  ctx.moveTo(x, 0)
+  ctx.lineTo(x, layout.height)
+  ctx.stroke()
+  if (withHandle) {
+    ctx.fillStyle = color
+    ctx.beginPath()
+    ctx.moveTo(x - 4, 0)
+    ctx.lineTo(x + 4, 0)
+    ctx.lineTo(x, 6)
+    ctx.closePath()
+    ctx.fill()
+  }
 }
 
 /**
@@ -85,6 +128,7 @@ function shadeRange(ctx, layout, colors, fromSec, toSec, color) {
  */
 export function drawRoll(ctx, { layout, editor, selection, hover, playheadSec, loop, colors = DARK, gridStepSec = 1, window: clipWindow, phrases = [] }) {
   const c = colors
+  const view = viewOf(layout)
   ctx.clearRect(0, 0, layout.width, layout.height)
   ctx.fillStyle = c.gridBg
   ctx.fillRect(0, 0, layout.width, layout.height)
@@ -113,11 +157,12 @@ export function drawRoll(ctx, { layout, editor, selection, hover, playheadSec, l
     shadeRange(ctx, layout, c, phrases[index].end, phrases[index + 1].start, c.rest)
   }
 
-  // 时间网格。
+  // 时间网格：只画这一屏里的刻度。
   const step = Math.max(0.1, Number(gridStepSec) || 1)
-  for (let sec = 0; sec <= layout.durationSec + 1e-6; sec += step) {
+  for (let sec = firstTick(view.from, step); sec <= view.to + 1e-6; sec += step) {
     const x = layout.xOf(sec)
-    const beam = Math.abs(sec % (step * 5)) < 1e-6
+    const beats = sec / (step * 5)
+    const beam = Math.abs(beats - Math.round(beats)) < 1e-6
     ctx.strokeStyle = beam ? c.majorLine : c.gridLine
     ctx.beginPath()
     ctx.moveTo(x, 0)
@@ -128,19 +173,22 @@ export function drawRoll(ctx, { layout, editor, selection, hover, playheadSec, l
   if (loop) {
     shadeRange(ctx, layout, c, loop.from, loop.to, c.loop)
     for (const edge of [loop.from, loop.to]) {
-      const x = layout.xOf(edge)
-      ctx.strokeStyle = c.loopEdge
-      ctx.beginPath()
-      ctx.moveTo(x, 0)
-      ctx.lineTo(x, layout.height)
-      ctx.stroke()
+      if (edge >= view.from && edge <= view.to) {
+        const x = layout.xOf(edge)
+        ctx.strokeStyle = c.loopEdge
+        ctx.beginPath()
+        ctx.moveTo(x, 0)
+        ctx.lineTo(x, layout.height)
+        ctx.stroke()
+      }
     }
   }
 
-  // 音符。
+  // 音符：窗口外的整块跳过，只在窗口边缘按下画布边界裁切。
   ctx.textBaseline = 'middle'
   for (const note of editor?.notes ?? []) {
     const rect = layout.noteRect(note)
+    if (rect.x > layout.width + 1 || rect.x + rect.width < -1) continue
     const selected = note.id === selection
     const hovered = note.id === hover
     roundedRect(ctx, rect.x + 0.5, rect.y + 0.5, Math.max(2, rect.width - 1), Math.max(2, rect.height - 1), 4)
@@ -152,33 +200,33 @@ export function drawRoll(ctx, { layout, editor, selection, hover, playheadSec, l
     if (rect.width >= 13 && layout.rowHeight >= 10 && note.lyric) {
       const room = Math.max(1, Math.floor((rect.width - 6) / 7))
       const text = note.lyric.length > room ? `${note.lyric.slice(0, Math.max(1, room - 1))}…` : note.lyric
+      // 歌词不能画出音符：窄音上的字被裁掉，比压到下一个音上更好读。
+      ctx.save()
+      ctx.beginPath()
+      ctx.rect(rect.x + 1, rect.y, Math.max(1, rect.width - 2), rect.height)
+      ctx.clip()
       ctx.fillStyle = selected ? c.noteSelectedText : c.noteText
       ctx.font = `${Math.min(13, Math.max(10, layout.rowHeight - 4))}px "Segoe UI","Microsoft YaHei",sans-serif`
       ctx.fillText(text, rect.x + 4, rect.y + rect.height / 2)
+      ctx.restore()
     }
   }
 
   // 播放线。
-  if (Number.isFinite(playheadSec) && playheadSec >= 0 && playheadSec <= layout.durationSec) {
-    const x = layout.xOf(playheadSec)
-    ctx.strokeStyle = c.playhead
-    ctx.lineWidth = 1.5
-    ctx.beginPath()
-    ctx.moveTo(x, 0)
-    ctx.lineTo(x, layout.height)
-    ctx.stroke()
-  }
+  drawPlayhead(ctx, { ...layout, playheadSec }, c.playhead)
 }
 
 /** 标尺：秒刻度、循环选区、播放线。 */
 export function drawRuler(ctx, { layout, colors = DARK, gridStepSec = 1, loop, playheadSec }) {
   const c = colors
+  const view = viewOf(layout)
   ctx.clearRect(0, 0, layout.width, layout.height)
   ctx.fillStyle = c.rulerBg
   ctx.fillRect(0, 0, layout.width, layout.height)
   if (loop) {
     shadeRange(ctx, layout, c, loop.from, loop.to, c.loop)
     for (const edge of [loop.from, loop.to]) {
+      if (edge < view.from || edge > view.to) continue
       const x = layout.xOf(edge)
       ctx.strokeStyle = c.loopEdge
       ctx.beginPath()
@@ -191,7 +239,7 @@ export function drawRuler(ctx, { layout, colors = DARK, gridStepSec = 1, loop, p
   ctx.fillStyle = c.rulerText
   ctx.font = '10px "Segoe UI","Microsoft YaHei",sans-serif'
   ctx.textBaseline = 'middle'
-  for (let sec = 0; sec <= layout.durationSec + 1e-6; sec += step) {
+  for (let sec = firstTick(view.from, step); sec <= view.to + 1e-6; sec += step) {
     const x = layout.xOf(sec)
     ctx.strokeStyle = c.majorLine
     ctx.beginPath()
@@ -200,21 +248,13 @@ export function drawRuler(ctx, { layout, colors = DARK, gridStepSec = 1, loop, p
     ctx.stroke()
     if (layout.width - x > 30) ctx.fillText(formatSeconds(sec), x + 4, layout.height / 2 - 1)
   }
-  if (Number.isFinite(playheadSec)) {
-    const x = layout.xOf(playheadSec)
-    ctx.fillStyle = c.playhead
-    ctx.beginPath()
-    ctx.moveTo(x - 4, 0)
-    ctx.lineTo(x + 4, 0)
-    ctx.lineTo(x, 6)
-    ctx.closePath()
-    ctx.fill()
-  }
+  drawPlayhead(ctx, { ...layout, playheadSec }, c.playhead, { withHandle: true })
 }
 
-/** 素材波形：素材时间与原谱同一条轴。 */
-export function drawWaveform(ctx, { layout, peaks, colors = DARK, window: clipWindow }) {
+/** 素材波形：素材时间与原谱同一条轴，播放线和循环与网格共用同一窗口。 */
+export function drawWaveform(ctx, { layout, peaks, colors = DARK, window: clipWindow, loop, playheadSec }) {
   const c = colors
+  const view = viewOf(layout)
   ctx.clearRect(0, 0, layout.width, layout.height)
   ctx.fillStyle = c.gridBg
   ctx.fillRect(0, 0, layout.width, layout.height)
@@ -230,13 +270,17 @@ export function drawWaveform(ctx, { layout, peaks, colors = DARK, window: clipWi
     shadeRange(ctx, layout, c, clipWindow.to, layout.durationSec, c.outside)
   }
 
-  const columns = waveformColumns(peaks, layout)
-  if (columns.length === 0) return
-  ctx.fillStyle = c.wave
-  const half = Math.max(1, middle - 2)
-  columns.forEach((column, index) => {
-    const top = middle - Math.min(1, Math.abs(column.max)) * half
-    const bottom = middle + Math.min(1, Math.abs(column.min)) * half
-    ctx.fillRect(layout.keyWidth + index, top, 1, Math.max(1, bottom - top))
-  })
+  const columns = waveformColumns(peaks, layout, { fromSec: view.from, toSec: view.to })
+  if (columns.length > 0) {
+    ctx.fillStyle = c.wave
+    const half = Math.max(1, middle - 2)
+    const originX = layout.xOf(view.from)
+    columns.forEach((column, index) => {
+      const top = middle - Math.min(1, Math.abs(column.max)) * half
+      const bottom = middle + Math.min(1, Math.abs(column.min)) * half
+      ctx.fillRect(originX + index, top, 1, Math.max(1, bottom - top))
+    })
+  }
+  if (loop) shadeRange(ctx, layout, c, loop.from, loop.to, c.loop)
+  drawPlayhead(ctx, { ...layout, playheadSec }, c.playhead)
 }
