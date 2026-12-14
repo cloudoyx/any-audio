@@ -234,6 +234,21 @@ def test_word_gate_drops_silence():
         raise AssertionError(f"the drop must be recorded: {dropped}")
 
 
+@check("a word whose span starts in a rest is kept when it was actually sung")
+def test_word_gate_keeps_a_word_that_overlaps_voice():
+    # ASR often puts a pickup word's start in the silence before it (段首抢拍).
+    # Its span median is silence, but 0.2 s of it is sung, so dropping it loses a
+    # real syllable. The gate must ask "is any of it voiced", not "is the median
+    # quiet".
+    rms, t = envelope_from([(1.8, 3.0)])
+    words = [{"text": "pickup", "start": 0.4, "end": 2.0, "text_raw": "pickup"}]
+    units, dropped = ears_words.read_units(words, "en", rms, t, 20.0, span_median)
+    if [unit["text"] for unit in units] != ["pickup"]:
+        raise AssertionError(f"the sung word must survive, dropped={dropped}")
+    if dropped:
+        raise AssertionError(f"nothing should be dropped here: {dropped}")
+
+
 @check("punctuation is not a lyric and an English contraction is restored")
 def test_clean_text_and_contractions():
     # The straight apostrophe is punctuation to the tokenizer, exactly as in the

@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import re
 
+import numpy as np
+
 PUNCT = "，。、；：？！“”‘’《》（）()[]{}.,;:?!\"'·…—"
 CONTRACTIONS = {
     "dont": "Don't", "ive": "I've", "im": "I'm", "id": "I'd", "ill": "I'll",
@@ -26,6 +28,12 @@ CONTRACTIONS = {
 }
 CASE_SENSITIVE = {"ill", "id", "lets"}
 WORD_GATE_DB = -60.0
+# A span is "silence" only when it contains no voiced frame at all. The median is
+# too coarse: a word whose ASR span starts in a rest (段首抢拍) has a silent
+# median and was dropped although it was sung. Measured on real segments in
+# round 2: 明, 不, 我, 腦 were all sung and all dropped this way.
+VOICED_FLOOR_DB = -50.0
+MIN_VOICED_FRAMES = 6  # 6 x 10 ms of voice anywhere in the span is enough to keep
 HAN = re.compile(r"[\u4e00-\u9fff]")
 
 
@@ -86,6 +94,15 @@ def to_simplified(text):
     return zhconv.convert(str(text), "zh-cn")
 
 
+def voiced_frames(rms, t, a, b):
+    """How many 10 ms frames inside [a, b) rise above the voiced floor."""
+    lo, hi = np.searchsorted(t, a), np.searchsorted(t, b)
+    if hi <= lo:
+        return 0
+    floor = 10 ** (VOICED_FLOOR_DB / 20)
+    return int(np.count_nonzero(rms[lo:hi] > floor))
+
+
 def read_units(words, lang, rms, t, song_dur, span_median):
     """ASR words -> timed lyric units, with everything dropped recorded.
 
@@ -122,7 +139,9 @@ def read_units(words, lang, rms, t, song_dur, span_median):
             continue
         level = span_median(rms, t, record["start"], min(record["end"], song_dur))
         record["level_db"] = round(level, 1)
-        if level <= WORD_GATE_DB:
+        voiced = voiced_frames(rms, t, record["start"], min(record["end"], song_dur))
+        record["voiced_frames"] = voiced
+        if voiced < MIN_VOICED_FRAMES:
             dropped.append({**record, "why": "word on silence (gate)"})
             continue
         units.append(record)
