@@ -42,7 +42,7 @@ const mod = new Function('require', 'window', `${code}\nreturn __AnyAudioClient`
   throw new Error(`unexpected require(${JSON.stringify(id)})`)
 }, fakeWindow)
 
-const { EarsTab, earsInstallRows, ToolSwitches, Page, jobFailure } = mod.__test
+const { EarsTab, earsInstallRows, earsInstallPlan, ToolSwitches, Page, jobFailure } = mod.__test
 const { setLanguage } = mod.__test
 setLanguage('zh')
 
@@ -103,8 +103,12 @@ const state = {
 }
 const tree = EarsTab({ state, reload: async () => {}, notify: () => {} })
 
-step('the ears tab is three sections: status, install and recognition', () => {
-  assert.deepEqual(titles(tree), ['耳朵状态', '按需勾选并一键安装', '听写与识别'])
+step('the ears tab starts with status and recognition, and invents no install list', () => {
+  // Before the host answers there is no honest install list: an empty one would
+  // read as "everything is installed", so the card stays away until /ears/status
+  // says what exists.
+  assert.deepEqual(titles(tree), ['耳朵状态', '听写与识别'])
+  assert.ok(text(tree).includes('正在检测'), 'the page must say it is still checking')
 })
 
 const statusFixture = {
@@ -123,8 +127,8 @@ const statusFixture = {
 step('the install list has the shared base and the three capabilities', () => {
   const rows = earsInstallRows(statusFixture)
   assert.deepEqual(rows.map((row) => row.label),
-    ['基础环境（共用）', '分轨（人声与其余）', '听写（多语 Whisper）', '识谱（GAME 1.0.3）'])
-  assert.ok(/共用/.test(rows[0].label), 'the base row says it is shared')
+    ['耳朵基础环境', '分轨（人声与其余）', '听写（多语 Whisper）', '识谱（GAME 1.0.3）'])
+  assert.equal(rows[0].label, '耳朵基础环境', 'the base belongs to the ears, not to singing')
   assert.deepEqual(rows.map((row) => row.mb), [185.1, 63.7, 463.5, 376])
   assert.equal(rows[2].installed, true, 'an installed item is marked installed')
 })
@@ -137,21 +141,42 @@ step('the install list is empty until the host answers, so no size can be invent
 step('every install row explains itself', () => {
   const rows = earsInstallRows(statusFixture)
   const text = rows.map((row) => `${row.label} ${row.desc}`).join('\n')
-  assert.ok(/独立 Python 运行环境与依赖/.test(text), 'base description')
+  assert.ok(/只供耳朵内部使用/.test(text), 'the base row says it is for the ears alone')
+  assert.ok(/和唱歌、VST3 各用一套/.test(text), 'the base row says it is independent of singing and VST3')
   assert.ok(/UVR-MDX-NET/.test(text), 'separation description')
   assert.ok(/多语模型/.test(text), 'transcription description')
   assert.ok(/GAME 1\.0\.3/.test(text), 'scoring description')
 })
 
-step('the page offers install, environment check and removal', () => {
-  for (const label of ['安装所选', '检查环境', '移除所选']) {
-    assert.ok(findClickable(tree, label), `missing button: ${label}`)
+step('a partial install shows only what is missing and keeps removal reachable', () => {
+  const plan = earsInstallPlan(statusFixture)
+  assert.equal(plan.complete, false, 'one installed component is not a complete install')
+  assert.deepEqual(plan.missingRows.map((row) => row.id), ['base', 'separate', 'score'])
+  assert.deepEqual(plan.installedRows.map((row) => row.id), ['transcribe'])
+  assert.equal(plan.showPanel, true, 'a partial install still needs its panel')
+  // The page source offers install, check and removal in that panel.
+  const source = readFileSync(join(root, 'src/client/settings.js'), 'utf8')
+  for (const label of ['安装所选', '检查环境', '移除']) {
+    assert.ok(source.includes(`t('${label}')`), `missing control: ${label}`)
   }
 })
 
-step('install is disabled until something is ticked', () => {
-  const button = findClickable(tree, '安装所选')
-  assert.equal(button.props.disabled, true, 'nothing selected means nothing to install')
+step('a complete install folds the list away, and management brings it back', () => {
+  const complete = {
+    ...statusFixture,
+    base: { installed: true, mb: 185.1, runtimeInstalled: true, depsReady: true },
+    components: statusFixture.components.map((component) => ({ ...component, installed: true })),
+    ready: { separate: true, transcribe: true, score: true },
+  }
+  const folded = earsInstallPlan(complete)
+  assert.equal(folded.complete, true)
+  assert.deepEqual(folded.missingRows, [])
+  assert.equal(folded.showPanel, false, 'a list of installed things is noise')
+  const managed = earsInstallPlan(complete, { managing: true })
+  assert.equal(managed.showPanel, true, 'managing must reopen the list for checks and removal')
+  assert.equal(managed.installedRows.length, 4)
+  // A running install keeps its progress visible even if the last status said done.
+  assert.equal(earsInstallPlan(complete, { installing: true }).showPanel, true)
 })
 
 step('the language and thread defaults are configurable', () => {

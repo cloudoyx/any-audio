@@ -1232,8 +1232,8 @@ function SingingTab({ state, reload, notify }) {
  */
 const EARS_ITEM_TEXT = {
   base: {
-    label: () => t('基础环境（共用）'),
-    desc: () => t('独立 Python 运行环境与依赖。分轨、听写、识谱都需要它；不共用唱歌或 VST3 的环境。'),
+    label: () => t('耳朵基础环境'),
+    desc: () => t('只供耳朵内部使用：独立的 Python 运行环境与依赖，和唱歌、VST3 各用一套，互不借用也不改版本。分轨、听写、识谱都要它。'),
   },
   separate: {
     label: () => t('分轨（人声与其余）'),
@@ -1254,8 +1254,9 @@ const EARS_ITEM_TEXT = {
  *
  * Pure on purpose: the page fetches the status asynchronously, so the list has
  * to be derivable without a component — that is also what makes it testable
- * without a browser. The base is its own row and says it is shared, because
- * "one click" must never look like one blind 1.1 GB download.
+ * without a browser. The base is its own row and says it belongs to the ears
+ * alone, because "one click" must never look like one blind 1.1 GB download,
+ * and the shared environment must never be mistaken for the singing one.
  */
 function earsInstallRows(status) {
   if (!status?.ok) return []
@@ -1266,7 +1267,7 @@ function earsInstallRows(status) {
     mb: status.base?.mb ?? null,
     installed: Boolean(status.base?.installed),
     detail: status.base?.runtimeInstalled && !status.base?.depsReady
-      ? t('运行环境在，但依赖没装完：请重新安装「基础环境」。')
+      ? t('运行环境在，但依赖没装完：请重新安装「耳朵基础环境」。')
       : '',
   }]
   for (const component of status.components ?? []) {
@@ -1284,6 +1285,30 @@ function earsInstallRows(status) {
   return rows
 }
 
+/**
+ * What the install card shows for one status answer.
+ *
+ * Pure, so the interesting states are testable without a browser: a complete
+ * install hides the tick list (a list of things you already have is noise), a
+ * partial one shows only what is missing, and the installed rows stay reachable
+ * for removal. Nothing is hidden forever: the status card always offers the
+ * environment check and a way back into the list.
+ */
+export function earsInstallPlan(status, { managing = false, installing = false } = {}) {
+  const rows = earsInstallRows(status)
+  const missingRows = rows.filter((row) => !row.installed)
+  const installedRows = rows.filter((row) => row.installed)
+  const complete = rows.length > 0 && missingRows.length === 0
+  return {
+    rows,
+    missingRows,
+    installedRows,
+    complete,
+    // An empty list means "the host has not answered", not "all installed".
+    showPanel: rows.length > 0 && (!complete || managing || installing),
+  }
+}
+
 function EarsTab({ state, reload, notify }) {
   const [form, setForm] = useState(() => (state?.config?.ears ? JSON.parse(JSON.stringify(state.config.ears)) : null))
   const [status, setStatus] = useState(null)
@@ -1291,6 +1316,9 @@ function EarsTab({ state, reload, notify }) {
   const [busy, setBusy] = useState('')
   const [selected, setSelected] = useState(() => new Set())
   const [touched, setTouched] = useState(false)
+  // The full list is hidden once everything is installed; this is the way back
+  // to it for checks and removal.
+  const [managing, setManaging] = useState(false)
 
   const loadStatus = useCallback(async () => {
     try {
@@ -1409,16 +1437,17 @@ function EarsTab({ state, reload, notify }) {
     }
   }
 
-  async function remove() {
-    const items = [...selected]
-    if (items.length === 0) return
-    if (!window.confirm(t('移除所选耳朵文件？只会删除耳朵自己下载的模型与运行环境，其他插件和工程不受影响。'))) return
+  async function remove(items) {
+    if (!items?.length) return
+    const labels = items.map((id) => EARS_ITEM_TEXT[id]?.label() ?? id).join('、')
+    if (!window.confirm(t('移除「{0}」？只会删除耳朵自己下载的文件，其他插件和工程不受影响。', labels))) return
     setBusy('remove')
     try {
       const data = await api('/ears/remove', { method: 'POST', body: { items } })
       if (data.ok === false) notify(data.error ?? t('移除失败'), 'error')
       else notify(t('已移除所选文件'))
       setTouched(false)
+      setManaging(false)
       await loadStatus()
     } catch (error) {
       notify(error.message, 'error')
@@ -1431,68 +1460,102 @@ function EarsTab({ state, reload, notify }) {
   const percent = job && job.total ? (job.received / job.total) * 100 : null
   const ready = status?.ok && status.base?.installed
     && status.ready?.separate && status.ready?.transcribe && status.ready?.score
-  const rows = earsInstallRows(status)
+  const plan = earsInstallPlan(status, { managing, installing })
+  const { missingRows, installedRows, complete, showPanel } = plan
   const freeGb = status?.disk?.freeBytes ? (status.disk.freeBytes / (1024 ** 3)).toFixed(1) : null
   const missingReady = status?.ok
     ? ['separate', 'transcribe', 'score'].filter((id) => !status.ready?.[id]).map((id) => EARS_ITEM_TEXT[id].label())
     : []
+  const checkButton = h(Btn, { disabled: busy === 'check' || installing, onClick: check }, t('检查环境'))
 
   return h(Fragment, null,
     h(Card, {
       title: t('耳朵状态'),
-      desc: t('耳朵负责听：分轨、听写、识谱对齐。它有自己的运行环境，不依赖唱歌与 VST3；不装耳朵时其他功能照常可用。'),
+      desc: t('耳朵负责听：分轨、听写、识谱对齐。它只用自己的「耳朵基础环境」，和唱歌、VST3 各自独立、互不影响；不装耳朵时其他功能照常可用。'),
     },
       status?.ok
         ? h(Fragment, null,
           h('div', { style: S.row },
-            h('span', { style: S.chip }, t('基础环境：{0}', status.base?.installed ? t('已安装') : t('未安装'))),
+            h('span', { style: S.chip }, t('耳朵基础环境：{0}', status.base?.installed ? t('已安装') : t('未安装'))),
             ...['separate', 'transcribe', 'score'].map((id) => h('span', { key: id, style: S.chip },
               `${EARS_ITEM_TEXT[id].label()}：${status.ready?.[id] ? t('已安装') : t('未安装')}`)),
           ),
-          h('div', { style: S.desc }, ready ? t('耳朵已就绪，接口与识谱都可用。') : t('尚未就绪：{0}', missingReady.join('、') || t('基础环境'))),
+          h('div', { style: S.desc }, ready ? t('耳朵已就绪，接口与识谱都可用。') : t('尚未就绪：{0}', missingReady.join('、') || t('耳朵基础环境'))),
           status.paths?.root ? h('div', { style: S.mono }, t('存放位置：{0}', status.paths.root)) : null,
           freeGb ? h('div', { style: S.desc }, t('该磁盘可用约 {0} GB', freeGb)) : null,
           status.base?.runtimeInstalled && !status.base?.depsReady
-            ? h('div', { style: S.desc }, t('运行环境在，但依赖没装完：请重新安装「基础环境」。'))
+            ? h('div', { style: S.desc }, t('运行环境在，但依赖没装完：请重新安装「耳朵基础环境」。'))
             : null,
+          h('div', { style: S.row },
+            checkButton,
+            complete && !showPanel
+              ? h(Btn, { onClick: () => setManaging(true) }, t('管理安装'))
+              : null,
+          ),
         )
         : h('p', { style: S.desc }, status?.error ? t('状态检测失败：{0}', status.error) : t('正在检测…')),
     ),
-    h(Card, {
-      title: t('按需勾选并一键安装'),
-      desc: t('只在明确勾选后下载。翻唱要三样；只知道词就只要基础环境 + 听写；已有独立人声但缺谱则加识谱。'),
-    },
-      ...rows.map((row) => {
-        return h('div', { key: row.id, style: { ...S.row, alignItems: 'flex-start', flexDirection: 'column', gap: 2, marginBottom: 8 } },
+    showPanel
+      ? h(Card, {
+        title: complete ? t('管理耳朵文件') : t('按需勾选并一键安装'),
+        desc: complete
+          ? t('耳朵已经全部装好。需要腾空间时可以在这里单独移除；移除后随时能重装。')
+          : t('只列出还没装的。全部装完后这一块会自动收起，之后仍能在「耳朵状态」里检查和移除。'),
+      },
+        ...missingRows.map((row) => h('div', { key: row.id, style: { ...S.row, alignItems: 'flex-start', flexDirection: 'column', gap: 2, marginBottom: 8 } },
           h(Switch, {
             checked: selected.has(row.id),
             onChange: (checked) => toggle(row.id, checked),
             label: `${row.label}　${row.mb ? t('约 {0} MB', row.mb) : ''}`,
             title: row.desc,
           }),
-          h('span', { style: S.desc },
-            `${row.desc}${row.installed ? `　${t('已安装')}` : ''}${row.detail ? `　${row.detail}` : ''}`),
-        )
-      }),
-      h('div', { style: S.row },
-        h(Btn, {
-          kind: 'primary',
-          disabled: installing || selected.size === 0 || busy === 'install',
-          onClick: install,
-        }, installing ? t('正在安装…') : t('安装所选')),
-        h(Btn, { disabled: busy === 'check' || installing, onClick: check }, t('检查环境')),
-        h(Btn, { disabled: busy === 'remove' || installing || selected.size === 0, onClick: remove }, t('移除所选')),
-      ),
-      job ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4 } },
-        h('div', { style: { ...S.row, justifyContent: 'space-between' } },
-          h('span', { style: S.label }, job.status === 'running'
-            ? `${t('正在安装')}${percent !== null ? ` ${Math.round(percent)}%` : ''}${job.message ? ` · ${job.message}` : ''}`
-            : job.status === 'done' ? t('完成：{0}', job.message || t('已安装')) : t('失败：{0}', jobFailure(job))),
-          job.total ? h('span', { style: S.mono }, `${bytes(job.received)} / ${bytes(job.total)}`) : null,
+          h('span', { style: S.desc }, `${row.desc}${row.detail ? `　${row.detail}` : ''}`),
+        )),
+        installedRows.length && (complete || managing)
+          ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6, marginTop: 4 } },
+            h('span', { style: { ...S.label, color: C.muted } }, t('已安装的耳朵组件')),
+            ...installedRows.map((row) => h('div', { key: row.id, style: { ...S.row, alignItems: 'flex-start' } },
+              h('span', { style: { flex: 1, minWidth: 0 } },
+                h('span', { style: { fontWeight: 600 } }, row.label),
+                h('span', { style: S.desc }, `　${t('已安装')}${row.mb ? ` · ${t('约 {0} MB', row.mb)}` : ''}`),
+              ),
+              h(Btn, {
+                disabled: installing || busy === 'remove',
+                onClick: () => void remove([row.id]),
+              }, t('移除')),
+            )),
+          )
+          : null,
+        !complete && !managing && installedRows.length
+          ? h('div', { style: S.row },
+            h('span', { style: S.desc }, t('已安装 {0} 项', installedRows.length)),
+            h(Btn, { onClick: () => setManaging(true) }, t('管理已安装')),
+          )
+          : null,
+        h('div', { style: S.row },
+          missingRows.length
+            ? h(Btn, {
+              kind: 'primary',
+              disabled: installing || selected.size === 0 || busy === 'install',
+              onClick: install,
+            }, installing ? t('正在安装…') : t('安装所选'))
+            : null,
+          checkButton,
+          complete || managing
+            ? h(Btn, { disabled: installing, onClick: () => setManaging(false) }, t('收起管理'))
+            : null,
         ),
-        h('div', { style: S.bar }, h('div', { style: S.barFill(percent ?? (job.status === 'done' ? 100 : 0)) })),
-      ) : null,
-    ),
+        job ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4 } },
+          h('div', { style: { ...S.row, justifyContent: 'space-between' } },
+            h('span', { style: S.label }, job.status === 'running'
+              ? `${t('正在安装')}${percent !== null ? ` ${Math.round(percent)}%` : ''}${job.message ? ` · ${job.message}` : ''}`
+              : job.status === 'done' ? t('完成：{0}', job.message || t('已安装')) : t('失败：{0}', jobFailure(job))),
+            job.total ? h('span', { style: S.mono }, `${bytes(job.received)} / ${bytes(job.total)}`) : null,
+          ),
+          h('div', { style: S.bar }, h('div', { style: S.barFill(percent ?? (job.status === 'done' ? 100 : 0)) })),
+        ) : null,
+      )
+      : null,
     h(Card, {
       title: t('听写与识别'),
       desc: t('听写用同一个多语模型；指定语言能减少自动判断的误差。认为需要更干净的人声时，可以在工具调用里要求三遍分轨。'),

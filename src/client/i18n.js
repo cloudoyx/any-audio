@@ -557,8 +557,8 @@ export const EN = {
   '关闭后模型不再分轨、听写、识谱；已下载的耳朵文件仍可在设置页管理': 'Turn off to stop the model separating, transcribing and scoring; downloaded ears files are still managed on the settings page',
   '耳朵': 'Ears',
   '耳朵状态': 'Ears status',
-  '耳朵负责听：分轨、听写、识谱对齐。它有自己的运行环境，不依赖唱歌与 VST3；不装耳朵时其他功能照常可用。': 'The ears listen: separation, transcription and note alignment. They have their own environment and do not depend on singing or VST3; everything else works without them.',
-  '基础环境：{0}': 'Base environment: {0}',
+  '耳朵负责听：分轨、听写、识谱对齐。它只用自己的「耳朵基础环境」，和唱歌、VST3 各自独立、互不影响；不装耳朵时其他功能照常可用。': 'The ears listen: separation, transcription and note alignment. They use their own ears base environment and stay independent of singing and VST3; everything else works without them.',
+  '耳朵基础环境：{0}': 'Ears base environment: {0}',
   '分轨（人声与其余）': 'Separation (vocal and the rest)',
   '听写（多语 Whisper）': 'Transcription (multilingual Whisper)',
   '识谱（GAME 1.0.3）': 'Scoring (GAME 1.0.3)',
@@ -567,18 +567,25 @@ export const EN = {
   '把人声听成音符，并把词挂到音上，产出可改的带词谱。': 'Hears the voice as notes and attaches the words to them, giving an editable score with lyrics.',
   '耳朵已就绪，接口与识谱都可用。': 'The ears are ready: stems, text and scores all work.',
   '尚未就绪：{0}': 'Not ready yet: {0}',
-  '基础环境': 'Base environment',
+  '耳朵基础环境': 'Ears base environment',
   '存放位置：{0}': 'Stored in {0}',
   '该磁盘可用约 {0} GB': 'About {0} GB free on that disk',
-  '运行环境在，但依赖没装完：请重新安装「基础环境」。': 'The runtime is there but its dependencies are incomplete: install the base environment again.',
+  '运行环境在，但依赖没装完：请重新安装「耳朵基础环境」。': 'The runtime is there but its dependencies are incomplete: install the ears base environment again.',
   '按需勾选并一键安装': 'Tick what you need, install in one click',
-  '只在明确勾选后下载。翻唱要三样；只知道词就只要基础环境 + 听写；已有独立人声但缺谱则加识谱。': 'Nothing downloads until you tick it. A cover needs all three; timed words need only the base plus transcription; an isolated vocal that needs a score adds scoring.',
-  '基础环境（共用）': 'Base environment (shared)',
-  '独立 Python 运行环境与依赖。分轨、听写、识谱都需要它；不共用唱歌或 VST3 的环境。': 'An independent Python runtime with its dependencies. Separation, transcription and scoring all need it; it shares nothing with singing or the VST3 runtime.',
+  '只在明确勾选后下载。翻唱要三样；只知道词就只要耳朵基础环境 + 听写；已有独立人声但缺谱则加识谱。': 'Nothing downloads until you tick it. A cover needs all three; timed words need only the ears base plus transcription; an isolated vocal that needs a score adds scoring.',
+  '只供耳朵内部使用：独立的 Python 运行环境与依赖，和唱歌、VST3 各用一套，互不借用也不改版本。分轨、听写、识谱都要它。': 'Used inside the ears only: an independent Python runtime and dependencies, separate from singing and VST3, with no shared packages or versions. Separation, transcription and scoring all need it.',
+  '只列出还没装的。全部装完后这一块会自动收起，之后仍能在「耳朵状态」里检查和移除。': 'Only what is still missing is listed. Once everything is installed this block folds away; the ears status card still offers the check and removal.',
+  '管理安装': 'Manage installation',
+  '管理耳朵文件': 'Manage ears files',
+  '耳朵已经全部装好。需要腾空间时可以在这里单独移除；移除后随时能重装。': 'Everything the ears need is installed. Remove a piece here when you need the space; you can install it again at any time.',
+  '已安装的耳朵组件': 'Installed ears components',
+  '已安装 {0} 项': '{0} installed',
+  '管理已安装': 'Manage installed',
+  '收起管理': 'Done managing',
+  '移除「{0}」？只会删除耳朵自己下载的文件，其他插件和工程不受影响。': 'Remove “{0}”? Only the files the ears downloaded are deleted; other plugins and projects are unaffected.',
   '约 {0} MB': 'about {0} MB',
   '安装所选': 'Install selected',
   '检查环境': 'Check environment',
-  '移除所选': 'Remove selected',
   '耳朵组件已安装': 'Ears components installed',
   '正在安装…': 'Installing…',
   '已有一个安装任务在进行': 'An install is already running',
@@ -586,12 +593,11 @@ export const EN = {
   '缺少依赖：{0}': 'Missing dependencies: {0}',
   '环境检查没有通过：{0}': 'The environment check failed: {0}',
   '未知原因': 'unknown reason',
-  '耳朵运行环境还没装：先安装「基础环境」。': 'The ears runtime is not installed yet: install the base environment first.',
-  '依赖没装全：请重新安装「基础环境」。': 'The dependencies are incomplete: install the base environment again.',
+  '耳朵运行环境还没装：先安装「耳朵基础环境」。': 'The ears runtime is not installed yet: install the ears base environment first.',
+  '依赖没装全：请重新安装「耳朵基础环境」。': 'The dependencies are incomplete: install the ears base environment again.',
   '磁盘空间不足：换一个磁盘或先清理空间，再安装。': 'Not enough disk space: free some space (or use another disk) and install again.',
   '缺少耳朵组件：按需勾选后点击「安装所选」。': 'An ears component is missing: tick what you need and press Install selected.',
   '下载失败：网络或镜像不可用，稍后重试即可，已下载的部分不会重来。': 'The download failed: the network or mirror is unavailable. Retry later — what already downloaded is kept.',
-  '移除所选耳朵文件？只会删除耳朵自己下载的模型与运行环境，其他插件和工程不受影响。': 'Remove the selected ears files? Only the models and runtime the ears downloaded are deleted; other plugins and projects are unaffected.',
   '移除失败': 'Removal failed',
   '已移除所选文件': 'Selected files removed',
   '耳朵文件': 'Ears files',
@@ -701,8 +707,8 @@ export function jobFailure(job) {
   }
   // Ears: the host names the reason as a stable code, so the settings page can
   // say what to do instead of showing a spawn error to a non-programmer.
-  if (job?.errorCode === 'ENV_MISSING') return translate(LANG, '耳朵运行环境还没装：先安装「基础环境」。')
-  if (job?.errorCode === 'SELF_CHECK_FAILED') return translate(LANG, '依赖没装全：请重新安装「基础环境」。')
+  if (job?.errorCode === 'ENV_MISSING') return translate(LANG, '耳朵运行环境还没装：先安装「耳朵基础环境」。')
+  if (job?.errorCode === 'SELF_CHECK_FAILED') return translate(LANG, '依赖没装全：请重新安装「耳朵基础环境」。')
   if (job?.errorCode === 'NO_SPACE') return translate(LANG, '磁盘空间不足：换一个磁盘或先清理空间，再安装。')
   if (job?.errorCode === 'MISSING_COMPONENT') return translate(LANG, '缺少耳朵组件：按需勾选后点击「安装所选」。')
   if (job?.errorCode === 'DOWNLOAD_FAILED') return translate(LANG, '下载失败：网络或镜像不可用，稍后重试即可，已下载的部分不会重来。')

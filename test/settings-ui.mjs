@@ -7,12 +7,39 @@ import { readFileSync, readdirSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { build } from 'esbuild'
 
 import { RECOMMENDED_FONTS } from '../src/audio/fonts.js'
 import { builtInCatalog } from '../src/audio/vst3-catalog.js'
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
-const source = await readFile(join(root, 'lib', 'client.js'), 'utf8')
+// Build from source in memory, like the release build does, instead of reading
+// lib/client.js: this worktree is shared with other sessions, and lib/ carries
+// whatever they last built. A test must see this checkout's sources.
+const built = await build({
+  entryPoints: [join(root, 'src/client/index.js')],
+  bundle: true,
+  write: false,
+  format: 'iife',
+  globalName: '__AnyAudioClient',
+  target: ['chrome120'],
+  platform: 'browser',
+  external: ['react', 'react/jsx-runtime', 'react-dom'],
+  charset: 'utf8',
+  logLevel: 'silent',
+})
+const bundled = built.outputFiles[0].text
+const source = `window.__ModuleLoader__.load({ id: 'dsh-any-audio', factory: require => {
+  const module = { exports: {} }
+  const exports = module.exports
+  ${bundled}
+  const mod = __AnyAudioClient
+  exports.name = mod.name
+  exports.apply = mod.apply
+  exports.inject = mod.inject
+  exports.__test = mod.__test
+  return module.exports
+} })`
 
 const react = {
   createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }),
