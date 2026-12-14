@@ -7,6 +7,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { loadEarsScore, summarizeEarsScore } from '../src/audio/ears-score-ref.js'
 import { earsToolDefinition } from '../src/tools/ears.js'
+import { singToolDefinition } from '../src/tools/sing.js'
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
 const workspace = join(root, '.anyaudio', 'test-ears-guidance')
@@ -78,6 +79,20 @@ const report = {
 }
 await writeFile(join(earsRoot, job, 'score.json'), JSON.stringify(score, null, 1), 'utf8')
 await writeFile(join(earsRoot, job, 'report.json'), JSON.stringify(report, null, 1), 'utf8')
+
+await test('routine covers have a complete path without loading a skill', () => {
+  const ears = earsToolDefinition.description
+  const sing = singToolDefinition.description
+  assert.match(ears, /separate \+ transcribe \+ score/)
+  assert.match(ears, /confirm analysis used the separated vocal/i)
+  assert.match(ears, /earsJob straight to anyaudio_sing.*projectId.*voicebank/i)
+  assert.match(ears, /lyricEdits.*within the phrase/i)
+  assert.match(ears, /backing\.wav once.*separate track/i)
+  assert.match(sing, /editable score/i)
+  assert.match(sing, /earsJob preserves phrase boundaries/i)
+  assert.match(sing, /Settings → AnyAudio → 唱歌/)
+  assert.doesNotMatch(ears + sing, /(?:load|read|consult).*?skill/i)
+})
 
 await test('ears description makes the wish enough and picks tasks by input', () => {
   assert.match(earsText, /only need to say the wish/i, 'the person only has to say the wish')
@@ -156,6 +171,10 @@ await test('both skills keep the same review and cover rules', async () => {
   const ears = await readFile(join(root, 'src', 'skills', 'anyaudio-ears.md'), 'utf8')
   assert.match(ears, /复核交接：有据才改，只改本句/)
   assert.match(ears, /录音优先，名曲查谱/)
+  assert.match(ears, /一字多音/)
+  assert.match(ears, /独立人声|静音轨/)
+  assert.match(ears, /已对轨的有声书/)
+  assert.doesNotMatch(ears, /anyaudio_ears\(input:/)
   assert.match(ears, /以录音为准/)
   assert.match(ears, /只允许[\s\S]*本句内[\s\S]*lyricEdits/)
   assert.match(ears, /猜一个字/)
@@ -182,6 +201,8 @@ await test('both skills keep the same review and cover rules', async () => {
 
 await test('the prompt section points at the same rules', async () => {
   const index = await readFile(join(root, 'src', 'index.js'), 'utf8')
+  assert.match(index, /Routine covers need only the tool descriptions/i)
+  assert.doesNotMatch(index, /load it before using the ears/i)
   assert.match(index, /dry vocal or their own recording → transcribe \+ score/)
   assert.match(index, /never hand-copy the notes/)
   assert.match(index, /lyrics string is not automatically the correction/)

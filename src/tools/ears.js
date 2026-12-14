@@ -225,40 +225,15 @@ function failureMessage({ error, status, outDir, workspaceRoot, separated, vocal
 export const earsToolDefinition = finalizeTool({
   name: 'anyaudio_ears',
   description:
-    'Listen to local audio and return what can be worked with: separated stems, timed words, and a singable score with lyrics. ' +
-    'Use it whenever the person wants to cover a song, pull a vocal and backing out of a mix, get timed words, or turn a recording into a score — ' +
-    'they only need to say the wish; there is no need to name this tool or pick the tasks yourself. ' +
-    'Choose tasks by what the input is: a mixed song → separate + transcribe + score; a dry vocal or a recording the person supplied → ' +
-    'transcribe + score (skip separate, which would only hurt an already-clean voice); dialogue, an audiobook or a word check → transcribe only. ' +
-    'Default to all three only for a mixed song. ' +
-    'Pass language:"zh" for Chinese and "en" for English; use "auto" only when the language is genuinely unknown, because a short clip is where detection guesses wrong. ' +
-    'Chinese is read by FunASR and English by Whisper Medium — the accepted engines; a leftover Whisper small can still produce words but is only a compatibility fallback, ' +
-    'so say it is not the accepted setup and point to Settings → AnyAudio → 耳朵 to install the language needed. ' +
-    'Pass "lyrics" when the person already knows the words: it is the fallback when no transcript can be produced (timing is then estimated and the report says so). ' +
-    'With a transcript the transcript wins because it is what was actually sung, and a difference from the supplied lyrics is a doubt to report — ' +
-    'the lyrics string is not automatically the correction. ' +
-    'Everything is local; audio is never uploaded. Products are written under .anyaudio/ears/<job>/ and returned as paths: ' +
-    'vocal.wav, backing.wav, words.json, notes.json, score.json (notes as {start,dur,midi,lyric}), singing_notes.json and report.json. ' +
-    'When the job is written under the workspace\'s .anyaudio/ears/<job> (the default), the answer carries earsJob plus a compact per-phrase review handoff ' +
-    'instead of a note list: note index range and text per phrase, words that found no note, flags, and the engine\'s own review operations. ' +
-    'Pass earsJob straight to anyaudio_sing and keep lyric fixes to lyricEdits; copying 277 notes by hand is how a phrase-split score ends up sung as one segment. ' +
-    'Treat that handoff as review evidence, not as a certificate: you may check homophones, phrase starts and missing words, but change a lyric only when the transcript, ' +
-    'the person\'s lyric line or the report itself supports that exact character at that note. Change only the lyric of notes inside that phrase — never pitch, start, ' +
-    'duration or sustains, never add a note, and never move a word across a phrase. If a missing word has no free note in its phrase, leave it as a doubt and say so. ' +
-    'Do not present a guessed character as a correction, and do not claim the lyrics are all right. ' +
-    'If the person supplied their own recording, treat that recording as the performance and analyse it, rather than a re-synthesised stand-in. ' +
-    'For a named song with no recording, look up its real score before singing instead of inventing the melody. ' +
-    'The returned four-field notes (legacy/custom outDir only) are exactly what anyaudio_sing accepts, and the score is what a roll window edits. ' +
-    'Every answer says which signal was actually analysed (the separated vocal or the original mix), whether that vocal was reused, and how long each step took. ' +
-    'It also reports the engine that actually read the words (FunASR, Whisper Medium, or the old compatibility small), whether that dictation was carried over from the job, ' +
-    'and — only when the old small ran — a plain Chinese hint to install that language\'s dictation. ' +
-    'The job folder comes back as retry.outDir: pass it back as outDir to retry the same task without separating again and to confirm which vocal the score came from; ' +
-    'a retry that omits it starts a new job. A retry whose stored vocal no longer matches the audio is refused (SEPARATION_STALE) instead of quietly analysing the mix; ' +
-    'the failure names the folder to retry in and what to run. ' +
-    'This tool never picks a voicebank, never creates tracks and never changes an existing project — that is the caller\'s decision. ' +
-    'If a capability is not installed the error names the item and the settings page; install it there and run the tool again — never download models or install packages yourself. ' +
-    'Accuracy is honest, not promised: report the missing words and flags it returns instead of claiming the lyrics were all placed. ' +
-    'The accepted bar is that each phrase needs only one or two known fixes, not that it is perfect.',
+    'Analyse local audio. Users only need to say the wish. Use their recording and choose tasks by content and goal. ' +
+    'For a cover or vocal score from a mixed song, run all three (separate + transcribe + score). For a dry vocal use transcribe + score. Dialogue, audiobook or timed words → transcribe only. For stems alone use separate. ' +
+    'Pass language:"zh" for Chinese or "en" for English, "auto" only if unknown. Chinese is read by FunASR and English by Whisper Medium. Report the engine that actually read the words if relevant. A leftover Whisper small is a compatibility fallback. Recommend upgrading only when the old small ran. ' +
+    'For missing components, name the required item in Settings → AnyAudio → 耳朵 and let the user install it. Never download models or run substitute scripts. ' +
+    'For covers keep the default output folder. From a mix confirm analysis used the separated vocal. Retry the same input with retry.outDir as outDir to reuse verified stems. If separation failed, resolve it before scoring. ' +
+    'Use the handoff as review evidence for homophones, phrase starts and missing words. Supplied lyrics can fill in for missing transcription with estimated timing. A lyrics string is not automatically the correction. ' +
+    'Create or reuse an anyaudio_project project. Pass earsJob straight to anyaudio_sing with projectId and the requested voicebank. This preserves phrases and saves an editable score. Never copy the note list or import a rendered substitute. ' +
+    'Use lyricEdits only for supported corrections within the phrase, never pitch, start, duration or sustains. With no free note, leave a missing word as a doubt. Report unresolved words and flags. ' +
+    'For unchanged backing add backing.wav once on a separate track at zero. Keep the original vocal out of the mix.',
   parameters: {
     type: 'object',
     properties: {
@@ -271,7 +246,7 @@ export const earsToolDefinition = finalizeTool({
         items: { type: 'string', enum: EARS_TASKS },
         description:
           'What to do, in the fixed order separate → transcribe → score. ' +
-          'A mixed song: all three. A dry vocal or the person\'s own recording: transcribe + score, no separate. ' +
+          'A mixed song: all three for a cover, separate alone for stems. A dry vocal: transcribe + score, no separate. ' +
           'Dialogue, audiobook or words only: transcribe. separate: vocal/backing stems. ' +
           'transcribe: timed words (Chinese FunASR, English Whisper Medium; old Whisper small is a compatibility fallback). ' +
           'score: notes with lyrics attached (needs transcribe output; it runs transcription itself when tasks only lists score). ' +

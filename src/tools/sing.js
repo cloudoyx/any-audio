@@ -107,35 +107,11 @@ async function readWavMono(path) {
 export const singToolDefinition = finalizeTool({
   name: 'anyaudio_sing',
   description:
-    'Synthesise singing locally: notes with lyrics in → a sung WAV on its own track in the clip bay project. ' +
-    'This is real singing synthesis (DiffSinger), not composing or narration. ' +
-    'Call it whenever the user wants a song, a melody sung, lyrics set to notes, or a vocal line — no need to name this tool explicitly. ' +
-    'Pass projectId (create one with anyaudio_project first); the sung voice is added as material on a separate ' +
-    'human-voice track (kind: sing, same mixing class as narration) so the person can open, play and adjust it. ' +
-    'Note format — each note is [startSec, durSec, midi, lyric]: startSec = absolute seconds on the song timeline, ' +
-    'durSec = length in seconds, midi = MIDI pitch (use null for a rest), lyric = the lyric syllable. ' +
-    'A dragged syllable (melisma, one character over several notes) is ONE note with the character plus following notes with an empty lyric "" — ' +
-    'never write the character on every note. Notes are automatically split at rests into phrases; each phrase is sung on its own and placed ' +
-    'back at its original time, so rests stay silent and the material timeline matches the score. This is the only mode (no whole-song-in-one-pass switch). ' +
-    'When the song came from anyaudio_ears, pass earsJob (the job folder name under .anyaudio/ears/) instead of notes: the tool reads that job\'s ' +
-    'score.json/report.json itself, keeps the real phrase boundaries, the original time, pitch and sustains, and inserts the rests the engine needs ' +
-    '(without them a whole song is sung as one segment). Do NOT copy the ears notes by hand and do NOT rewrite the song from memory. ' +
-    'For small lyric fixes pass lyricEdits [{index, lyric}] (0-based note index in that job\'s score.json); only the lyric changes, the base score is never modified. ' +
-    'Use lyricEdits for review, not for rewriting: every change needs evidence (the transcript, the person\'s lyric line, or the ears report\'s missing/flags), ' +
-    'stays inside that phrase, and changes only the lyric — never pitch, start, duration or sustains, never a note added or removed, and never a guessed character ' +
-    'to make a line look complete. Leave unresolved doubts in the reply. A supplied lyrics string is not automatically the correction. ' +
-    'The full score — pitch, start, duration, lyric, voicebank and device — is saved with the material, so the clip bay\'s roll window can edit ' +
-    'those exact notes later and re-sing only the affected phrases without touching the original audio. ' +
-    'The engine corrects polyphonic characters by reading the whole lyric line (e.g. 银行 → h ang). ' +
-    'When singing a named existing song and the person supplied no recording, look up its real score first (do not invent the melody from memory) and tell the person ' +
-    'which song and score source you used, the key/tempo, and where you applied slurs and breaths — so if the result is not to their taste they know it is a score matter, ' +
-    'not a plugin limitation. If the person supplied their own recording of that song, the recording is the performance: keep its sung melody and timing (use the ears ' +
-    'to get the score) and do not replace it with a web score. ' +
-    'Regenerating one line is the core strength: sing a four-line song, then only re-run this tool with the 3rd line\'s notes to replace just that line ' +
-    '(change the score / voicebank / melody), and use the clip bay\'s split-and-replace to cut the old line and drop in the new — ' +
-    'no need to regenerate the whole song. For a cover, the mix belongs to the project: add the original backing at its original start with the import default gain ' +
-    '(no auto-gain, no fades), keep the sung vocal at that same default gain, and check the render peak instead of normalising twice or adding a fade-out the source does not have. ' +
-    'The first call may take a while (the runtime and voicebank must be installed).',
+    'Sing locally with DiffSinger. Create or reuse an anyaudio_project project and pass projectId and the requested voicebank. The tool adds a vocal track and saves the editable score with its material. Do not reimport the WAV. For missing runtime or voicebank, direct the user to Settings → AnyAudio → 唱歌. ' +
+    'Use either earsJob or notes. If the user supplied their own recording, that recording is the performance. For a cover, analyse it with anyaudio_ears and pass earsJob unchanged. Do not replace it with a web score. For a named song without audio, look up its real score first and cite the source. ' +
+    'earsJob preserves phrase boundaries, pitch, timing and sustains. Optional lyricEdits [{index, lyric}] use zero-based note indices. Each change needs evidence for that note from the sung words, supplied line or report. Change only lyrics within the phrase, never pitch, start, duration or sustains. Never add or remove notes or insert a guessed character. A supplied lyrics string is not automatically the correction. Report unresolved doubts. ' +
+    'For direct notes use [startSec, durSec, midi, lyric] in absolute seconds. A null pitch marks a rest. Write a syllable once and use "" on its following notes. Phrases split at rests. Use the roll to edit and regenerate affected phrases. ' +
+    'When keeping the accompaniment, add the original backing at its original start on its own track. Keep both at import default gain (no auto-gain, no fades), render once and check the render peak.',
   parameters: {
     type: 'object',
     properties: {
