@@ -56,6 +56,11 @@ export function validateMaterial(entry, path = 'material') {
   if (entry.source && typeof entry.source === 'object' && entry.source.snapshot !== undefined) {
     assertRelativePath(entry.source.snapshot, `${path}.source.snapshot`)
   }
+  // A score file belongs to the material's record like its creation snapshot:
+  // the roll reads it directly, and it must stay inside the project folder.
+  if (entry.source && typeof entry.source === 'object' && entry.source.score !== undefined) {
+    assertRelativePath(entry.source.score, `${path}.source.score`)
+  }
   // A library material remembers which pack and which name it came from, so a
   // person reading the index a month later can tell where the file originated.
   // The pack may be gone by then; the record still has to be readable.

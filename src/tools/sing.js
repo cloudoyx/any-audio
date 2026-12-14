@@ -6,18 +6,23 @@
 // WAV, so it can be played, gain-adjusted, and regenerated line by line.
 //
 // Only one mode exists: per-phrase segmentation (no whole-song switch). A phrase
-// is a run of notes separated by a rest (midi=null or a time gap); its timeline
-// is zeroed before it is sent, otherwise the engine would fill 0..phraseStart
-// with a leading rest (scheme appendix A.7 #7). The verse chunks are synthesised
-// sequentially by one process and concatenated into one material.
+// is a run of notes separated by a rest (midi=null). The engine receives it
+// zeroed (scheme appendix A.7 #7), then the rendered chunk is placed back at its
+// original time. Rests therefore stay silent and the material's timeline matches
+// the saved score one-to-one, which is what the roll window edits against.
+//
+// The score itself — pitch, start, duration, lyric, voicebank and device — is
+// frozen with the material under `sources/<materialId>.score.json`, so editing
+// it later starts from the exact notes that produced this audio.
 
 import { readFile, rm, mkdir } from 'node:fs/promises'
 import { basename, join } from 'node:path'
-import { parseWav, encodeWav, peakOf, rmsOf, toDb } from '../audio/wav.js'
+import { parseWav, encodeWav, peakOf, resample, rmsOf, toDb } from '../audio/wav.js'
 import { readConfig } from '../config.js'
 import { attachMaterialFile } from '../project/attach.js'
 import { projectDir } from '../project/paths.js'
 import { createSingingProcess } from '../audio/singing-process.js'
+import { buildScore, scoreRelPath } from '../project/score.js'
 import {
   deliverCopy, deliveryPath, finalizeTool, nowStamp, relativeToWorkspace,
   requireProjectId, scratchPath, textRenderer, workspaceRootOf, writeWavFile,
@@ -53,9 +58,14 @@ export function parseNote(raw, index) {
   return [start, dur, midi, lyric]
 }
 
-/** Split notes on rests (midi=null) or on a gap between notes, zeroing each
- *  phrase's timeline so no leading rest is inserted by the engine. */
-export function splitNotes(notes) {
+/**
+ * Split notes on rests and keep where each phrase starts.
+ *
+ * The zeroed notes go to the engine; `start` is where the rendered chunk belongs
+ * on the song timeline. A gap does not split a phrase — the note format has an
+ * explicit rest for that, and the tool's documented rule is "split at rests".
+ */
+export function splitPhrasePlans(notes) {
   const sorted = [...notes].sort((a, b) => a[0] - b[0])
   const phrases = []
   let current = []
@@ -70,8 +80,16 @@ export function splitNotes(notes) {
 
   return phrases.map((phrase) => {
     const base = phrase[0][0]
-    return phrase.map(([start, dur, midi, lyric]) => [Number((start - base).toFixed(4)), dur, midi, lyric])
+    return {
+      start: Number(base.toFixed(4)),
+      notes: phrase.map(([start, dur, midi, lyric]) => [Number((start - base).toFixed(4)), dur, midi, lyric]),
+    }
   })
+}
+
+/** Zeroed phrases, without their song-time positions (kept for compatibility). */
+export function splitNotes(notes) {
+  return splitPhrasePlans(notes).map((plan) => plan.notes)
 }
 
 async function readWavMono(path) {
@@ -96,8 +114,10 @@ export const singToolDefinition = finalizeTool({
     'Note format — each note is [startSec, durSec, midi, lyric]: startSec = absolute seconds on the song timeline, ' +
     'durSec = length in seconds, midi = MIDI pitch (use null for a rest), lyric = the lyric syllable. ' +
     'A dragged syllable (melisma, one character over several notes) is ONE note with the character plus following notes with an empty lyric "" — ' +
-    'never write the character on every note. Notes are automatically split at rests into phrases, each phrase\'s timeline is zeroed, ' +
-    'and the phrases are sung in sequence; this is the only mode (no whole-song-in-one-pass switch). ' +
+    'never write the character on every note. Notes are automatically split at rests into phrases; each phrase is sung on its own and placed ' +
+    'back at its original time, so rests stay silent and the material timeline matches the score. This is the only mode (no whole-song-in-one-pass switch). ' +
+    'The full score — pitch, start, duration, lyric, voicebank and device — is saved with the material, so the clip bay\'s roll window can edit ' +
+    'those exact notes later and re-sing only the affected phrases without touching the original audio. ' +
     'The engine corrects polyphonic characters by reading the whole lyric line (e.g. 银行 → h ang). ' +
     'When singing a named existing song, look up its real score first (do not invent the melody from memory) and tell the person which song and score source you used, the key/tempo, and where you applied slurs and breaths — so if the result is not to their taste they know it is a score matter, not a plugin limitation. ' +
     'Regenerating one line is the core strength: sing a four-line song, then only re-run this tool with the 3rd line\'s notes to replace just that line ' +
@@ -170,8 +190,8 @@ export const singToolDefinition = finalizeTool({
       throw new Error('anyaudio_sing needs a non-empty "notes" array of [startSec, durSec, midi|null, lyric]')
     }
     const notes = args.notes.map((note, index) => parseNote(note, index))
-    const phrases = splitNotes(notes)
-    if (phrases.length === 0) throw new Error('anyaudio_sing: no sung notes (all notes were rests)')
+    const plans = splitPhrasePlans(notes)
+    if (plans.length === 0) throw new Error('anyaudio_sing: no sung notes (all notes were rests)')
 
     const maxSeconds = Number.isFinite(Number(args.maxSeconds)) && Number(args.maxSeconds) > 0
       ? Number(args.maxSeconds) : 300
@@ -187,12 +207,13 @@ export const singToolDefinition = finalizeTool({
 
     const chunks = []
     const phraseInfo = []
-    let sampleRate = 44100
+    let sampleRate = null
     let usedDevice = device
     try {
       // Phrases go through ONE process sequentially (M1 serialises + pins device).
-      for (let index = 0; index < phrases.length; index++) {
-        const phrase = phrases[index]
+      for (let index = 0; index < plans.length; index++) {
+        const plan = plans[index]
+        const phrase = plan.notes
         const out = join(scratchDir, `phrase-${index + 1}.wav`)
         let result
         try {
@@ -206,11 +227,15 @@ export const singToolDefinition = finalizeTool({
           throw new Error(`phrase ${index + 1} (${phrase.map((n) => n[3]).filter(Boolean).join('') || 'melisma'}) failed: ${error.message}`)
         }
         const { mono, sampleRate: sr } = await readWavMono(out)
-        sampleRate = sr
+        if (sampleRate === null) sampleRate = sr
+        // One process may in principle return a different rate per phrase; keep
+        // one material rate and sample-convert the rest instead of drifting.
+        const chunk = sr === sampleRate ? mono : resample([mono], sr, sampleRate)[0]
         usedDevice = result.device ?? usedDevice
-        chunks.push(mono)
+        chunks.push({ start: plan.start, mono: chunk })
         phraseInfo.push({
           index: index + 1,
+          startSec: plan.start,
           text: result.text ?? phrase.map((n) => n[3]).filter(Boolean).join(''),
           seconds: result.seconds ?? Number((mono.length / sr).toFixed(3)),
           notes: result.notes ?? phrase.length,
@@ -220,14 +245,46 @@ export const singToolDefinition = finalizeTool({
       await manager.stop().catch(() => {})
     }
 
-    const totalFrames = chunks.reduce((sum, chunk) => sum + chunk.length, 0)
+    sampleRate = sampleRate ?? 44100
+    // Place every rendered phrase at its own time. Rests and gaps stay silent,
+    // so the material timeline and the saved score share one time origin.
+    let totalFrames = 0
+    for (const chunk of chunks) {
+      totalFrames = Math.max(totalFrames, Math.round(chunk.start * sampleRate) + chunk.mono.length)
+    }
     const merged = new Float32Array(totalFrames)
-    let offset = 0
-    for (const chunk of chunks) { merged.set(chunk, offset); offset += chunk.length }
+    for (const chunk of chunks) merged.set(chunk.mono, Math.round(chunk.start * sampleRate))
     const pcm = [merged]
     const durationSec = Number((totalFrames / sampleRate).toFixed(3))
     const peakDb = Number(toDb(peakOf(pcm)).toFixed(1))
     const rmsDb = Number(toDb(rmsOf(pcm)).toFixed(1))
+
+    const score = buildScore({
+      // A rest is a singing instruction, not a note: the saved score holds only
+      // sung notes, and the silence is already part of the material timeline.
+      notes: notes
+        .filter((note) => note[2] !== null)
+        .map(([start, dur, midi, lyric]) => ({ start, dur, midi, lyric })),
+      phrases: plans.map((plan, index) => {
+        const upper = index + 1 < plans.length ? plans[index + 1].start : Infinity
+        const ends = notes
+          .filter((note) => note[0] >= plan.start - 1e-6 && note[0] < upper - 1e-6)
+          .map((note) => note[0] + note[1])
+        const chunk = chunks[index]
+        const materialStart = plan.start
+        return {
+          scoreStart: plan.start,
+          scoreEnd: Math.max(...ends, plan.start + 1e-3),
+          materialStart,
+          materialEnd: materialStart + chunk.mono.length / sampleRate,
+        }
+      }),
+      voicebank: voicebank ?? null,
+      device: usedDevice,
+      sampleRate,
+      materialDurationSec: durationSec,
+      durationSec,
+    })
 
     const target = join(scratchDir, `sing-${stamp}.wav`)
     await writeWavFile(target, pcm, sampleRate, 16)
@@ -238,6 +295,7 @@ export const singToolDefinition = finalizeTool({
       category: 'tts',
       snapshot: { text: phraseInfo.map((p) => p.text).join(''), device: usedDevice },
       snapshotKind: 'sing',
+      score,
       tool: 'anyaudio_sing',
       label: (phraseInfo.map((p) => p.text).join('') || '演唱').slice(0, 24),
       startSec,
@@ -263,6 +321,14 @@ export const singToolDefinition = finalizeTool({
       absolutePath: projectCopy,
       ...(delivered ? { delivered: relativeToWorkspace(workspaceRoot, delivered), deliveredAbsolutePath: delivered } : {}),
       attached,
+      score: {
+        file: scoreRelPath(attached.materialId),
+        editable: true,
+        notes: score.notes.length,
+        phrases: score.phrases.length,
+        voicebank: score.voicebank,
+        device: score.device,
+      },
       phrases: phraseInfo,
       durationSec,
       sampleRate,

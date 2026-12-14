@@ -246,6 +246,7 @@ export async function attachMaterialFile(workspaceRoot, projectId, sourcePath, {
   category = 'other',
   snapshot,
   snapshotKind,
+  score,
   tool,
   label,
   startSec,
@@ -290,6 +291,7 @@ export async function attachMaterialFile(workspaceRoot, projectId, sourcePath, {
       kind,
       snapshotKind,
       snapshot,
+      score,
       tool,
       label: label ?? trackName,
       // A caller that already measured the samples hands the numbers over instead

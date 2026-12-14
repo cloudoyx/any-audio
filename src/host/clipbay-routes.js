@@ -23,10 +23,19 @@
  * `root` is not trusted: it must be one of the workspaces DSH has registered,
  * which is what keeps a crafted request from reading any folder on the disk.
  */
+import { createHash } from 'node:crypto'
 import { basename, join, resolve } from 'node:path'
 import { ProjectPathError, MATERIALS_DIR, projectDir, projectFile, resolveInside } from '../project/paths.js'
-import { MaterialError, deleteMaterial, findMaterial, materialPath } from '../project/materials.js'
-import { ProjectSchemaError } from '../project/schema.js'
+import { MaterialError, deleteMaterial, findMaterial, materialPath, updateMaterial } from '../project/materials.js'
+import { ProjectSchemaError, nowIso } from '../project/schema.js'
+import {
+  ScoreError, allPhraseRegions, deleteRollDraft, normalizeScore, planRegions, prepareImportedScore,
+  readRollDrafts, resolveMaterialScore, writeRollDraft, writeScoreFile,
+} from '../project/score.js'
+import {
+  composeMaterial, encodeMaterial, readMaterialAudio, removePreviewWav, renderRegions, writePreviewWav,
+} from '../project/score-render.js'
+import { importGeneratedMaterial } from '../project/import.js'
 import { exportProject } from '../project/render.js'
 import { exportProjectMidi } from '../audio/midi-export.js'
 import { exportProjectRpp } from '../project/rpp-export.js'
@@ -184,7 +193,188 @@ function statusOf(error) {
   if (error instanceof RouteError) return error.status
   if (error instanceof ProjectPathError || error instanceof ProjectSchemaError) return 400
   if (error instanceof MaterialError) return /is not in project/.test(error.message) ? 404 : 400
+  if (error instanceof ScoreError) return 400
   return 500
+}
+
+// ---------------------------------------------------------------------------
+// 演唱谱：读取、导入、试听、应用（方案 §4）
+//
+// 谱跟着素材走，应用修改会登记一个新素材；路由从不改动 project.json，
+// 片段换素材由编辑器保存（同一套撤销）完成，所以「应用保护原版」成立。
+
+const PREVIEW_TTL_MS = 30 * 60 * 1000
+const previews = new Map()
+const renderQueues = new Map()
+
+function publicScoreStatus(status) {
+  return {
+    ok: true,
+    materialId: status.materialId,
+    materialKind: status.materialKind,
+    durationSec: status.score?.durationSec ?? status.durationSec,
+    editable: status.editable,
+    origin: status.origin,
+    reason: status.reason || '',
+    notes: status.score?.notes ?? [],
+    phrases: status.score?.phrases ?? [],
+    voicebank: status.score?.voicebank ?? null,
+    device: status.score?.device ?? null,
+    sampleRate: status.score?.sampleRate ?? null,
+    source: status.score?.source ?? null,
+    estimated: status.score?.estimated === true,
+    createdAt: status.score?.createdAt ?? null,
+    legacy: status.legacy,
+    capabilities: {
+      importScore: true,
+      recognize: false,
+      recognizeHint: '耳朵识谱还没有接入；可以先导入已有谱，装好耳朵后再从人声恢复。',
+    },
+  }
+}
+
+async function materialFor(workspaceRoot, projectId, materialId) {
+  const index = await readMaterialIndex(workspaceRoot, projectId)
+  const material = findMaterial(index, materialId)
+  if (!material) throw new RouteError(404, `material "${materialId}" is not in project "${projectId}"`)
+  return material
+}
+
+function notesDigest(notes) {
+  return createHash('sha1').update(JSON.stringify(notes)).digest('hex')
+}
+
+function previewUrl(root, projectId, previewId) {
+  return `/api/dsh-any-audio/clipbay/score/preview?root=${encodeURIComponent(root)}&project=${encodeURIComponent(projectId)}&preview=${encodeURIComponent(previewId)}`
+}
+
+/**
+ * One singing process at a time per material. Two rapid edits would otherwise
+ * start two engines on the same voicebank, and the older take could finish last
+ * — exactly the stale result the product rules forbid.
+ */
+function withRenderQueue(materialId, task) {
+  const previous = renderQueues.get(materialId) ?? Promise.resolve()
+  const run = previous.catch(() => {}).then(task)
+  renderQueues.set(materialId, run)
+  run.catch(() => {}).finally(() => {
+    if (renderQueues.get(materialId) === run) renderQueues.delete(materialId)
+  })
+  return run
+}
+
+async function prunePreviews() {
+  const now = Date.now()
+  for (const [id, preview] of previews) {
+    if (now - preview.createdAt <= PREVIEW_TTL_MS) continue
+    previews.delete(id)
+    await removePreviewWav(preview.root, preview.projectId, id).catch(() => {})
+  }
+}
+
+/** 编辑器提交的音符：保留稳定标识，补上定序与时长校验。 */
+function nextScoreFrom(status, body) {
+  const base = status.score
+  if (!base) throw new RouteError(400, '素材还没有谱，先导入谱再改')
+  if (!Array.isArray(body?.notes) || body.notes.length === 0) throw new RouteError(400, '改谱需要非空的 notes')
+  const notesEnd = body.notes.reduce((end, note) => {
+    const start = Number(Array.isArray(note) ? note[0] : note?.start)
+    const dur = Number(Array.isArray(note) ? note[1] : note?.dur)
+    return Number.isFinite(start) && Number.isFinite(dur) ? Math.max(end, start + dur) : end
+  }, 0)
+  return normalizeScore({
+    ...base,
+    notes: body.notes,
+    voicebank: body.voicebank ?? base.voicebank,
+    device: body.device ?? base.device,
+    source: 'score-apply',
+    createdAt: nowIso(),
+    durationSec: Math.max(base.durationSec, notesEnd),
+    materialDurationSec: Math.max(base.materialDurationSec, notesEnd),
+  }, { materialId: status.materialId })
+}
+
+function voiceChanged(base, next, body) {
+  const wantedBank = body?.voicebank ?? next.voicebank
+  const wantedDevice = body?.device ?? next.device
+  return wantedBank !== base.voicebank || wantedDevice !== base.device
+}
+
+/** 渲染改动区域并拼回原素材；返回新样本与新谱。 */
+async function renderScoreEdit({ workspaceRoot, projectId, status, nextScore, voicebank, device }) {
+  const base = status.score
+  const regions = voiceChanged(base, nextScore, { voicebank, device })
+    ? allPhraseRegions(base)
+    : planRegions(base, nextScore.notes)
+  if (regions.length === 0) return { unchanged: true, regions }
+
+  const originalPath = await materialPath(workspaceRoot, projectId, status.materialId)
+  const audio = await readMaterialAudio(originalPath)
+  return withRenderQueue(status.materialId, async () => {
+    const rendered = await renderRegions({
+      workspaceRoot, projectId, regions,
+      voicebank: voicebank ?? base.voicebank,
+      device: device ?? base.device ?? 'auto',
+    })
+    const composed = composeMaterial({
+      channels: audio.channels,
+      sampleRate: audio.sampleRate,
+      regions,
+      rendered,
+      nextNotes: nextScore.notes,
+      baseScore: base,
+    })
+    const finalScore = normalizeScore({
+      ...nextScore,
+      phrases: composed.phrases,
+      durationSec: composed.durationSec,
+      materialDurationSec: composed.durationSec,
+      voicebank: voicebank ?? base.voicebank,
+      device: device ?? base.device,
+      source: 'score-apply',
+      estimated: base.estimated === true,
+      createdAt: nowIso(),
+    }, { materialId: status.materialId })
+    return {
+      unchanged: false,
+      regions,
+      rendered,
+      composed,
+      score: finalScore,
+      wav: encodeMaterial(composed),
+      durationSec: composed.durationSec,
+      changedPhrases: regions.map((region) => ({
+        startSec: region.scoreStart,
+        endSec: region.scoreEnd,
+      })),
+    }
+  })
+}
+
+/**
+ * 应用结果登记成新素材：原素材文件、原谱、原片段都不动。片段改指向新素材
+ * 由浏览器保存，与普通剪辑共用一条撤销记录。
+ */
+async function registerAppliedMaterial({ workspaceRoot, projectId, status, result, wavPath }) {
+  const text = result.score.notes.map((note) => note.lyric).join('')
+  const snapshot = {
+    text,
+    device: result.score.device,
+    voicebank: result.score.voicebank,
+    derivedFrom: status.materialId,
+    changedPhrases: result.changedPhrases,
+    editedAt: nowIso(),
+  }
+  const imported = await importGeneratedMaterial(workspaceRoot, projectId, {
+    sourcePath: wavPath,
+    kind: 'sing',
+    snapshotKind: 'sing',
+    snapshot,
+    score: result.score,
+    tool: 'anyaudio_score_apply',
+    label: (text || '演唱').slice(0, 24),
+  })
+  return { material: imported.material, peaks: imported.peaks }
 }
 
 async function handle(req, res, { url, method, path, ctx }) {
@@ -243,6 +433,214 @@ async function handle(req, res, { url, method, path, ctx }) {
     if (method === 'DELETE') {
       await deleteDraft(root, projectId)
       return json(res, 200, { ok: true })
+    }
+    throw new RouteError(405, 'method not allowed')
+  }
+
+  if (path === '/clipbay/score') {
+    if (method !== 'GET') throw new RouteError(405, 'method not allowed')
+    const root = workspaceRootOf(ctx, url)
+    const projectId = projectIdOf(url, 'project')
+    await requireProject(root, projectId)
+    const material = await materialFor(root, projectId, projectIdOf(url))
+    return json(res, 200, publicScoreStatus(await resolveMaterialScore(projectDir(root, projectId), material)))
+  }
+
+  if (path === '/clipbay/score/import') {
+    if (method !== 'POST') throw new RouteError(405, 'method not allowed')
+    const root = workspaceRootOf(ctx, url)
+    const projectId = projectIdOf(url, 'project')
+    await requireProject(root, projectId)
+    const body = await readJsonBody(req)
+    const materialId = String(body?.id ?? url.searchParams.get('id') ?? '').trim()
+    if (!materialId) throw new RouteError(400, 'material id is required')
+    const material = await materialFor(root, projectId, materialId)
+    const dir = projectDir(root, projectId)
+    const current = await resolveMaterialScore(dir, material)
+    if (current.editable && body?.replace !== true) {
+      throw new RouteError(409, '这个素材已经有谱；要替换请明确传 replace:true')
+    }
+    const raw = body?.score ?? {
+      notes: body?.notes,
+      phrases: body?.phrases,
+      durationSec: body?.durationSec,
+      voicebank: body?.voicebank,
+      device: body?.device,
+    }
+    const source = body?.source === 'ears' ? 'ears' : 'imported'
+    const prepared = prepareImportedScore(raw, {
+      materialId,
+      materialDurationSec: material.durationSec,
+      source,
+      // A score recovered by the ear is an estimate and must say so.
+      estimated: source === 'ears' || body?.estimated === true,
+    })
+    const saved = await writeScoreFile(dir, materialId, prepared)
+    const updated = await updateMaterial(root, projectId, materialId, {
+      source: { ...(material.source ?? {}), score: saved.relPath, scoreVersion: 1 },
+    })
+    return json(res, 200, publicScoreStatus(await resolveMaterialScore(dir, updated)))
+  }
+
+  if (path === '/clipbay/score/render') {
+    // 修改后试听：只重唱改动句，拼回原素材，返回一个临时 WAV 地址。
+    // 结果不登记成素材，也不写 project.json；「应用」才落盘。
+    if (method !== 'POST') throw new RouteError(405, 'method not allowed')
+    const root = workspaceRootOf(ctx, url)
+    const projectId = projectIdOf(url, 'project')
+    await requireProject(root, projectId)
+    const body = await readJsonBody(req)
+    const materialId = String(body?.id ?? '').trim()
+    if (!materialId) throw new RouteError(400, 'material id is required')
+    const material = await materialFor(root, projectId, materialId)
+    const status = await resolveMaterialScore(projectDir(root, projectId), material)
+    if (!status.editable) throw new RouteError(400, status.reason || '这段声音还没有可编辑的谱')
+    const nextScore = nextScoreFrom(status, body)
+    await prunePreviews()
+    const result = await renderScoreEdit({
+      workspaceRoot: root, projectId, status, nextScore,
+      voicebank: body?.voicebank ?? null,
+      device: body?.device ?? null,
+    })
+    if (result.unchanged) return json(res, 200, { ok: true, unchanged: true })
+    const previewId = `pv_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`
+    await writePreviewWav(root, projectId, previewId, result.wav)
+    const digest = notesDigest(nextScore.notes)
+    previews.set(previewId, {
+      root, projectId, materialId, digest, score: result.score,
+      changedPhrases: result.changedPhrases, durationSec: result.durationSec,
+      voicebank: result.score.voicebank, device: result.score.device,
+      createdAt: Date.now(),
+    })
+    // Keep the last few takes per material; older ones are the person's undo
+    // trail inside the roll, not something to leak forever.
+    let kept = 0
+    for (const [id, preview] of [...previews.entries()].reverse()) {
+      if (preview.materialId !== materialId || id === previewId) continue
+      kept++
+      if (kept <= 2) continue
+      previews.delete(id)
+      await removePreviewWav(root, projectId, id).catch(() => {})
+    }
+    return json(res, 200, {
+      ok: true,
+      unchanged: false,
+      previewId,
+      url: previewUrl(root, projectId, previewId),
+      durationSec: result.durationSec,
+      changedPhrases: result.changedPhrases,
+      digest,
+      voicebank: result.score.voicebank,
+      device: result.score.device,
+    })
+  }
+
+  if (path === '/clipbay/score/preview') {
+    if (method !== 'GET') throw new RouteError(405, 'method not allowed')
+    const root = workspaceRootOf(ctx, url)
+    const projectId = projectIdOf(url, 'project')
+    const previewId = String(url.searchParams.get('preview') ?? '').trim()
+    const preview = previews.get(previewId)
+    if (!preview || preview.root !== root || preview.projectId !== projectId) {
+      throw new RouteError(404, '试听结果不存在或已过期，请重新试听')
+    }
+    const file = resolveInside(projectDir(root, projectId), `.resing/${previewId}.wav`, 'preview path')
+    return serveFile(req, res, file, { contentType: 'audio/wav' })
+  }
+
+  if (path === '/clipbay/score/apply') {
+    if (method !== 'POST') throw new RouteError(405, 'method not allowed')
+    const root = workspaceRootOf(ctx, url)
+    const projectId = projectIdOf(url, 'project')
+    await requireProject(root, projectId)
+    const body = await readJsonBody(req)
+    const materialId = String(body?.id ?? '').trim()
+    if (!materialId) throw new RouteError(400, 'material id is required')
+    const material = await materialFor(root, projectId, materialId)
+    const status = await resolveMaterialScore(projectDir(root, projectId), material)
+    if (!status.editable) throw new RouteError(400, status.reason || '这段声音还没有可编辑的谱')
+    const nextScore = nextScoreFrom(status, body)
+    const digest = notesDigest(nextScore.notes)
+    let imported = null
+    let usedPreview = null
+    const previewKey = String(body?.previewId ?? '')
+    const cached = previews.get(previewKey)
+    if (cached && cached.root === root && cached.projectId === projectId &&
+        cached.materialId === materialId && cached.digest === digest &&
+        cached.voicebank === nextScore.voicebank && cached.device === nextScore.device) {
+      // The take the person just heard is the take that gets applied. Rendering
+      // again would risk a different result from the one they approved.
+      try {
+        imported = await registerAppliedMaterial({
+          workspaceRoot: root, projectId, status, wavPath:
+            resolveInside(projectDir(root, projectId), `.resing/${previewKey}.wav`, 'preview path'),
+          result: { score: cached.score, changedPhrases: cached.changedPhrases },
+        })
+        usedPreview = cached
+      } catch {
+        imported = null
+      }
+    }
+    if (!imported) {
+      const result = await renderScoreEdit({
+        workspaceRoot: root, projectId, status, nextScore,
+        voicebank: body?.voicebank ?? null,
+        device: body?.device ?? null,
+      })
+      if (result.unchanged) return json(res, 200, { ok: true, unchanged: true })
+      const tempId = `apply_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`
+      const wavPath = await writePreviewWav(root, projectId, tempId, result.wav)
+      try {
+        imported = await registerAppliedMaterial({
+          workspaceRoot: root, projectId, status,
+          result: { score: result.score, changedPhrases: result.changedPhrases },
+          wavPath,
+        })
+      } finally {
+        await removePreviewWav(root, projectId, tempId).catch(() => {})
+      }
+    }
+    if (usedPreview) {
+      // The preview file has been promoted into materials/; drop the temporary.
+      for (const [id, preview] of previews) {
+        if (preview === usedPreview) {
+          previews.delete(id)
+          await removePreviewWav(root, projectId, id).catch(() => {})
+        }
+      }
+    }
+    const applied = await resolveMaterialScore(projectDir(root, projectId), imported.material)
+    return json(res, 200, {
+      ok: true,
+      unchanged: false,
+      material: imported.material,
+      score: publicScoreStatus(applied),
+      trackId: typeof body?.trackId === 'string' ? body.trackId : null,
+      itemId: typeof body?.itemId === 'string' ? body.itemId : null,
+      voicebank: applied.score?.voicebank ?? null,
+      device: applied.score?.device ?? null,
+    })
+  }
+
+  if (path === '/clipbay/score/draft') {
+    const root = workspaceRootOf(ctx, url)
+    const projectId = projectIdOf(url, 'project')
+    await requireProject(root, projectId)
+    const dir = projectDir(root, projectId)
+    if (method === 'GET') {
+      return json(res, 200, { ok: true, drafts: await readRollDrafts(dir) })
+    }
+    if (method === 'POST') {
+      const body = await readJsonBody(req)
+      const itemId = String(body?.itemId ?? '').trim()
+      if (!itemId) throw new RouteError(400, 'itemId is required')
+      const draft = await writeRollDraft(dir, itemId, body)
+      return json(res, 200, { ok: true, draft })
+    }
+    if (method === 'DELETE') {
+      const itemId = String(url.searchParams.get('item') ?? '').trim()
+      if (!itemId) throw new RouteError(400, 'item id is required (item=)')
+      return json(res, 200, { ok: true, deleted: await deleteRollDraft(dir, itemId) })
     }
     throw new RouteError(405, 'method not allowed')
   }
@@ -396,7 +794,11 @@ async function handle(req, res, { url, method, path, ctx }) {
  * one fixed file from the plugin itself and accepts no path from the request.
  */
 export function needsClientHeader(path) {
-  return path === '/clipbay/projects' || path === '/clipbay/project' || path === '/clipbay/draft' || path === '/clipbay/render' || path === '/clipbay/render/cancel' || path === '/clipbay/midi' || path === '/clipbay/rpp' || path === '/clipbay/material'
+  return path === '/clipbay/projects' || path === '/clipbay/project' || path === '/clipbay/draft' ||
+    path === '/clipbay/render' || path === '/clipbay/render/cancel' || path === '/clipbay/midi' ||
+    path === '/clipbay/rpp' || path === '/clipbay/material' || path === '/clipbay/score' ||
+    path === '/clipbay/score/import' || path === '/clipbay/score/render' ||
+    path === '/clipbay/score/apply' || path === '/clipbay/score/draft'
 }
 
 /**
