@@ -415,7 +415,7 @@ export function FxEditor({ level, chain, tracks, onChange, disabled, disabledHin
           ? h('div', {
             style: { ...S.notice('warn'), padding: '5px 6px', fontSize: 10, lineHeight: 1.45, display: 'flex', flexDirection: 'column', gap: 4 },
           },
-            h('span', null, t('这个效果来自旧工程。总线没有自己的长度：试听里它不生效，导出会把整首变快，剩下的时长补成静音。建议删除后再导出。')),
+            h('span', null, t('这个效果来自旧工程。总线没有自己的长度：试听里它不生效；导出会按它改变整首的长度——慢速会在结尾被截断，快速会提前结束并把剩余时长补成静音。建议删除后再导出。')),
             h(Btn, {
               onClick: () => onChange(list.filter((_, i) => i !== index)),
               style: { ...tinyBtn, alignSelf: 'flex-start' },
@@ -431,7 +431,9 @@ export function FxEditor({ level, chain, tracks, onChange, disabled, disabledHin
             onChange(copy)
           },
         }),
-        FX_HINTS[fx.type]
+        // The generic hint claims "与导出一致", which is exactly what is untrue
+        // on a bus; the warning above is the honest line there.
+        FX_HINTS[fx.type] && !effectNeedsBusWarning(level, fx)
           ? h('span', { style: { fontSize: 9, color: C.muted } }, t(FX_HINTS[fx.type]))
           : null,
       )

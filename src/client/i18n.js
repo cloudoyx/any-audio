@@ -477,6 +477,10 @@ export const EN = {
   '上移': 'Move up',
   '下移': 'Move down',
   '删除这个效果': 'Remove this effect',
+  '这个效果来自旧工程。总线没有自己的长度：试听里它不生效；导出会按它改变整首的长度——慢速会在结尾被截断，快速会提前结束并把剩余时长补成静音。建议删除后再导出。':
+    'This effect comes from an older project. The bus has no length of its own: the preview cannot play it, and an export changes the length of the whole mix — a slower speed is cut off at the end, a faster one ends early and pads the rest with silence. Delete it before exporting.',
+  '已恢复为 {0}': 'Restored to {0}',
+  '需在 {0}–{1}，已恢复为 {2}': 'Must be {0}–{1}; restored to {2}',
   '总线效果：作用在母带推子之后的整条混音上': 'Bus effects: applied to the whole mix after the master fader',
   '总线': 'Bus',
   '返回片段属性': 'Back to clip properties',

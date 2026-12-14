@@ -249,4 +249,3 @@ export function registerEarsTool(ctx) {
 }
 
 export { TASK_LABEL }
-
