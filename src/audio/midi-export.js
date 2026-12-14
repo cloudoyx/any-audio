@@ -17,7 +17,8 @@ import { join } from 'node:path'
 import { MIDIBuilder } from 'spessasynth_core'
 
 import { projectDir, resolveInside, safeName } from '../project/paths.js'
-import { readMaterialIndex } from '../project/store.js'
+import { readMaterialIndex, readProject } from '../project/store.js'
+import { normalizeScore } from '../project/score.js'
 import { compileScore } from './score.js'
 
 const MIDI_DIR = 'midi'
@@ -40,11 +41,20 @@ function ticksAt(second, { bpm = BPM, ppq = PPQ } = {}) {
  * Exported so the ordering can be tested without building a project.
  */
 export function buildTrackMidi(track, { bpm = BPM, ppq = PPQ } = {}) {
-  const builder = new MIDIBuilder({ format: 0, name: track.name, timeDivision: ppq, initialTempo: bpm })
+  const builder = new MIDIBuilder({ format: 0, timeDivision: ppq, initialTempo: bpm })
+  // 0x03 is the sequence/track name meta. The builder's option does not reach
+  // the parsed track name in every writer path, so it is written explicitly.
+  if (track.name) builder.addEvent(0, 0, 0x03, new TextEncoder().encode(track.name))
   const events = []
   for (const note of track.notes) {
     events.push({ tick: ticksAt(note.start, { bpm, ppq }), order: 2, kind: 'on', note })
     events.push({ tick: ticksAt(note.start + note.duration, { bpm, ppq }), order: 1, kind: 'off', note })
+    // A lyric syllable rides at the note's onset as a standard lyric meta event.
+    // An empty lyric is a melisma holding the previous syllable, so it writes
+    // nothing; repeating the syllable would make a DAW sing it twice.
+    if (note.lyric) {
+      events.push({ tick: ticksAt(note.start, { bpm, ppq }), order: 0.5, kind: 'lyric', value: note.lyric })
+    }
   }
   for (const event of track.events) {
     if (event.type !== 'cc' || event.controller !== 11) continue
@@ -54,6 +64,8 @@ export function buildTrackMidi(track, { bpm = BPM, ppq = PPQ } = {}) {
   for (const event of events) {
     if (event.kind === 'cc') {
       builder.controllerChange(event.tick, 0, track.channel, 11, event.value)
+    } else if (event.kind === 'lyric') {
+      builder.addEvent(event.tick, 0, 0x05, new TextEncoder().encode(event.value))
     } else if (event.kind === 'on') {
       builder.noteOn(event.tick, 0, track.channel, event.note.midi, event.note.velocity)
     } else {
@@ -61,6 +73,74 @@ export function buildTrackMidi(track, { bpm = BPM, ppq = PPQ } = {}) {
     }
   }
   return Buffer.from(builder.writeMIDI())
+}
+
+/**
+ * One singing clip as project-time notes.
+ *
+ * The clip's in/out points trim the score exactly as the arrangement trims the
+ * audio: a note that starts before the in point loses its head, one that runs
+ * past the out point loses its tail, and a note entirely outside is silent.
+ * Times are project seconds, so clips keep where they were placed.
+ */
+export function vocalNotesForClip(score, item) {
+  const from = Math.max(0, Number(item?.inSec) || 0)
+  const scoreEnd = Number(score?.materialDurationSec) || Number(score?.durationSec) || 0
+  const to = Math.min(scoreEnd || Infinity, Number(item?.outSec) || scoreEnd)
+  const clipStart = Math.max(0, Number(item?.startSec) || 0)
+  if (!(to > from)) return []
+  const notes = []
+  for (const note of score?.notes ?? []) {
+    const start = Math.max(Number(note.start), from)
+    const end = Math.min(Number(note.start) + Number(note.dur), to)
+    if (!(end - start > 1e-3)) continue
+    notes.push({
+      start: Number((clipStart + start - from).toFixed(6)),
+      duration: Number((end - start).toFixed(6)),
+      midi: note.midi,
+      velocity: 96,
+      lyric: note.lyric ?? '',
+    })
+  }
+  return notes.sort((a, b) => a.start - b.start || a.midi - b.midi)
+}
+
+/**
+ * Every vocal track of a project, placed and trimmed. Scores are read from the
+ * material the clip points at, so an applied edit exports the new take and the
+ * original material is irrelevant.
+ */
+export async function readProjectVocalTracks(workspaceRoot, projectId, { project, index } = {}) {
+  const loadedProject = project ?? await readProject(workspaceRoot, projectId)
+  const loadedIndex = index ?? await readMaterialIndex(workspaceRoot, projectId)
+  const root = projectDir(workspaceRoot, projectId)
+  const byId = new Map((loadedIndex.materials ?? []).map((material) => [material.id, material]))
+  const cache = new Map()
+  const skipped = []
+  const tracks = []
+  for (const track of loadedProject.tracks ?? []) {
+    const notes = []
+    for (const item of track.items ?? []) {
+      const material = byId.get(item.material)
+      const scoreRel = material?.source?.score
+      if (typeof scoreRel !== 'string') continue
+      let score = cache.get(item.material)
+      if (score === undefined) {
+        try {
+          const raw = JSON.parse(await readFile(resolveInside(root, scoreRel, 'material source.score'), 'utf8'))
+          score = normalizeScore(raw, { materialId: item.material })
+        } catch (error) {
+          skipped.push(`${track.name || track.id}: ${material?.label || item.material} score unreadable (${error.message})`)
+          score = null
+        }
+        cache.set(item.material, score)
+      }
+      if (!score) continue
+      notes.push(...vocalNotesForClip(score, item))
+    }
+    if (notes.length) tracks.push({ name: track.name, channel: 0, notes, events: [] })
+  }
+  return { tracks, skipped }
 }
 
 /**
@@ -103,8 +183,16 @@ export async function readProjectScores(workspaceRoot, projectId) {
  */
 export async function exportProjectMidi({ workspaceRoot, projectId }) {
   const { scores, skipped } = await readProjectScores(workspaceRoot, projectId)
+  let project = null
+  try {
+    project = await readProject(workspaceRoot, projectId)
+  } catch {
+    // The music half already read what it needed; a project file that vanished
+    // still exported its scores, so the vocal half simply has nothing to add.
+  }
   const outRoot = join(projectDir(workspaceRoot, projectId), MIDI_DIR)
   const files = []
+  let vocalTracks = 0
   for (const { key, score } of scores) {
     let compiled
     try {
@@ -132,5 +220,45 @@ export async function exportProjectMidi({ workspaceRoot, projectId }) {
       files.push(`${MIDI_DIR}/${folder}/${name}.mid`.replace(/\\/g, '/'))
     }
   }
-  return { dir: scores.length > 0 ? outRoot : null, files, scores: scores.length, skipped }
+
+  // Vocal tracks: one file per singing track, placed and trimmed by the
+  // arrangement, with the frozen (or applied) score's notes and lyrics.
+  if (project) {
+    const vocal = await readProjectVocalTracks(workspaceRoot, projectId, { project })
+    skipped.push(...vocal.skipped)
+    if (vocal.tracks.length) {
+      const signature = createHash('sha1')
+        .update(JSON.stringify({
+          project: project.id,
+          tracks: vocal.tracks.map((track) => ({
+            name: track.name,
+            notes: track.notes.map((note) => [note.start, note.duration, note.midi, note.lyric]),
+          })),
+        }))
+        .digest('hex')
+        .slice(0, 8)
+      const folder = `${safeName(project.name, 'project')}-vocal-${signature}`
+      const dir = join(outRoot, folder)
+      await rm(dir, { recursive: true, force: true })
+      await mkdir(dir, { recursive: true })
+      const used = new Set()
+      for (const track of vocal.tracks) {
+        const base = safeName(track.name, 'vocal')
+        let name = base
+        for (let suffix = 2; used.has(name); suffix++) name = `${base}-${suffix}`
+        used.add(name)
+        await writeFile(join(dir, `${name}.mid`), buildTrackMidi(track))
+        files.push(`${MIDI_DIR}/${folder}/${name}.mid`.replace(/\\/g, '/'))
+        vocalTracks++
+      }
+    }
+  }
+
+  return {
+    dir: scores.length > 0 || vocalTracks > 0 ? outRoot : null,
+    files,
+    scores: scores.length,
+    vocalTracks,
+    skipped: [...new Set(skipped)],
+  }
 }
