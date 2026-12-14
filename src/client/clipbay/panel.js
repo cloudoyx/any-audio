@@ -1116,6 +1116,7 @@ function ProjectShell({ root, projectId, onBack, inputActions, useInput, setting
     h('div', { style: { display: 'flex', gap: 8, flex: 1, minHeight: 0 } },
       h('div', { style: { flex: '1 1 0', minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column' } },
         h(Timeline, {
+          keyboardSuspended: !!rollState?.roll?.Render,
           root,
           projectId,
           project,

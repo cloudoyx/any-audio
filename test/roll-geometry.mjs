@@ -68,9 +68,13 @@ test('hit testing finds the note body and both resize edges', () => {
 test('dragging maps pixels to clamped time and semitones', () => {
   const drag = dragDeltaToNote(layout, editor.notes[0], { dxPx: layout.pxPerSec, dyPx: layout.rowHeight })
   assert.ok(Math.abs(drag.start - 2) < 1e-9)
-  assert.equal(drag.midi, 61)
-  const up = dragDeltaToNote(layout, editor.notes[0], { dyPx: -800 })
-  assert.equal(up.midi, 0, 'dragging far above the keyboard clamps to MIDI 0')
+  assert.equal(drag.midi, 59)
+  for (const midi of [57, 59, 61, 63]) {
+    const dyPx = layout.yOf(midi) - layout.yOf(editor.notes[0].midi)
+    assert.equal(dragDeltaToNote(layout, editor.notes[0], { dyPx }).midi, midi)
+  }
+  assert.equal(dragDeltaToNote(layout, editor.notes[0], { dyPx: -128 * layout.rowHeight }).midi, 127)
+  assert.equal(dragDeltaToNote(layout, editor.notes[0], { dyPx: 128 * layout.rowHeight }).midi, 0)
 })
 
 test('loop drag keeps a positive range and rejects a click', () => {

@@ -223,7 +223,7 @@ export function dragDeltaToNote(layout, note, { dxPx = 0, dyPx = 0 } = {}) {
   const dRow = Math.round(dyPx / layout.rowHeight)
   return {
     start: Math.max(0, note.start + dSec),
-    midi: Math.max(0, Math.min(127, note.midi + dRow)),
+    midi: Math.max(0, Math.min(127, note.midi - dRow)),
   }
 }
 

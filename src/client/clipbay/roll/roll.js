@@ -1202,10 +1202,12 @@ export function SingRoll({
   useEffect(() => {
     const onKeyDown = (event) => {
       const target = event.target
-      const typing = target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
+      const typing = target && ((target.tagName === 'INPUT' && !['checkbox', 'radio', 'button', 'range'].includes(target.type)) ||
+        target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)
       if (event.isComposing || event.keyCode === 229) return
       if (event.code === 'Space' && !typing) {
         event.preventDefault()
+        event.stopImmediatePropagation()
         if (!event.repeat) togglePlay()
         return
       }
@@ -1227,8 +1229,8 @@ export function SingRoll({
         commit((current) => deleteNote(current, id))
       }
     }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => window.removeEventListener('keydown', onKeyDown, true)
   }, [togglePlay, close, undo, redo, commit])
 
   // -------------------------------------------------------------------------

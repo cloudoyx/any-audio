@@ -353,7 +353,7 @@ function TrackRow({ track, peaksById, scale, active, headWidth, rowHeight, style
   )
 }
 
-export function Timeline({ root, projectId, project, materials, transport, onEdit, selection, onSelect, onClipOpen, onOpenScore, onMentionPayload, refreshMaterials, onUndo, onRedo, range, onRange, onClearSelection, scale = 60, onScale, rowHeight = TRACK_HEIGHT, onVisibleSpan }) {
+export function Timeline({ root, projectId, project, materials, transport, onEdit, selection, onSelect, onClipOpen, onOpenScore, onMentionPayload, refreshMaterials, onUndo, onRedo, range, onRange, onClearSelection, scale = 60, onScale, rowHeight = TRACK_HEIGHT, onVisibleSpan, keyboardSuspended = false }) {
   const [activeTrackId, setActiveTrackId] = useState(project.tracks[0]?.id ?? null)
   const [headWidth, setHeadWidth] = useState(HEAD_WIDTH)
   const peaksById = usePeaks(root, projectId, materials)
@@ -563,6 +563,7 @@ export function Timeline({ root, projectId, project, materials, transport, onEdi
   // Delete / Ctrl+D act on the selection; Ctrl+Z / Ctrl+Shift+Z walk the history;
   // Escape clears the selection and any dragged range.
   useEffect(() => {
+    if (keyboardSuspended) return
     const onKey = (event) => {
       const tag = event.target?.tagName
       // Escape is checked before the typing guard on purpose. After editing a
@@ -595,13 +596,14 @@ export function Timeline({ root, projectId, project, materials, transport, onEdi
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [selection, onEdit, onUndo, onRedo, onClearSelection])
+  }, [selection, onEdit, onUndo, onRedo, onClearSelection, keyboardSuspended])
 
   const seekTo = useCallback((seconds) => {
     transport?.seek?.(Math.max(0, Math.min(duration, seconds)))
   }, [transport, duration])
 
   useEffect(() => {
+    if (keyboardSuspended) return
     const onKey = (event) => {
       const target = event.target
       const tag = target?.tagName
@@ -624,7 +626,7 @@ export function Timeline({ root, projectId, project, materials, transport, onEdi
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [transport])
+  }, [transport, keyboardSuspended])
 
   const dragPreview = drag ? { trackId: drag.trackId, itemId: drag.itemId, deltaSec: drag.deltaSec } : null
   const playheadX = positionSec * scale
