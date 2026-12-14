@@ -68,6 +68,14 @@ export function applyScore({ root, projectId, materialId, notes, voicebank, devi
   })
 }
 
+/** 旧演唱素材：调用耳朵恢复一份估算谱。只有用户点击时调用。 */
+export function recognizeScore({ root, projectId, materialId, lyrics, language }) {
+  return request(`/clipbay/score/recognize?${query({ root, project: projectId })}`, {
+    method: 'POST',
+    body: { id: materialId, lyrics, language },
+  })
+}
+
 export function getDrafts(root, projectId) {
   return request(`/clipbay/score/draft?${query({ root, project: projectId })}`)
 }

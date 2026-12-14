@@ -526,6 +526,74 @@ try {
     await english.locator('[data-roll-overlay]').screenshot({ path: join(root, 'test', 'out', 'roll-en.png') })
     await english.close()
   })
+
+  await test('recovering an old take needs a click and shows an estimated score', async () => {
+    const legacy = {
+      ...score,
+      editable: false,
+      origin: 'legacy',
+      reasonCode: 'legacy-no-score',
+      reason: '旧演唱素材只保存了歌词和渲染设备。',
+      notes: [],
+      phrases: [],
+      estimated: false,
+      legacy: { text: '明月几时有', device: 'cpu' },
+      capabilities: { importScore: true, recognize: true, recognizeHint: '从人声恢复成估算谱' },
+    }
+    const recovered = {
+      ...score,
+      editable: true,
+      origin: 'score',
+      estimated: true,
+      source: 'ears',
+      notes: [
+        { id: 'n1', start: 1.0, dur: 0.5, midi: 61, lyric: '明' },
+        { id: 'n2', start: 1.5, dur: 0.5, midi: 63, lyric: '月' },
+      ],
+      phrases: [],
+      capabilities: { importScore: true, recognize: false, recognizeHint: '' },
+    }
+    let recoveredFlag = false
+    let recoveryPosts = 0
+    const recovery = await browser.newPage({ viewport: { width: 1550, height: 805 } })
+    recovery.setDefaultTimeout(8000)
+    await recovery.route('**/api/dsh-any-audio/**', async (route) => {
+      const url = new URL(route.request().url())
+      const suffix = url.pathname.replace('/api/dsh-any-audio', '')
+      if (suffix === '/clipbay/score' && route.request().method() === 'GET') {
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify(recoveredFlag ? recovered : legacy),
+        })
+      }
+      if (suffix === '/clipbay/score/recognize' && route.request().method() === 'POST') {
+        recoveryPosts++
+        recoveredFlag = true
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ ...recovered, recovery: { notes: 2, phrases: 1, missing: 0, flags: 0, estimated: true } }),
+        })
+      }
+      return handleApi(route)
+    })
+    await recovery.setContent('<!doctype html><base href="http://roll.test/"><meta charset="utf-8"><style>html,body{margin:0;height:100%;background:#15181e;color:#ecedf2} #root{position:relative;width:100%;height:675px;background:#15181e;color:#ecedf2;overflow:hidden}</style><div id="root"></div>')
+    await recovery.addScriptTag({ content: script })
+    await recovery.getByText('这段演唱没有可编辑的谱').waitFor({ timeout: 5000 })
+    assert.equal(recoveryPosts, 0, 'opening the old take never runs Ears')
+    const recoverButton = recovery.getByRole('button', { name: '恢复可编辑谱（估算）', exact: true })
+    await recoverButton.waitFor({ timeout: 3000 })
+    await recovery.screenshot({ path: join(root, 'test', 'out', 'roll-recover-before.png') })
+    await recoverButton.click()
+    await recovery.getByText('2 个音', { exact: true }).waitFor({ timeout: 8000 })
+    if (process.env.DEBUG_ROLL) console.log(await recovery.locator('body').innerText())
+    await recovery.getByText('估算谱', { exact: true }).waitFor({ timeout: 3000 })
+    assert.equal(recoveryPosts, 1)
+    assert.equal(await recovery.getByRole('button', { name: '应用修改', exact: true }).count(), 1)
+    await recovery.locator('[data-roll-overlay]').screenshot({ path: join(root, 'test', 'out', 'roll-recover-after.png') })
+    await recovery.close()
+  })
 } finally {
   await browser.close()
 }

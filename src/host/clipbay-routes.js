@@ -36,6 +36,8 @@ import {
   composeMaterial, encodeMaterial, readMaterialAudio, removePreviewWav, renderRegions, writePreviewWav,
 } from '../project/score-render.js'
 import { importGeneratedMaterial } from '../project/import.js'
+import { earsStatus } from '../audio/ears-install.js'
+import { earsToolDefinition } from '../tools/ears.js'
 import { exportProject } from '../project/render.js'
 import { exportProjectMidi } from '../audio/midi-export.js'
 import { exportProjectRpp } from '../project/rpp-export.js'
@@ -207,7 +209,48 @@ const PREVIEW_TTL_MS = 30 * 60 * 1000
 const previews = new Map()
 const renderQueues = new Map()
 
-function publicScoreStatus(status) {
+// 旧演唱谱恢复：调用耳朵既有工具，不在插件里重新实现识谱。
+// 测试可以替换两侧；生产环境不安装任何东西，也不会自动安装。
+let earsScoreRunner = ({ workspaceRoot, input, lyrics, language }) => earsToolDefinition.execute({
+  input,
+  tasks: ['score'],
+  language,
+  lyrics,
+}, { agent: { workspaceRoot } })
+let earsReadyProbe = () => earsStatus()
+let earsReadyCache = { at: 0, value: null }
+
+export function setEarsScoreRunner(fn) {
+  earsScoreRunner = typeof fn === 'function'
+    ? fn
+    : ({ workspaceRoot, input, lyrics, language }) => earsToolDefinition.execute({
+      input, tasks: ['score'], language, lyrics,
+    }, { agent: { workspaceRoot } })
+}
+
+export function setEarsReadyProbe(fn) {
+  earsReadyProbe = typeof fn === 'function' ? fn : () => earsStatus()
+  earsReadyCache = { at: 0, value: null }
+}
+
+async function earsReady() {
+  if (Date.now() - earsReadyCache.at < 5000) return earsReadyCache.value
+  let value
+  try {
+    value = await earsReadyProbe()
+  } catch {
+    value = null
+  }
+  earsReadyCache = { at: Date.now(), value }
+  return value
+}
+
+function earsRecoveryAvailable(status) {
+  const ready = status?.ready ?? {}
+  return Boolean(ready.score && ready.transcribe)
+}
+
+function publicScoreStatus(status, { recognize = false, recognizeHint = '' } = {}) {
   return {
     ok: true,
     materialId: status.materialId,
@@ -228,8 +271,10 @@ function publicScoreStatus(status) {
     legacy: status.legacy,
     capabilities: {
       importScore: true,
-      recognize: false,
-      recognizeHint: '耳朵识谱还没有接入；可以先导入已有谱，装好耳朵后再从人声恢复。',
+      recognize,
+      recognizeHint: recognize
+        ? '从人声恢复成估算谱；只有你点击才会写入，原音频不改动。'
+        : (recognizeHint || '需要安装耳朵的识谱与听写组件（AnyAudio 设置 → 耳朵）；不会自动安装。'),
     },
   }
 }
@@ -444,7 +489,10 @@ async function handle(req, res, { url, method, path, ctx }) {
     const projectId = projectIdOf(url, 'project')
     await requireProject(root, projectId)
     const material = await materialFor(root, projectId, projectIdOf(url))
-    return json(res, 200, publicScoreStatus(await resolveMaterialScore(projectDir(root, projectId), material)))
+    const status = await resolveMaterialScore(projectDir(root, projectId), material)
+    const eligible = material.kind === 'sing' && !status.editable
+    const recognize = eligible && earsRecoveryAvailable(await earsReady())
+    return json(res, 200, publicScoreStatus(status, { recognize }))
   }
 
   if (path === '/clipbay/score/import') {
@@ -536,6 +584,84 @@ async function handle(req, res, { url, method, path, ctx }) {
       notes: nextScore.notes,
       voicebank: result.score.voicebank,
       device: result.score.device,
+    })
+  }
+
+  if (path === '/clipbay/score/recognize') {
+    // 旧演唱轨「恢复可编辑谱」：只有用户点击才进来。用工程里现有的演唱素材
+    // 调耳朵既有识谱函数，写一份标为估算的谱；不改原音频、不改 project.json，
+    // 也不自动安装任何组件。
+    if (method !== 'POST') throw new RouteError(405, 'method not allowed')
+    const root = workspaceRootOf(ctx, url)
+    const projectId = projectIdOf(url, 'project')
+    await requireProject(root, projectId)
+    const body = await readJsonBody(req)
+    const materialId = String(body?.id ?? '').trim()
+    if (!materialId) throw new RouteError(400, 'material id is required')
+    const material = await materialFor(root, projectId, materialId)
+    if (material.kind !== 'sing') {
+      throw new RouteError(400, '只有演唱素材可以恢复谱；普通音频不在这里识谱')
+    }
+    const dir = projectDir(root, projectId)
+    const status = await resolveMaterialScore(dir, material)
+    if (status.editable) throw new RouteError(409, '这段演唱已经有谱，不需要恢复')
+    const readiness = await earsReady()
+    if (!earsRecoveryAvailable(readiness)) {
+      throw new RouteError(409, '耳朵的识谱与听写组件还没有安装。打开 AnyAudio 设置 → 耳朵，按需安装后再试；不会自动安装。')
+    }
+
+    const lyrics = (typeof body?.lyrics === 'string' && body.lyrics.trim()
+      ? body.lyrics
+      : status.legacy?.text ?? '').trim().slice(0, 5000)
+    const language = ['auto', 'zh', 'en'].includes(body?.language) ? body.language : 'auto'
+    const input = await materialPath(root, projectId, materialId)
+
+    let result
+    try {
+      result = await withRenderQueue(`ears:${materialId}`, () => earsScoreRunner({
+        workspaceRoot: root,
+        projectId,
+        materialId,
+        input,
+        lyrics,
+        language,
+      }))
+    } catch (error) {
+      throw new RouteError(502, `耳朵恢复谱失败：${error.message}`)
+    }
+    const notes = Array.isArray(result?.notes) ? result.notes : []
+    if (notes.length === 0) {
+      throw new RouteError(422, '耳朵没有从这段人声恢复出音符；原音频没有改动')
+    }
+
+    const prepared = prepareImportedScore({
+      notes,
+      durationSec: material.durationSec,
+    }, {
+      materialId,
+      materialDurationSec: material.durationSec,
+      source: 'ears',
+      estimated: true,
+    })
+    const saved = await writeScoreFile(dir, materialId, prepared)
+    const updated = await updateMaterial(root, projectId, materialId, {
+      source: {
+        ...(material.source ?? {}),
+        score: saved.relPath,
+        scoreVersion: 1,
+        recoveredAt: nowIso(),
+      },
+    })
+    return json(res, 200, {
+      ok: true,
+      ...publicScoreStatus(await resolveMaterialScore(dir, updated)),
+      recovery: {
+        notes: prepared.notes.length,
+        phrases: prepared.phrases.length,
+        missing: Array.isArray(result?.missing) ? result.missing.length : 0,
+        flags: Array.isArray(result?.flags) ? result.flags.length : 0,
+        estimated: true,
+      },
     })
   }
 
@@ -802,7 +928,8 @@ export function needsClientHeader(path) {
     path === '/clipbay/render' || path === '/clipbay/render/cancel' || path === '/clipbay/midi' ||
     path === '/clipbay/rpp' || path === '/clipbay/material' || path === '/clipbay/score' ||
     path === '/clipbay/score/import' || path === '/clipbay/score/render' ||
-    path === '/clipbay/score/apply' || path === '/clipbay/score/draft'
+    path === '/clipbay/score/apply' || path === '/clipbay/score/draft' ||
+    path === '/clipbay/score/recognize'
 }
 
 /**

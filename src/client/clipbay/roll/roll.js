@@ -151,7 +151,7 @@ function earsHintOf(info) {
     : fallback
 }
 
-function LegacyPanel({ info, busy, onImport, onEars, mutedText = 'rgba(128,128,128,0.95)' }) {
+function LegacyPanel({ info, busy, onImport, onRecover, recovering, canRecover, mutedText = 'rgba(128,128,128,0.95)' }) {
   const reason = (() => {
     switch (info?.reasonCode) {
       case 'legacy-no-score':
@@ -180,13 +180,23 @@ function LegacyPanel({ info, busy, onImport, onEars, mutedText = 'rgba(128,128,1
       info.legacy.device ? h('span', { style: { ...S.desc, color: mutedText, fontSize: 11 } },
         tr(`渲染设备：${info.legacy.device}`, `Rendered on: ${info.legacy.device}`)) : null) : null,
     h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap' } },
-      h(Btn, { kind: 'primary', onClick: onImport, disabled: busy },
-        busy ? tr('导入中…', 'Importing…') : tr('导入已有谱 JSON', 'Import score JSON')),
       h(Btn, {
-        onClick: onEars,
-        disabled: true,
+        kind: canRecover ? 'primary' : undefined,
+        onClick: onRecover,
+        disabled: !canRecover || busy || recovering,
         title: earsHintOf(info),
-      }, tr('从人声恢复（需耳朵）', 'Recover from vocal (Ears)'))),
+      }, recovering
+        ? tr('正在恢复…', 'Recovering…')
+        : canRecover
+          ? tr('恢复可编辑谱（估算）', 'Recover editable score (estimate)')
+          : tr('从人声恢复（需耳朵）', 'Recover from vocal (Ears)')),
+      h(Btn, { onClick: onImport, disabled: busy },
+        busy ? tr('导入中…', 'Importing…') : tr('导入已有谱 JSON', 'Import score JSON'))),
+    !canRecover ? h('p', { style: { ...S.desc, color: mutedText, fontSize: 11, margin: 0 } },
+      tr(
+        '未安装耳朵的识谱与听写组件：打开 AnyAudio 设置 → 耳朵，按需安装；不会自动安装。',
+        'Ears score and transcription components are not installed: open AnyAudio Settings → Ears to install them; nothing is installed automatically.',
+      )) : null,
     h('p', { style: { ...S.desc, color: mutedText, fontSize: 11, margin: 0 } },
       tr(
         '导入的谱会标明来源；耳朵恢复的谱会标为估算。两者都不改动原音频。',
@@ -237,6 +247,7 @@ export function SingRoll({
   const [loop, setLoop] = useState(null)
   const [size, setSize] = useState({ width: 900, height: DEFAULT_GRID_HEIGHT })
   const [importBusy, setImportBusy] = useState(false)
+  const [recovering, setRecovering] = useState(false)
 
   const editorRef = useRef(null)
   const pastRef = useRef([])
@@ -341,7 +352,13 @@ export function SingRoll({
     setLoad({ status: 'loading', error: '' })
     try {
       const data = initialScore ?? await rollApi.getScore(root, projectId, materialId)
-      setInfo(data)
+      // A reload after recovery must not drop the waveform already fetched for
+      // this material; only the score record changed.
+      setInfo((previous) => (
+        previous?.materialId === data.materialId && previous?.peaks
+          ? { ...data, peaks: previous.peaks }
+          : data
+      ))
       if (!data.editable) {
         setEditor(null)
         setLoad({ status: 'ready', error: '' })
@@ -1062,9 +1079,37 @@ export function SingRoll({
       setImportBusy(false)
       if (fileInputRef.current) fileInputRef.current.value = ''
     }
-  }, [root, projectId, materialId, info?.origin, loadScore, showNotice])
+      }, [root, projectId, materialId, info?.origin, loadScore, showNotice])
 
-  // -------------------------------------------------------------------------
+      /**
+       * 旧演唱轨恢复：用户点击后才运行。结果写成标为估算的谱，原音频不动；
+       * 没有安装耳朵时只显示设置提示，不在后台安装。
+       */
+      const recoverScore = useCallback(async () => {
+        if (!materialId || recovering) return
+        setRecovering(true)
+        try {
+          const data = await rollApi.recognizeScore({
+            root,
+            projectId,
+            materialId,
+            lyrics: info?.legacy?.text ?? '',
+            language: 'auto',
+          })
+          await loadScore()
+          const count = data?.recovery?.notes ?? 0
+          showNotice(tr(
+            `已恢复 ${count} 个音的估算谱；原音频没有改动`,
+            `Recovered an estimated score with ${count} notes; the original audio is unchanged`,
+          ))
+        } catch (error) {
+          showNotice(error.message)
+        } finally {
+          setRecovering(false)
+        }
+      }, [materialId, recovering, root, projectId, info?.legacy?.text, loadScore, showNotice])
+
+      // -------------------------------------------------------------------------
   // 渲染
 
   const statusText = (() => {
@@ -1299,8 +1344,10 @@ export function SingRoll({
               info,
               busy: importBusy,
               mutedText,
+              canRecover: info?.capabilities?.recognize === true,
+              recovering,
+              onRecover: recoverScore,
               onImport: () => fileInputRef.current?.click(),
-              onEars: () => showNotice(earsHintOf(info)),
             }))),
 
       // 右侧：所选音符属性与状态
