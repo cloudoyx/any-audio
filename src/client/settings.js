@@ -1540,7 +1540,6 @@ function EarsTab({ state, reload, notify }) {
               onClick: install,
             }, installing ? t('正在安装…') : t('安装所选'))
             : null,
-          checkButton,
           complete || managing
             ? h(Btn, { disabled: installing, onClick: () => setManaging(false) }, t('收起管理'))
             : null,
