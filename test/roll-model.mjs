@@ -60,6 +60,26 @@ test('createEditor sorts notes and maps clip in-point to project time', () => {
   assert.equal(value.materialId, 'mat_test01')
 })
 
+test('a valid saved score with grace notes opens; the editor is not stricter than the format', () => {
+  // The reviewed full-song takes contain 0.02–0.04 s grace notes. The score
+  // format accepts them (src/project/score.js), so 改谱 must open them too.
+  const value = createEditor({
+    ...serverScore,
+    notes: [
+      { id: 'n1', start: 1, dur: 0.02, midi: 60, lyric: '一' },
+      { id: 'n2', start: 1.02, dur: 0.04, midi: 62, lyric: '二' },
+      { id: 'n3', start: 2, dur: 0.5, midi: 64, lyric: '三' },
+    ],
+  })
+  assert.equal(value.notes.length, 3)
+  assert.equal(value.notes[0].dur, 0.02)
+  assert.equal(value.notes[1].dur, 0.04)
+  assert.throws(() => createEditor({
+    ...serverScore,
+    notes: [{ id: 'n1', start: 0, dur: 0.01, midi: 60, lyric: '一' }],
+  }), /不能短于 0\.02 秒/)
+})
+
 test('adding a note picks a free gap and gets a stable id', () => {
   const value = addNote(editor(), { start: 3, dur: 0.5, midi: 65, lyric: '新' })
   assert.equal(value.notes.length, 4)

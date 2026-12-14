@@ -796,7 +796,7 @@ try {
     await longPage.setContent('<!doctype html><base href="http://roll.test/"><meta charset="utf-8"><style>html,body{margin:0;height:100%;background:#15181e;color:#ecedf2} #root{position:relative;width:100%;height:675px;background:#15181e;color:#ecedf2;overflow:hidden}</style><div id="root"></div>')
     // Record every text the canvases actually paint: that is the honest test of
     // "the lyrics are readable", not the layout numbers alone.
-    const textProbe = "window.__drawnTexts=[];(function(){const original=CanvasRenderingContext2D.prototype.fillText;CanvasRenderingContext2D.prototype.fillText=function(text,x,y){window.__drawnTexts.push({text:String(text),x:x,y:y,font:this.font});return original.call(this,text,x,y)}})();"
+    const textProbe = "window.__drawnTexts=[];(function(){const original=CanvasRenderingContext2D.prototype.fillText;CanvasRenderingContext2D.prototype.fillText=function(text,x,y){window.__drawnTexts.push({text:String(text),x:x,y:y,font:this.font});return original.call(this,text,x,y)}})();window.__wheel=null;window.addEventListener('wheel',function(event){var canvas=document.querySelector('[data-roll-canvas]');if(!canvas)return;var rect=canvas.getBoundingClientRect();window.__wheel={x:event.clientX-rect.left,width:rect.width}},true);"
     await mountRoll(longPage, fixture, textProbe)
     await longPage.getByText('420 个音').waitFor({ timeout: 8000 })
     await longPage.waitForTimeout(300)
@@ -839,13 +839,21 @@ try {
     const gridBox = await longPage.locator('[data-roll-canvas]').boundingBox()
     await longPage.mouse.move(gridBox.x + gridBox.width * 0.25, gridBox.y + 30)
     const beforeWheel = await readView(longPage)
-    const anchored = beforeWheel.fromSec + beforeWheel.spanSec * 0.25
+    await longPage.evaluate(() => { window.__wheel = null })
     await longPage.mouse.wheel(0, -600)
     await longPage.waitForTimeout(200)
     const afterWheel = await readView(longPage)
+    const wheel = await longPage.evaluate(() => window.__wheel)
     assert.ok(afterWheel.spanSec < beforeWheel.spanSec - 20, `wheel up zooms in (${afterWheel.spanSec})`)
-    const anchorAfter = afterWheel.fromSec + afterWheel.spanSec * 0.25
-    assert.ok(Math.abs(anchorAfter - anchored) < 1.5, `the anchored second stays under the mouse (${anchored} -> ${anchorAfter})`)
+    // Use the exact x the product received, not the requested 25%: the browser
+    // may round a pointer coordinate, and that is not a zoom error.
+    const fraction = wheel.x / wheel.width
+    const anchorBefore = beforeWheel.fromSec + beforeWheel.spanSec * fraction
+    const anchorAfter = afterWheel.fromSec + afterWheel.spanSec * fraction
+    const zoomError = Math.abs(anchorAfter - anchorBefore)
+    assert.ok(afterWheel.fromSec > 1 && afterWheel.fromSec + afterWheel.spanSec < beforeWheel.durationSec - 1,
+      'the zoomed window is not clamped at either edge')
+    assert.ok(zoomError < 0.02, `the anchored second stays under the mouse (${zoomError.toFixed(5)}s)`)
 
     // The ruler seeks, and the three canvases put that playhead at the same x.
     await longPage.getByRole('button', { name: '适应', exact: true }).click()

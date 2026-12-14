@@ -10,7 +10,15 @@
  * 合并取第一个非空歌词。
  */
 
-export const MIN_NOTE_SEC = 0.05
+/**
+ * The shortest note the editor accepts.
+ *
+ * It has to match the score format's own minimum (`src/project/score.js`), not
+ * be stricter: a saved score that the host accepts must open here. The reviewed
+ * full-song takes contain 0.02–0.04 s grace notes, and the old 0.05 floor made
+ * 改谱 fail with 「音符不能短于 0.05 秒」 on a perfectly valid take.
+ */
+export const MIN_NOTE_SEC = 0.02
 export const MAX_LYRIC_LENGTH = 64
 export const DEFAULT_NOTE_SEC = 0.5
 
