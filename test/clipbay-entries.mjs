@@ -72,10 +72,15 @@ test('the prompts carry the 二稿 wording', () => {
   assert.ok(byId.original.prompt.zh.includes('夏末海边'), 'the original-song prompt drifted')
   assert.ok(byId.original.prompt.zh.includes('保留可编辑的人声谱'), 'the editable score must be asked for')
   assert.ok(byId.cover.prompt.zh.includes('保留原伴奏'), 'the cover asks to keep the backing')
-  assert.ok(byId.score.prompt.zh.includes('旁白出现时降低配乐'), 'the scoring prompt keeps the ducking request')
+  // 二稿 13:31 的修订去掉了「旁白出现时降低配乐」这一句，提示词按稿逐字。
+  assert.equal(byId.score.prompt.zh, '为一段 60 秒的森林探索场景编曲，用钢琴和弦乐，能循环播放。')
+  assert.equal(byId.cover.prompt.zh, '用绮萱翻唱我附上的歌曲，保留原伴奏，主唱单独一轨，生成可编辑的带词谱。')
+  assert.equal(byId.resound.prompt.zh, '保留视频画面和对白，按画面动作重新制作音效、环境音和配乐，各自独立成轨。')
+  assert.equal(byId.audiobook.prompt.zh, '我准备好有声书对轨干音，请先听一遍，根据情节加入氛围音、动作音效和配乐。')
   assert.ok(byId.video.prompt.zh.includes('按音乐节奏切换画面'), 'the video prompt keeps the picture rhythm')
   assert.ok(byId.resound.prompt.zh.includes('各自独立成轨'), 'the re-sound prompt keeps one track per element')
-  assert.ok(byId.audiobook.prompt.zh.includes('不要移动对白'), 'the audiobook prompt keeps the dialogue in place')
+  // 二稿改成了「我准备好有声书对轨干音…」，仍不移动对白，但不再明说这一句。
+  assert.ok(byId.audiobook.prompt.zh.includes('有声书对轨干音'), 'the audiobook prompt names the recorded dialogue')
   assert.ok(byId.asmr.prompt.zh.includes('雨夜书房'), 'the ASMR prompt drifted')
 })
 

@@ -31,6 +31,7 @@ import { CREATION_ENTRIES, ENTRY_ICONS, draftWithEntry, entryText } from './entr
 import { tr } from './copy.js'
 import { currentPianoRoll } from './roll-hook.js'
 import { setClipMaterial } from './roll/material-edit.js'
+import { unappliedRollDrafts } from './roll/index.js'
 import {
   moveClip, trimClip, splitClip, deleteClip, duplicateClip,
   setClipGain, setClipPan, setClipFades, setClipMuted, assertWithinLimits,
@@ -232,7 +233,8 @@ function ProjectList({ root, onOpen, filledId, onPickEntry, fillNotice }) {
         onCopy: (text) => void copy(text),
       }),
       h('p', { style: { ...S.desc, marginTop: 10 } },
-        t('这个工作区还没有工程。把提示词填进对话发出去，Agent 会自己建工程并渲染音频。')),
+        tr('这个工作区还没有工程。把提示词填进对话发出去，Agent 会自己建工程并渲染音频。',
+          'This workspace has no projects yet. Send the prompt into the conversation and the agent will create one and render the audio.')),
       h('p', { style: { ...S.desc, marginTop: 4 } },
         t('也可以直接说「新建一个剪辑台工程」，先有一个空工程再让它往里加东西。')),
     )
@@ -255,7 +257,7 @@ function ProjectList({ root, onOpen, filledId, onPickEntry, fillNotice }) {
     // draft is waiting. The id is kept but pushed to the quiet corner — it is a
     // thing to copy, not a thing to read.
     h('div', { style: { display: 'flex', alignItems: 'baseline', gap: 8, marginTop: 6 } },
-      h('h3', { style: { margin: 0, fontSize: 14, fontWeight: 600 } }, t('最近工程')),
+      h('h3', { style: { margin: 0, fontSize: 14, fontWeight: 600 } }, tr('最近工程', 'Recent projects')),
     ),
     h('div', {
       style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(300px, 1fr))', gap: 14 },
@@ -279,6 +281,14 @@ const GLYPH = {
   bin: 'M2 5h7l2 2h11v13H2z',
   panel: 'M3 4h18v16H3zM14 4v16',
   expand: 'M4 9V4h5M20 15v5h-5M20 9V4h-5M4 15v5h5',
+}
+
+/** 60 → C4, the name a person reads for a note (no i18n key: it is a pitch). */
+function noteName(midi) {
+  const value = Math.round(Number(midi))
+  if (!Number.isFinite(value)) return '—'
+  const names = ['C', 'C♯', 'D', 'D♯', 'E', 'F', 'F♯', 'G', 'G♯', 'A', 'A♯', 'B']
+  return `${names[((value % 12) + 12) % 12]}${Math.floor(value / 12) - 1}`
 }
 
 function Glyph({ d, size = 16, title }) {
@@ -462,7 +472,7 @@ function useComposerInset() {
 }
 
 function ProjectShell({ root, projectId, onBack, inputActions, useInput, settingsEntry = 'none' }) {
-  const { status, error, project, materials, dirty, hasDraft, reload, update, undo, redo, save, discard, canUndo, canRedo } = useProject(root, projectId)
+  const { status, error, project, materials, dirty, hasDraft, reload, refreshMaterials, update, undo, redo, save, discard, canUndo, canRedo } = useProject(root, projectId)
   const transport = usePlayback(root, projectId)
   const setTransportProject = transport.setProject
   const [selection, setSelection] = useState(null)
@@ -491,9 +501,18 @@ function ProjectShell({ root, projectId, onBack, inputActions, useInput, setting
   // registered editor wants to draw. Null means nothing is open, and a build with
   // no editor registered can never reach this state (no button is drawn either).
   const [rollState, setRollState] = useState(null)
+  // 添加到对话 gets richer while 卷帘窗 is open: the editor can publish its
+  // selection (track, clip, project-time range, the chosen note and the lyric) and
+  // the mention carries it (方案 §4 第 6 条). Null means "the clip's own mention",
+  // which is what a closed roll leaves behind.
+  const [rollMention, setRollMention] = useState(null)
   // Export moved into a menu on the title row (方案 §3). Format and normalisation
   // are not lost — they are inside it, next to the three things it can write.
   const [exportOpen, setExportOpen] = useState(false)
+  // 导出前先看一眼有没有没应用的改谱草稿 (方案 §4 第 5 条: 「成品导出前提示尚未
+  // 应用的修改」). A draft that is not applied is not in the mix, so exporting
+  // without saying so would ship something different from what the person edited.
+  const [rollDraftWarning, setRollDraftWarning] = useState(0)
   // Zoom followed the transport out of the timeline, because the tool row owns
   // both now.
   const [scale, setScale] = useState(60)
@@ -621,6 +640,38 @@ function ProjectShell({ root, projectId, onBack, inputActions, useInput, setting
    * the message is sent, so nothing else has to happen here.
    */
   const addToConversation = useCallback(() => {
+    // 卷帘窗 publishes what is selected inside the score (方案 §4 第 6 条). When it
+    // has, that is the more specific answer: it names the note and the lyric, not
+    // just the clip. It is only trusted while it matches the project on screen.
+    if (rollMention && project && rollMention.itemId) {
+      const track = project.tracks.find((entry) => entry.id === rollMention.trackId)
+      if (track) {
+        const base = buildMention(project, {
+          trackId: rollMention.trackId,
+          fromSec: rollMention.fromSec,
+          toSec: rollMention.toSec,
+        })
+        if (base) {
+          const note = rollMention.selected
+          const detail = note
+            ? `\n「${note.lyric || '—'}」 ${noteName(note.midi)} · ${Math.round((Number(note.dur) || 0) * 1000)} ms`
+            : ''
+          const text = `${base.text}${detail}`
+          if (!inputActions?.setDraft) {
+            setMentionNotice(t('加入失败：{0}', 'this build of the chat input does not expose setDraft'))
+            return
+          }
+          try {
+            inputActions.setDraft(appendToDraft(draft, text))
+            inputActions.persistDraft?.()
+            setMentionNotice(t('已加入对话输入框，切到「对话」继续补充要求。'))
+          } catch (caught) {
+            setMentionNotice(t('加入失败：{0}', caught instanceof Error ? caught.message : String(caught)))
+          }
+          return
+        }
+      }
+    }
     // A dragged range names its own track and wins over a clip selection: it is
     // the more recent, more specific gesture, and it is the only one that carries
     // a time range.
@@ -649,7 +700,7 @@ function ProjectShell({ root, projectId, onBack, inputActions, useInput, setting
     } catch (caught) {
       setMentionNotice(t('加入失败：{0}', caught instanceof Error ? caught.message : String(caught)))
     }
-  }, [project, selection, range, inputActions, draft])
+  }, [project, selection, range, inputActions, draft, rollMention])
 
   /**
    * One entry point for every edit. The mutators are pure and return a note for
@@ -719,6 +770,25 @@ function ProjectShell({ root, projectId, onBack, inputActions, useInput, setting
     setRollState({ roll, context })
     roll.open?.(context)
   }, [])
+
+  /**
+   * 导出成品, unless the score editor has an edit nobody applied yet.
+   *
+   * The first click asks; a second click on 仍要导出 exports anyway. It never
+   * applies the draft itself — 方案 §4 says do not decide that for the person.
+   */
+  const startExport = useCallback(async (format, options) => {
+    if (!rollDraftWarning) {
+      const drafts = await unappliedRollDrafts(root, projectId)
+      if (drafts.length > 0) {
+        setRollDraftWarning(drafts.length)
+        setExportOpen(false)
+        return
+      }
+    }
+    setRollDraftWarning(0)
+    void exporter.start(format, options)
+  }, [root, projectId, rollDraftWarning, exporter])
 
   // Starting playback needs a resumed AudioContext, which the browser only allows
   // after a gesture; the play button is that gesture.
@@ -859,7 +929,7 @@ function ProjectShell({ root, projectId, onBack, inputActions, useInput, setting
               h(Switch, { checked: exportNormalize, onChange: setExportNormalize, label: tr('响度归一化', 'Normalise loudness') }),
               h(Btn, {
                 kind: 'primary',
-                onClick: () => { setExportOpen(false); void exporter.start(chosenFormat, { normalize: exportNormalize }) },
+                onClick: () => { setExportOpen(false); void startExport(chosenFormat, { normalize: exportNormalize }) },
                 title: t('用当前状态渲染成品，导出后工程不会自动保存。'),
               }, tr('导出成品', 'Export the mix')),
               h(Btn, {
@@ -903,6 +973,18 @@ function ProjectShell({ root, projectId, onBack, inputActions, useInput, setting
     exporter.job ? h(Notice, exporter.job.status === 'error' ? { tone: 'error' } : null, describeJob(exporter.job)) : null,
     midiNotice ? h(Notice, midiNotice.tone === 'error' ? { tone: 'error' } : null, midiNotice.text) : null,
     rppNotice ? h(Notice, rppNotice.tone === 'error' ? { tone: 'error' } : null, rppNotice.text) : null,
+    // Not an error, and not a block: the export is one click away, but the person
+    // is told their score edit is not in it yet.
+    rollDraftWarning > 0
+      ? h('div', { style: { ...S.notice('warn'), display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+        h('span', { style: { flex: 1, minWidth: 200 } },
+          tr(`有 ${rollDraftWarning} 处改谱还没应用：成品里仍是原来的演唱。先到轨头「改谱」里应用，或直接导出。`,
+            `${rollDraftWarning} score edit(s) are not applied yet, so the export still has the old take. Apply it in 改谱 first, or export anyway.`)),
+        h(Btn, { onClick: () => { setRollDraftWarning(0); void startExport(chosenFormat, { normalize: exportNormalize }) } },
+          tr('仍然导出', 'Export anyway')),
+        h(Btn, { onClick: () => setRollDraftWarning(0) }, tr('返回改谱', 'Back to the score')),
+      )
+      : null,
     // The tool row: transport and zoom on the left, the three ways into the right
     // column on the right (交互稿 二稿 §3). It gives back the row the picture used
     // to take across the top, so the tracks get the height instead.
@@ -981,6 +1063,8 @@ function ProjectShell({ root, projectId, onBack, inputActions, useInput, setting
           onSelect: selectClip,
           onClipOpen: () => { setDockOpen(true); setDockView('clip') },
           onOpenScore: openScore,
+          onMentionPayload: setRollMention,
+          refreshMaterials,
           onUndo: undo,
           onRedo: redo,
           range,
@@ -1126,7 +1210,7 @@ function ProjectShell({ root, projectId, onBack, inputActions, useInput, setting
     rollState?.roll?.Render
       ? h(rollState.roll.Render, {
         context: rollState.context,
-        onClose: () => setRollState(null),
+        onClose: () => { setRollState(null); setRollMention(null) },
       })
       : null,
     // The enlarged picture floats over the clip bay only, and it is the same

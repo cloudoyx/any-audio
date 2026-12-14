@@ -42,7 +42,7 @@ export const CREATION_ENTRIES = [
       en: 'source file, voicebank, keep the backing, optional reference vocal',
     },
     prompt: {
-      zh: '用绮萱翻唱我附上的这首歌，保留原伴奏，主唱单独一轨，生成可编辑的带词谱。',
+      zh: '用绮萱翻唱我附上的歌曲，保留原伴奏，主唱单独一轨，生成可编辑的带词谱。',
       en: 'Use 绮萱 to cover the song I attached, keep the original backing, put the lead vocal on its own track and give me an editable lyric score.',
     },
   },
@@ -54,8 +54,8 @@ export const CREATION_ENTRIES = [
       en: 'scene, length, instruments, looping, ducking under narration',
     },
     prompt: {
-      zh: '为一段 60 秒的森林探索场景编曲，用钢琴和弦乐，能循环播放，旁白出现时降低配乐。',
-      en: 'Score a 60-second forest exploration scene with piano and strings, loopable, and bring the music down whenever the narration comes in.',
+      zh: '为一段 60 秒的森林探索场景编曲，用钢琴和弦乐，能循环播放。',
+      en: 'Score a 60-second forest exploration scene with piano and strings, and make it loopable.',
     },
   },
   {
@@ -78,8 +78,8 @@ export const CREATION_ENTRIES = [
       en: 'keep the picture and the dialogue that stays, rebuild ambience and effects from the action',
     },
     prompt: {
-      zh: '保留视频画面和对白，按画面动作重新制作脚步、环境音和配乐，各自独立成轨。',
-      en: 'Keep the picture and the dialogue of this video, and rebuild the footsteps, ambience and score from what happens on screen, each on its own track.',
+      zh: '保留视频画面和对白，按画面动作重新制作音效、环境音和配乐，各自独立成轨。',
+      en: 'Keep the picture and the dialogue of this video, and rebuild the sound effects, ambience and score from what happens on screen, each on its own track.',
     },
   },
   {
@@ -90,8 +90,8 @@ export const CREATION_ENTRIES = [
       en: 'text or already-recorded dialogue, with roles, music and effects arranged separately',
     },
     prompt: {
-      zh: '我已经录好并对齐对白，请先听一遍，根据情节加入氛围音、动作音效和配乐，不要移动对白。',
-      en: 'My dialogue is already recorded and lined up. Listen through it first, then add atmosphere, action effects and a score to fit the story, and do not move the dialogue.',
+      zh: '我准备好有声书对轨干音，请先听一遍，根据情节加入氛围音、动作音效和配乐。',
+      en: 'The dialogue for my audiobook is already recorded and in sync. Listen through it first, then add atmosphere, action effects and a score to fit the story.',
     },
   },
   {

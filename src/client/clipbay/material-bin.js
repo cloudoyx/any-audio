@@ -15,6 +15,7 @@ import { useEffect, useRef, useState } from 'react'
 import { h, Btn, C, S } from '../ui.js'
 import { t } from '../i18n.js'
 import { API, api } from '../api.js'
+import { tr } from './copy.js'
 
 const cell = { padding: '2px 6px', fontSize: 11 }
 const tinyBtn = { padding: '1px 6px', fontSize: 10 }
@@ -165,7 +166,7 @@ export function MaterialBin({ root, projectId, materials, project, onDeleted, do
                     + `${typeof material.rmsDb === 'number' ? dbLabel(material.rmsDb) : t('未知')} · `
                     + (count ? `${count} ${t('个片段')}` : t('未引用'))),
                 ),
-                h(Btn, { onClick: () => preview(material.id), style: tinyBtn, title: t('试听这段素材') }, playing === material.id ? '⏸' : '▶'),
+                h(Btn, { onClick: () => preview(material.id), style: tinyBtn, title: tr('试听这段素材', 'Preview this material') }, playing === material.id ? '⏸' : '▶'),
                 count === 0
                   ? h(Btn, {
                     onClick: () => remove(material.id),

@@ -353,7 +353,7 @@ function TrackRow({ track, peaksById, scale, active, headWidth, rowHeight, style
   )
 }
 
-export function Timeline({ root, projectId, project, materials, transport, onEdit, selection, onSelect, onClipOpen, onOpenScore, onUndo, onRedo, range, onRange, onClearSelection, scale = 60, onScale, rowHeight = TRACK_HEIGHT }) {
+export function Timeline({ root, projectId, project, materials, transport, onEdit, selection, onSelect, onClipOpen, onOpenScore, onMentionPayload, refreshMaterials, onUndo, onRedo, range, onRange, onClearSelection, scale = 60, onScale, rowHeight = TRACK_HEIGHT }) {
   const [activeTrackId, setActiveTrackId] = useState(project.tracks[0]?.id ?? null)
   const [headWidth, setHeadWidth] = useState(HEAD_WIDTH)
   const peaksById = usePeaks(root, projectId, materials)
@@ -713,6 +713,10 @@ export function Timeline({ root, projectId, project, materials, transport, onEdi
               selection,
               onEdit,
               transport,
+              // 应用改谱后重新读素材索引，波形与电平立刻跟上新素材 (方案 §4 第 5 条)。
+              refreshMaterials,
+              // 卷帘窗把「所选音+歌词」发布回来，添加到对话用它 (方案 §4 第 6 条)。
+              onMentionPayload,
             }),
             headWidth,
             audible: audibleByTrack.get(track.id) !== false,

@@ -19,6 +19,10 @@ import { ClipBayPanel, CLIP_BAY_ID } from './clipbay/panel.js'
 import { detectLanguage, resolveLanguage, setLanguage, setLanguagePreference, translate, jobFailure } from './i18n.js'
 import { api } from './api.js'
 import { bytes } from './ui.js'
+// 卷帘窗（轨内改谱）自注册到剪辑台的挂点。必须是副作用 import：导入即注册，
+// 剪辑台据此在演唱轨上画「改谱」。没有这一行时挂点保持空，界面上不会出现
+// 点了没反应的按钮（方案 §4）。roll/ 目录由另一条会话维护，这里只负责接上。
+import './clipbay/roll/register.js'
 
 export const name = 'any-audio'
 export const inject = ['slots', 'locale']

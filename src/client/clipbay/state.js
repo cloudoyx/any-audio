@@ -144,6 +144,26 @@ export function useProject(root, projectId) {
     await reload()
   }, [root, projectId, reload])
 
+  /**
+   * Re-read only the material index.
+   *
+   * 卷帘窗 applies an edit by pointing the clip at a *new* material (方案 §4:
+   * 「应用后只替换对应片段」). The arrangement on screen already knows the new id,
+   * but `materials` — and therefore the peaks, the measured level and the label —
+   * still lists the old take. Reloading the whole project here would throw away
+   * the unsaved edit the apply just made, so this refreshes the one thing that is
+   * allowed to be stale for a moment. A failure keeps the known list: losing the
+   * waveform is recoverable, dropping the edit is not.
+   */
+  const refreshMaterials = useCallback(async () => {
+    try {
+      const data = await api(`/clipbay/project?root=${encodeURIComponent(root)}&id=${encodeURIComponent(projectId)}`)
+      setMaterials(data.materials ?? [])
+    } catch {
+      /* keep the list we have */
+    }
+  }, [root, projectId])
+
   // `trailVersion` is read so the flags recompute whenever the trail changed.
   void trailVersion
 
@@ -155,6 +175,7 @@ export function useProject(root, projectId) {
     dirty,
     hasDraft,
     reload,
+    refreshMaterials,
     update,
     undo,
     redo,

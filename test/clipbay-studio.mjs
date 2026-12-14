@@ -94,7 +94,8 @@ test('the export menu keeps every option the old row had', () => {
   assert.match(menu, /h\(Select/, 'the format picker is inside it, per format')
   assert.match(menu, /formats\.map/, 'and offers the formats the project can produce')
   assert.match(menu, /exportNormalize/, 'the loudness switch is inside it')
-  assert.match(menu, /exporter\.start\(chosenFormat, \{ normalize: exportNormalize \}\)/, '成品 renders with those settings')
+  // 成品 goes through startExport, which asks about unapplied score drafts first.
+  assert.match(menu, /startExport\(chosenFormat, \{ normalize: exportNormalize \}\)/, '成品 renders with those settings')
   assert.match(menu, /void exportMidi\(\)/, '导出 MIDI is inside it')
   assert.match(menu, /void exportRpp\(\)/, '导出工程 is inside it')
   // Three things, no more: 方案 §3's 成品 / MIDI / 工程. A fourth button would be a

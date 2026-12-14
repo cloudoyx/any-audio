@@ -99,7 +99,9 @@ test('the clear handler drops the range as well as the selection', () => {
 
 test('the timeline accepts the clear prop', () => {
   assert.match(source, /onClearSelection/, 'Timeline takes onClearSelection')
-  const signature = source.slice(source.indexOf('export function Timeline('), source.indexOf('export function Timeline(') + 200)
+  // The prop list grew (clip open, score entry, mention payload, materials reload),
+  // so the window is wide enough to reach the end of the destructuring.
+  const signature = source.slice(source.indexOf('export function Timeline('), source.indexOf('export function Timeline(') + 420)
   assert.match(signature, /onClearSelection/, 'and it is in the destructured props')
 })
 

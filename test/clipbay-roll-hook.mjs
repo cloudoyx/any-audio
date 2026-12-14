@@ -135,7 +135,7 @@ test('the panel mounts an editor that wants to draw inside the clip bay', () => 
   assert.match(panel, /const roll = currentPianoRoll\(\)/, 'and reads the registration')
   assert.match(panel, /roll\.open\?\.\(context\)/, 'it calls open')
   assert.match(panel, /rollState\?\.roll\?\.Render/, 'and renders Render when the editor declares one')
-  assert.match(panel, /onClose: \(\) => setRollState\(null\)/, 'with a close that clears the slot')
+  assert.match(panel, /onClose: \(\) => \{ setRollState\(null\); setRollMention\(null\) \}/, 'with a close that clears the slot and its mention payload')
 })
 
 test('the hook module stays importable without a browser', () => {
@@ -143,6 +143,52 @@ test('the hook module stays importable without a browser', () => {
   // no DOM, no host API.
   const source = readFileSync(join(root, 'src', 'client', 'clipbay', 'roll-hook.js'), 'utf8')
   assert.equal(/from 'react'|document\.|window\./.test(source), false, 'no react and no DOM in the contract module')
+})
+
+test('the plugin entry registers the roll, so the button appears in the real build', () => {
+  // 这一行是生产接线的唯一开关：没有它，挂点保持空，界面上永远不会有「改谱」。
+  const entry = readFileSync(join(root, 'src', 'client', 'index.js'), 'utf8')
+  assert.match(entry, /import '\.\/clipbay\/roll\/register\.js'/, 'index.js imports the self-registering module')
+  const register = readFileSync(join(root, 'src', 'client', 'clipbay', 'roll', 'register.js'), 'utf8')
+  assert.match(register, /registerPianoRoll\(/, 'and that module does the registering')
+})
+
+test('applying a score re-reads the material index instead of reloading the project', () => {
+  // 应用换的是片段指向的新素材；整工程 reload 会把刚做的编辑丢掉。
+  const state = readFileSync(join(root, 'src', 'client', 'clipbay', 'state.js'), 'utf8').replace(/\r\n/g, '\n')
+  assert.match(state, /const refreshMaterials = useCallback/, 'useProject exposes a materials-only refresh')
+  assert.match(state, /setMaterials\(data\.materials/, 'which replaces the list and nothing else')
+  const panel = readFileSync(join(root, 'src', 'client', 'clipbay', 'panel.js'), 'utf8').replace(/\r\n/g, '\n')
+  assert.match(panel, /refreshMaterials,\n\s+onUndo/, 'the panel hands it to the timeline')
+  assert.match(panel.slice(panel.indexOf('refreshMaterials,\n'), panel.indexOf('refreshMaterials,\n') + 40), /refreshMaterials,/, 'wired')
+  const timeline = readFileSync(join(root, 'src', 'client', 'clipbay', 'timeline.js'), 'utf8')
+  assert.match(timeline, /refreshMaterials,/, 'and the timeline puts it in the open context')
+})
+
+test('exporting asks about unapplied score drafts first', () => {
+  const panel = readFileSync(join(root, 'src', 'client', 'clipbay', 'panel.js'), 'utf8').replace(/\r\n/g, '\n')
+  assert.match(panel, /unappliedRollDrafts/, 'the draft check is imported')
+  const start = panel.indexOf('const startExport = useCallback')
+  assert.ok(start > 0, 'the export entry point exists')
+  const body = panel.slice(start, panel.indexOf('}, [root, projectId, rollDraftWarning, exporter])', start))
+  assert.match(body, /const drafts = await unappliedRollDrafts\(root, projectId\)/, 'it asks the host for drafts')
+  assert.match(body, /if \(drafts\.length > 0\)/, 'and stops to say so')
+  assert.match(body, /setRollDraftWarning\(drafts\.length\)/, 'recording how many')
+  assert.match(panel, /tr\('仍然导出', 'Export anyway'\)/, 'while still offering to export anyway')
+  // The menu's 成品 button goes through it rather than straight to the exporter.
+  assert.match(panel, /void startExport\(chosenFormat, \{ normalize: exportNormalize \}\)/, 'the menu uses it')
+})
+
+test('添加到对话 carries the note the roll published', () => {
+  const panel = readFileSync(join(root, 'src', 'client', 'clipbay', 'panel.js'), 'utf8').replace(/\r\n/g, '\n')
+  assert.match(panel, /const \[rollMention, setRollMention\] = useState\(null\)/, 'the payload is held')
+  const start = panel.indexOf('const addToConversation = useCallback')
+  const body = panel.slice(start, panel.indexOf('}, [project, selection, range, inputActions, draft, rollMention])', start))
+  assert.match(body, /if \(rollMention && project && rollMention\.itemId\)/, 'it wins when present')
+  assert.match(body, /noteName\(note\.midi\)/, 'the note name is carried')
+  assert.match(body, /note\.lyric/, 'and the lyric')
+  // Falls back to the clip mention when nothing was published.
+  assert.match(body, /const mention = buildMention\(project, target\)/, 'the plain mention still works')
 })
 
 console.log(`\n${passed} passed, ${failed} failed`)
