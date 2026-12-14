@@ -13,6 +13,7 @@ Nothing here hides that — the score report lists every word that found no note
 
 from __future__ import annotations
 
+import math
 import re
 
 import numpy as np
@@ -35,6 +36,7 @@ WORD_GATE_DB = -60.0
 VOICED_FLOOR_DB = -50.0
 MIN_VOICED_FRAMES = 6  # 6 x 10 ms of voice anywhere in the span is enough to keep
 HAN = re.compile(r"[\u4e00-\u9fff]")
+WHISPER_SR = 16000
 
 
 def is_zh(text):
@@ -48,11 +50,31 @@ def load_model(model_dir, threads=4):
                         cpu_threads=int(threads))
 
 
-def transcribe(model, wav_path, language=None, beam_size=5):
+def whisper_audio(samples, rate):
+    """The mono signal as 16 kHz samples, the form WhisperModel reads as-is.
+
+    Handing faster-whisper a path makes it decode that file again through PyAV;
+    faster-whisper 1.2.1 still passes `metadata_errors` to av.open and PyAV 19
+    removed that keyword, so a path raises TypeError on that pair. An array
+    skips its decoder, and the worker already decoded the signal once.
+    """
+    data = np.asarray(samples, dtype=np.float32).reshape(-1)
+    if data.size == 0:
+        raise ValueError("empty audio")
+    if int(rate) == WHISPER_SR:
+        return np.ascontiguousarray(data)
+    factor = math.gcd(int(rate), WHISPER_SR)
+    from scipy.signal import resample_poly
+
+    resampled = resample_poly(data, WHISPER_SR // factor, int(rate) // factor)
+    return np.ascontiguousarray(resampled.astype(np.float32))
+
+
+def transcribe(model, samples, rate=44100, language=None, beam_size=5):
     """-> (words [{start,end,text,seg_start,seg_text}], detected language)."""
     lang = None if language in (None, "", "auto") else str(language)
     segments, info = model.transcribe(
-        str(wav_path),
+        whisper_audio(samples, rate),
         language=lang,
         beam_size=beam_size,
         word_timestamps=True,

@@ -275,6 +275,61 @@ def test_chinese_char_split():
         raise AssertionError("the characters share the word's span equally")
 
 
+@check("Whisper is handed samples, never a path it would re-decode through PyAV")
+def test_transcribe_hands_samples_not_a_path():
+    # faster-whisper decodes any non-array input itself, and 1.2.1 passes
+    # `metadata_errors` to av.open — a keyword PyAV 19 removed, so a path fails
+    # before a single sample is read. The engine must hand it the signal it has
+    # already decoded.
+    calls = {}
+
+    class Word:
+        def __init__(self, start, end, text):
+            self.start, self.end, self.word = start, end, text
+
+    class Segment:
+        def __init__(self):
+            self.start, self.text = 0.0, "ab"
+            self.words = [Word(0.5, 0.9, "ab")]
+
+    class Model:
+        def transcribe(self, audio, **kwargs):
+            calls["audio"], calls["kwargs"] = audio, kwargs
+            info = type("Info", (), {"language": "en"})()
+            return iter([Segment()]), info
+
+    signal = np.zeros(44100, dtype=np.float32)
+    words, detected = ears_words.transcribe(Model(), signal, rate=44100)
+    audio = calls["audio"]
+    if not isinstance(audio, np.ndarray):
+        raise AssertionError(f"the model was handed {type(audio).__name__}; a path is re-decoded")
+    if audio.dtype != np.float32 or audio.ndim != 1:
+        raise AssertionError(f"expected a mono float32 array, got {audio.dtype} {audio.shape}")
+    if abs(len(audio) - 16000) > 1:
+        raise AssertionError(f"44100 samples became {len(audio)}; Whisper reads 16 kHz")
+    if calls["kwargs"].get("word_timestamps") is not True:
+        raise AssertionError("word timing is why this path exists")
+    if detected != "en" or [word["text_raw"] for word in words] != ["ab"]:
+        raise AssertionError(f"the word list must survive: {words}")
+
+
+@check("a 16 kHz signal is passed through unchanged")
+def test_whisper_audio_keeps_16k():
+    signal = np.linspace(-0.5, 0.5, 16000, dtype=np.float32)
+    audio = ears_words.whisper_audio(signal, 16000)
+    if audio.shape != signal.shape or not np.array_equal(audio, signal):
+        raise AssertionError("already-16 kHz audio must not be resampled")
+
+
+@check("empty audio is refused instead of sent to Whisper as silence")
+def test_whisper_audio_rejects_empty():
+    try:
+        ears_words.whisper_audio(np.zeros(0, dtype=np.float32), 44100)
+    except ValueError:
+        return
+    raise AssertionError("an empty signal must fail, not become a silent transcript")
+
+
 @check("Traditional Chinese is converted when zhconv is available")
 def test_simplified_conversion():
     try:

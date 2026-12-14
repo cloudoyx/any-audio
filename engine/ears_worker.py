@@ -127,7 +127,7 @@ def run(job):
         import ears_words
 
         model = ears_words.load_model(whisper_dir, threads=threads)
-        raw_words, detected = ears_words.transcribe(model, analysis_path, language=language)
+        raw_words, detected = ears_words.transcribe(model, mono, rate=common.SR, language=language)
         words_path = os.path.join(out_dir, "words.json")
         common.dump_json(words_path, {"language": detected, "words": raw_words})
         result["products"]["words"] = words_path
