@@ -192,7 +192,7 @@ export const singToolDefinition = finalizeTool({
         },
         phrases: { type: 'array', items: { type: 'object', additionalProperties: true } },
         reference: {
-          type: ['object', 'null'],
+          oneOf: [{ type: 'object' }, { type: 'null' }],
           description: 'When earsJob was used: which job, how many notes/singers were taken, which edits were applied, which phrases were skipped.',
         },
         durationSec: { type: 'number' },

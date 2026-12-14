@@ -362,27 +362,32 @@ export const earsToolDefinition = finalizeTool({
         notesNote: { type: 'string' },
         earsJob: { type: 'string', description: 'Job folder name to pass to anyaudio_sing as earsJob (present when the job sits under .anyaudio/ears/).' },
         handoff: {
-          type: ['object', 'null'],
+          oneOf: [{ type: 'object' }, { type: 'null' }],
           description:
             'Compact score handoff and review evidence: note/phrase counts, per-phrase note index ranges with text, words that found no note, ' +
             'flags and the engine\'s own review operations. No full note list; pass earsJob to anyaudio_sing instead of copying notes.',
         },
         warnings: { type: 'array', items: { type: 'string' } },
         analysis: {
-          type: ['object', 'null'],
           description: 'Which signal was analysed: kind "vocal" (separated) or "mix" (original), reused, source path and a note.',
-          properties: {
-            kind: { type: 'string' },
-            label: { type: 'string' },
-            source: { type: 'string' },
-            reused: { type: 'boolean' },
-            origin: { type: 'string' },
-            modelChanged: { type: ['boolean', 'null'] },
-            note: { type: 'string' },
-          },
+          oneOf: [
+            {
+              type: 'object',
+              properties: {
+                kind: { type: 'string' },
+                label: { type: 'string' },
+                source: { type: 'string' },
+                reused: { type: 'boolean' },
+                origin: { type: 'string' },
+                modelChanged: { oneOf: [{ type: 'boolean' }, { type: 'null' }] },
+                note: { type: 'string' },
+              },
+            },
+            { type: 'null' },
+          ],
         },
         timings: { type: 'object', additionalProperties: true, description: 'Seconds per stage plus the total.' },
-        reuse: { type: ['object', 'null'], additionalProperties: true, description: 'What was reused: the separation and/or the transcript.' },
+        reuse: { oneOf: [{ type: 'object', additionalProperties: true }, { type: 'null' }], description: 'What was reused: the separation and/or the transcript.' },
         retry: {
           type: 'object',
           description: 'The job folder to pass back as outDir when retrying this same task.',
