@@ -28,8 +28,6 @@ import sys
 import traceback
 from pathlib import Path
 
-import numpy as np
-
 # 派生 venv 的 site-packages 必须排在共享运行时之前，否则装进 venv 的显卡版
 # onnxruntime 会被基础运行时的 CPU 版盖住（附录 B.7 第 6 条）。
 _site = Path(sys.prefix) / "Lib" / "site-packages"
@@ -46,6 +44,7 @@ sys.stdout = sys.stderr
 
 from score import ScoreConverter  # noqa: E402
 import sing_phrase  # noqa: E402
+import numpy as np  # noqa: E402
 
 MIDI_NAMES = ("C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B")
 
