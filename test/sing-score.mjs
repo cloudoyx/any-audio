@@ -17,7 +17,7 @@ import { updateMaterial } from '../src/project/materials.js'
 import {
   allPhraseRegions, deleteRollDraft, derivePhrases, normalizeScore,
   planRegions, prepareImportedScore, readRollDrafts, readScoreFile, resolveMaterialScore,
-  scoreRelPath, writeRollDraft, writeScoreFile,
+  scoreRelPath, scoreToMidiNotes, writeRollDraft, writeScoreFile,
 } from '../src/project/score.js'
 import { setSingingProcessFactory, singToolDefinition } from '../src/tools/sing.js'
 
@@ -268,6 +268,16 @@ await test('a voicebank change means every phrase is re-sung', () => {
   })
   assert.equal(allPhraseRegions(score).length, 2)
   assert.equal(derivePhrases(score.notes).length, 2)
+})
+
+await test('the saved score gives MIDI export its notes and lyrics without quantising', () => {
+  const score = normalizeScore({
+    notes: [[0.33, 0.47, 60, '一'], [0.8, 1.13, 62, '二']],
+  })
+  const notes = scoreToMidiNotes(score, { offsetSec: 10 })
+  assert.deepEqual(notes.map((note) => note.startSec), [10.33, 10.8])
+  assert.deepEqual(notes.map((note) => note.durSec), [0.47, 1.13])
+  assert.deepEqual(notes.map((note) => note.lyric), ['一', '二'])
 })
 
 // ---------------------------------------------------------------------------

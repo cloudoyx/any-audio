@@ -57,8 +57,10 @@ rolling && h(SingRoll, {
 - 声库未安装时，试听返回失败并在右栏显示原因；不拿旧声音冒充新结果，可重试。
 - 旧工程只有歌词记录时，卷帘窗显示导入入口；耳朵恢复接口已留（`source:'ears'` 会标为
   估算），需要耳朵工具接入后打开按钮。
-- 唱歌谱已经是完整音符+歌词；MIDI 导出若要把演唱轨也纳入，可直接读
-  `sources/<materialId>.score.json`（尚未接入 `midi-export.js`，属待衔接项）。
+- 唱歌谱已经是完整音符+歌词；MIDI 导出若要把演唱轨也纳入，可读
+  `sources/<materialId>.score.json`，或直接用 `src/project/score.js` 的
+  `scoreToMidiNotes(score, { offsetSec })`（未量化，保留原始时值）。与
+  `midi-export.js` 的接线属待衔接项。
 
 ## 宿主接口（已实现，`src/host/clipbay-routes.js`）
 

@@ -262,6 +262,25 @@ export function scoreToSingNotes(score) {
 }
 
 /**
+ * 导出 MIDI 时可表达的音符与歌词（方案 §4「谱面归属」）。
+ * 时间仍以秒给出，由 MIDI 导出按自己的分辨率换算；不做量化，
+ * 因为量化的时值就丢掉了卷帘窗里可撤销的原始时值。
+ */
+export function scoreToMidiNotes(score, { offsetSec = 0 } = {}) {
+  if (!score || !Array.isArray(score.notes)) fail('缺少可导出的谱')
+  const shift = isFiniteNumber(offsetSec) ? offsetSec : 0
+  return score.notes
+    .map((note) => ({
+      startSec: round6(note.start + shift),
+      durSec: round6(note.dur),
+      midi: note.midi,
+      lyric: note.lyric,
+    }))
+    .filter((note) => note.durSec > 0)
+    .sort((a, b) => a.startSec - b.startSec)
+}
+
+/**
  * 改谱后被影响的渲染区域（方案 §4 第 5 条：只重唱受影响片段）。
  *
  * 以素材里的原句为单位：改动一个音只重唱它所在的句；移到别的句就两句都
