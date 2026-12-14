@@ -21,6 +21,7 @@ import { usePeaks } from './peaks.js'
 import { itemLength, itemEnd } from './edit.js'
 import { trackStyles, FAMILY_LABEL } from './track-style.js'
 import { tr } from './copy.js'
+import { canEditScore, currentPianoRoll, scoreTargets, subscribePianoRoll } from './roll-hook.js'
 
 // Two row heights, chosen by the person, never by selection. An "active" row used
 // to be 16px taller, which made the one track someone had just clicked stand out —
@@ -43,6 +44,19 @@ const HEAD_MIN = 120
 const HEAD_MAX = 340
 const RULER_HEIGHT = 22
 const EDGE_GRAB = 6
+
+/**
+ * The registered 卷帘窗, if this build has one.
+ *
+ * `registerPianoRoll` is called at plugin load, which is before this renders, so
+ * the first paint already knows. The subscription is for the other order: a
+ * registration that lands after mount, or a dev-time re-register.
+ */
+function usePianoRoll() {
+  const [roll, setRoll] = useState(() => currentPianoRoll())
+  useEffect(() => subscribePianoRoll(() => setRoll(currentPianoRoll())), [])
+  return roll
+}
 
 /** Pick a ruler step that keeps labels at least ~70 px apart. */
 export function rulerStep(scale) {
@@ -175,7 +189,7 @@ function Clip({ item, track, peaks, scale, height, color, selected, preview, aud
   )
 }
 
-function TrackHead({ track, active, audible = true, height, headWidth = HEAD_WIDTH, levelDb = null, surface = '#ffffff', style = null, compact = false, onSelect, onEdit }) {
+function TrackHead({ track, active, audible = true, height, headWidth = HEAD_WIDTH, levelDb = null, surface = '#ffffff', style = null, compact = false, showScoreEntry = false, onSelect, onEdit, onOpenScore }) {
   const [name, setName] = useState(track.name)
   const [editing, setEditing] = useState(false)
 
@@ -236,6 +250,20 @@ function TrackHead({ track, active, audible = true, height, headWidth = HEAD_WID
           title: t('双击改名'),
           style: { fontSize: 11, fontWeight: 600, flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
         }, track.name),
+      // 改谱 lives on the head because the entry is per singing track (方案 §4).
+      // It is drawn only when a 卷帘窗 is registered *and* this track has a sing
+      // material — a build without the editor shows no button at all, rather than
+      // a disabled one that explains itself in a tooltip.
+      showScoreEntry
+        ? h(Btn, {
+          onClick: (event) => { event.stopPropagation(); onOpenScore?.() },
+          title: tr('打开卷帘窗改谱', 'Open the note editor'),
+          style: {
+            padding: '0 4px', fontSize: 9, lineHeight: 1.5, flex: '0 0 auto',
+            color: '#a5d6ff', borderColor: '#4c6e99', background: '#213953',
+          },
+        }, tr('改谱', 'Notes'))
+        : null,
       h(Btn, {
         kind: track.muted ? 'primary' : 'plain',
         onClick: (event) => { event.stopPropagation(); onEdit({ kind: 'track-mute', muted: !track.muted }) },
@@ -275,13 +303,13 @@ function TrackHead({ track, active, audible = true, height, headWidth = HEAD_WID
   )
 }
 
-function TrackRow({ track, peaksById, scale, active, headWidth, rowHeight, style, compact, audible = true, levelDb = null, surface, onSelect, onEdit, drag, selection, onClipPointerDown, onClipSelect, onClipOpen, range, onRangeStart }) {
+function TrackRow({ track, peaksById, scale, active, headWidth, rowHeight, style, compact, showScoreEntry = false, audible = true, levelDb = null, surface, onSelect, onEdit, onOpenScore, drag, selection, onClipPointerDown, onClipSelect, onClipOpen, range, onRangeStart }) {
   const height = rowHeight
   const band = range && range.trackId === track.id && range.toSec > range.fromSec
   return h('div', {
     style: { display: 'flex', borderBottom: `1px solid ${C.border}` },
   },
-    h(TrackHead, { track, active, audible, height, headWidth, levelDb, surface, style, compact, onSelect, onEdit }),
+    h(TrackHead, { track, active, audible, height, headWidth, levelDb, surface, style, compact, showScoreEntry, onSelect, onEdit, onOpenScore }),
     h('div', { style: { position: 'relative', height, flex: 1, overflow: 'hidden' }, 'data-track-body': true },
       track.items.map((item) => h(Clip, {
         key: item.id,
@@ -339,6 +367,9 @@ export function Timeline({ root, projectId, project, materials, transport, onEdi
   const materialById = new Map((materials ?? []).map((material) => [material.id, material]))
   const styles = trackStyles(project.tracks, materialById)
   const compact = rowHeight < TRACK_HEIGHT
+  // 卷帘窗 is developed elsewhere; this build may have no implementation at all,
+  // in which case no track ever shows 改谱 (see roll-hook.js for the contract).
+  const roll = usePianoRoll()
   const trackLevel = (track) => {
     let loudest = null
     for (const item of track.items ?? []) {
@@ -667,6 +698,20 @@ export function Timeline({ root, projectId, project, materials, transport, onEdi
             rowHeight,
             style: styles.get(track.id) ?? null,
             compact,
+            showScoreEntry: Boolean(roll) && (roll.canEdit
+              ? Boolean(roll.canEdit(track, materialById))
+              : canEditScore(track, materialById)),
+            onOpenScore: () => roll?.open({
+              root,
+              projectId,
+              project,
+              track,
+              materials,
+              targets: scoreTargets(track, materialById),
+              selection,
+              onEdit,
+              transport,
+            }),
             headWidth,
             audible: audibleByTrack.get(track.id) !== false,
             levelDb: trackLevel(track),
