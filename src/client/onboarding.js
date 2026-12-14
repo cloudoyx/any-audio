@@ -276,6 +276,9 @@ export function EarsStep({ status, job, note, busy, onInstall, onClose, onNext }
     : []
   const percent = job && job.total ? Math.round((job.received / job.total) * 100) : 0
   const installing = Boolean(job && job.status === 'running')
+  // A failed download must offer the button again; the next step stays reachable
+  // either way, because the ears are skippable.
+  const canInstall = !ready && (!job || job.status === 'error')
   return h(Modal, { title: t('装耳朵'), step: 3, onClose },
     h('p', { style: S.desc }, t('耳朵负责听：把混合音频拆成人声与伴奏、把词听成带时间的文字、把人声听成可改的谱。翻唱、有声书加音效、给已有视频重做声音都要它。')),
     h('p', { style: S.desc }, t('它只用自己的一套环境，和唱歌、VST3 互不影响；现在跳过，以后在设置页「耳朵」里装也一样。')),
@@ -299,11 +302,11 @@ export function EarsStep({ status, job, note, busy, onInstall, onClose, onNext }
     ) : null,
     note ? h(Notice, null, note) : null,
     h(Actions, null,
-      ready || job ? null : h(Btn, {
+      canInstall ? h(Btn, {
         kind: 'primary',
         disabled: installing || busy === 'ears',
         onClick: onInstall,
-      }, installing ? t('正在安装…') : t('安装耳朵')),
+      }, job?.status === 'error' ? t('重试') : t('安装耳朵')) : null,
       h(Btn, { onClick: onNext }, ready || job ? t('下一步') : t('跳过')),
     ),
   )

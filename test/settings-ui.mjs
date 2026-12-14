@@ -609,6 +609,11 @@ step('the ears step comes with an introduction and an install that can be skippe
   assert.equal(findClickable(done, '安装耳朵'), null, 'a ready install must not offer installing again')
   assert.ok(findClickable(done, '下一步'), 'a ready install moves on')
 
+  // A failed download must not hide the button the person needs to press again.
+  const failed = EarsStep({ status, job: { status: 'error', error: 'network' }, note: '', busy: '', onInstall: () => {}, onClose: () => {}, onNext: () => {} })
+  assert.ok(findClickable(failed, '重试'), 'a failed install offers a retry')
+  assert.ok(findClickable(failed, '下一步'), 'and the step stays skippable after a failure')
+
   const onboarding = readFileSync(join(root, 'src', 'client', 'onboarding.js'), 'utf8')
   assert.ok(onboarding.includes("api('/ears/install'"), 'the guide must reuse the shared ears install route')
   assert.ok(onboarding.includes("api('/ears/status'"), 'the guide must read the shared ears status route')
