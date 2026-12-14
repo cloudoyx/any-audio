@@ -19,12 +19,20 @@ import { itemLengthSec, contentEndSec } from './serialize.js'
 import { drawClipWaveform } from './waveform.js'
 import { usePeaks } from './peaks.js'
 import { itemLength, itemEnd } from './edit.js'
+import { trackStyles, FAMILY_LABEL } from './track-style.js'
+import { tr } from './copy.js'
 
-// One row height for every track, selected or not. An "active" row used to be
-// 16px taller, which made the one track the person had just clicked stand out —
+// Two row heights, chosen by the person, never by selection. An "active" row used
+// to be 16px taller, which made the one track someone had just clicked stand out —
 // that read as a bug, not as emphasis (and it fired on Alt-drag range selection
 // too, so selecting a range silently changed the row height).
-const TRACK_HEIGHT = 52
+//
+// 交互稿 二稿 §3 asks for 标准 / 紧凑 two tiers: 54px and 40px in the draft. The
+// standard tier is 52 here because every pixel of it is budgeted against the
+// 1366×768 case the layout was measured in; 52 gives the draft's nine tracks more
+// room, not less, and the compact tier is exactly the 40 it names.
+export const TRACK_HEIGHT = 52
+export const TRACK_HEIGHT_COMPACT = 40
 // The track head's starting width. It is a default, not a constant: the head
 // holds a name, M/S/FX/✕ and two faders, which does not fit in 148px once the
 // numbers reach two digits, and the person can drag the divider to whatever they
@@ -35,16 +43,6 @@ const HEAD_MIN = 120
 const HEAD_MAX = 340
 const RULER_HEIGHT = 22
 const EDGE_GRAB = 6
-
-const CATEGORY_COLOR = {
-  music: '#4f7cff',
-  'music-stem': '#6d8cff',
-  tts: '#2ea36b',
-  ambience: '#3aa0a8',
-  foley: '#c9822a',
-  'video-audio': '#a06cc0',
-  other: '#7a7a7a',
-}
 
 /** Pick a ruler step that keeps labels at least ~70 px apart. */
 export function rulerStep(scale) {
@@ -112,14 +110,13 @@ function Ruler({ scale, durationSec, onSeek }) {
   }, marks)
 }
 
-function Clip({ item, track, peaks, scale, height, selected, preview, audible = true, onPointerDown, onSelect, onOpen }) {
+function Clip({ item, track, peaks, scale, height, color, selected, preview, audible = true, onPointerDown, onSelect, onOpen }) {
   const lengthSec = itemLengthSec(item)
   const dragging = preview && preview.itemId === item.id && preview.trackId === track.id
   const offset = dragging ? preview.deltaSec * scale : 0
   const width = Math.max(2, lengthSec * scale)
   const left = item.startSec * scale + offset
 
-  const color = CATEGORY_COLOR[track.category] || CATEGORY_COLOR.other
   const fadeIn = Math.min(width / 2, (Number(item.fadeInSec) || 0) * scale)
   const fadeOut = Math.min(width / 2, (Number(item.fadeOutSec) || 0) * scale)
   // `audible` is false when solo has silenced this track without touching its
@@ -178,7 +175,7 @@ function Clip({ item, track, peaks, scale, height, selected, preview, audible = 
   )
 }
 
-function TrackHead({ track, active, audible = true, height, headWidth = HEAD_WIDTH, levelDb = null, surface = '#ffffff', onSelect, onEdit }) {
+function TrackHead({ track, active, audible = true, height, headWidth = HEAD_WIDTH, levelDb = null, surface = '#ffffff', style = null, compact = false, onSelect, onEdit }) {
   const [name, setName] = useState(track.name)
   const [editing, setEditing] = useState(false)
 
@@ -211,6 +208,9 @@ function TrackHead({ track, active, audible = true, height, headWidth = HEAD_WID
       // let clips show through the head.
       position: 'sticky', left: 0, zIndex: 2,
       background: active ? `linear-gradient(${C.soft}, ${C.soft}), ${surface}` : surface,
+      // The family's colour, as the 3px inset stripe the draft puts on every head:
+      // it survives the head being dark, scrolled over, or out of focus.
+      boxShadow: style ? `inset 3px 0 ${style.color}` : 'none',
       // A track silenced by someone else's solo greys out rather than
       // disappearing: it is still there to be clicked and un-soloed.
       opacity: audible ? 1 : 0.5,
@@ -254,10 +254,9 @@ function TrackHead({ track, active, audible = true, height, headWidth = HEAD_WID
         style: { padding: '0 3px', fontSize: 9, lineHeight: 1.4 },
       }, '✕'),
     ),
-    // The measured level of what is on this track (improvement plan 03, I-38).
-    // A track has no fader any more, so this row is the whole story of how loud
-    // the group is — and with no number there, the only way to compare seven
-    // tracks was to select each clip and read its properties.
+    // The measured level of what is on this track (improvement plan 03, I-38),
+    // and the family that decides the colour. A track has no fader any more, so
+    // this row is the whole story of how loud the group is.
     h('div', {
       title: levelDb === null ? t('这个轨道上的素材还没有测过电平') : t('这条轨上最响素材的实测电平'),
       style: {
@@ -266,19 +265,23 @@ function TrackHead({ track, active, audible = true, height, headWidth = HEAD_WID
         color: levelDb === null ? C.muted : C.good,
       },
     },
-      h('span', null, levelDb === null ? t('电平未知') : `${levelDb.toFixed(1)} dBFS`),
-      levelDb !== null ? h('span', { style: { color: C.muted } }, t('素材')) : null,
+      style
+        ? h('span', { style: { color: style.color, fontWeight: 600, flex: '0 0 auto' } },
+          FAMILY_LABEL[style.family]?.zh ?? '')
+        : null,
+      h('span', { style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } },
+        levelDb === null ? t('电平未知') : `${levelDb.toFixed(1)} dBFS ${t('素材')}`),
     ),
   )
 }
 
-function TrackRow({ track, peaksById, scale, active, headWidth, audible = true, levelDb = null, surface, onSelect, onEdit, drag, selection, onClipPointerDown, onClipSelect, onClipOpen, range, onRangeStart }) {
-  const height = TRACK_HEIGHT
+function TrackRow({ track, peaksById, scale, active, headWidth, rowHeight, style, compact, audible = true, levelDb = null, surface, onSelect, onEdit, drag, selection, onClipPointerDown, onClipSelect, onClipOpen, range, onRangeStart }) {
+  const height = rowHeight
   const band = range && range.trackId === track.id && range.toSec > range.fromSec
   return h('div', {
     style: { display: 'flex', borderBottom: `1px solid ${C.border}` },
   },
-    h(TrackHead, { track, active, audible, height, headWidth, levelDb, surface, onSelect, onEdit }),
+    h(TrackHead, { track, active, audible, height, headWidth, levelDb, surface, style, compact, onSelect, onEdit }),
     h('div', { style: { position: 'relative', height, flex: 1, overflow: 'hidden' }, 'data-track-body': true },
       track.items.map((item) => h(Clip, {
         key: item.id,
@@ -287,6 +290,7 @@ function TrackRow({ track, peaksById, scale, active, headWidth, audible = true, 
         peaks: peaksById.get(item.material),
         scale,
         height,
+        color: style?.color,
         audible,
         selected: selection?.itemId === item.id,
         preview: drag.preview,
@@ -321,7 +325,7 @@ function TrackRow({ track, peaksById, scale, active, headWidth, audible = true, 
   )
 }
 
-export function Timeline({ root, projectId, project, materials, transport, onEdit, selection, onSelect, onClipOpen, onUndo, onRedo, range, onRange, onClearSelection, scale = 60, onScale }) {
+export function Timeline({ root, projectId, project, materials, transport, onEdit, selection, onSelect, onClipOpen, onUndo, onRedo, range, onRange, onClearSelection, scale = 60, onScale, rowHeight = TRACK_HEIGHT }) {
   const [activeTrackId, setActiveTrackId] = useState(project.tracks[0]?.id ?? null)
   const [headWidth, setHeadWidth] = useState(HEAD_WIDTH)
   const peaksById = usePeaks(root, projectId, materials)
@@ -330,6 +334,11 @@ export function Timeline({ root, projectId, project, materials, transport, onEdi
   const levelByMaterial = new Map(
     (materials ?? []).map((material) => [material.id, typeof material.rmsDb === 'number' ? material.rmsDb : null]),
   )
+  // Family and shade per track, read from the materials rather than the category
+  // alone (see track-style.js).
+  const materialById = new Map((materials ?? []).map((material) => [material.id, material]))
+  const styles = trackStyles(project.tracks, materialById)
+  const compact = rowHeight < TRACK_HEIGHT
   const trackLevel = (track) => {
     let loudest = null
     for (const item of track.items ?? []) {
@@ -588,6 +597,25 @@ export function Timeline({ root, projectId, project, materials, transport, onEdi
 
   const dragPreview = drag ? { trackId: drag.trackId, itemId: drag.itemId, deltaSec: drag.deltaSec } : null
   const playheadX = positionSec * scale
+  // How many whole rows the person can actually see. The answer is measured, not
+  // guessed: the view height depends on the host's composer, the dock and the
+  // window, and 方案 §3 asks for at least nine standard rows in the reference
+  // window — a number only worth printing if it is the real one.
+  const scrollerRef = useRef(null)
+  const [visibleRows, setVisibleRows] = useState(0)
+  useEffect(() => {
+    const node = scrollerRef.current
+    if (!node) return undefined
+    const read = () => {
+      const height = node.clientHeight - RULER_HEIGHT
+      setVisibleRows(Math.max(0, Math.floor(height / rowHeight)))
+    }
+    read()
+    if (typeof ResizeObserver !== 'function') return undefined
+    const observer = new ResizeObserver(read)
+    observer.observe(node)
+    return () => observer.disconnect()
+  }, [rowHeight])
 
   return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6, flex: 1, minHeight: 0 } },
     // The transport moved into the panel's tool row (交互稿 二稿 §3: 标题行只放
@@ -596,6 +624,7 @@ export function Timeline({ root, projectId, project, materials, transport, onEdi
     // height the person can see a track in.
     transport?.error ? h('div', { style: S.notice('error') }, transport.error) : null,
     h('div', {
+      ref: scrollerRef,
       // The only scrolling area in the panel: the transport row above and the
       // ruler inside stay put, so the person never loses the time reference
       // while scrolling a tall project.
@@ -635,6 +664,9 @@ export function Timeline({ root, projectId, project, materials, transport, onEdi
             track,
             peaksById,
             scale,
+            rowHeight,
+            style: styles.get(track.id) ?? null,
+            compact,
             headWidth,
             audible: audibleByTrack.get(track.id) !== false,
             levelDb: trackLevel(track),
@@ -657,6 +689,13 @@ export function Timeline({ root, projectId, project, materials, transport, onEdi
           },
         }),
       ),
+    ),
+    // The capacity line from 交互稿 二稿 §3: 「完整可见 9 / 13 轨 · 52 px」. It
+    // answers "why is there a compact mode" in place, with a measured number.
+    h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, minHeight: 14, fontSize: 10, color: C.muted } },
+      h('span', null, `${tr('完整可见', 'Fully visible')} ${Math.min(visibleRows, project.tracks.length)} / ${project.tracks.length} ${t('轨')}`),
+      h('span', { style: { flex: 1 } }),
+      h('span', null, `${rowHeight} px`),
     ),
   )
 }

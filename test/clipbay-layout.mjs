@@ -153,13 +153,18 @@ test('tracks are compact enough to fit several on screen', () => {
   assert.ok(height * 4 <= 230, `four rows must fit in 230px, four rows take ${height * 4}px`)
 })
 
-test('every track row is the same height, selected or not', () => {
+test('every track row follows the chosen density, never the selection', () => {
   // An "active" row used to be 16px taller. That fired on Alt-drag range
   // selection too, so selecting a 20–35s stretch silently made that one track
   // taller than its neighbours — it read as a rendering bug, not as emphasis.
+  // 交互稿 二稿 §3 replaced that accident with two deliberate tiers.
   assert.equal(/TRACK_HEIGHT_ACTIVE/.test(timeline), false, 'there is no separate active height')
   const row = functionSource(timeline, 'TrackRow')
-  assert.match(row, /const height = TRACK_HEIGHT\b/, 'the row uses the one track height')
+  assert.match(row, /const height = rowHeight\b/, 'the row takes the row height it is given')
+  assert.match(timeline, /export const TRACK_HEIGHT = 52/, 'standard is 52px')
+  assert.match(timeline, /export const TRACK_HEIGHT_COMPACT = 40/, 'compact is the 40px the draft names')
+  // Both are exported so the tool row can switch them without knowing the numbers.
+  assert.match(panel, /rowHeight: density === 'compact' \? TRACK_HEIGHT_COMPACT : TRACK_HEIGHT/, 'the tool row decides which tier, and nothing else does')
 })
 
 test('the track head is never taller than the track it labels', () => {

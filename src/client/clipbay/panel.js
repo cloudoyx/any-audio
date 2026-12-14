@@ -20,7 +20,7 @@ import { useProject } from './state.js'
 import { usePlayback } from './audio.js'
 import { useDraftAutosave } from './saving.js'
 import { useExport, availableFormats, describeJob } from './exporter.js'
-import { Timeline, clockLabel } from './timeline.js'
+import { Timeline, clockLabel, TRACK_HEIGHT, TRACK_HEIGHT_COMPACT } from './timeline.js'
 import { contentEndSec } from './serialize.js'
 import { MaterialBin } from './material-bin.js'
 import { Preview } from './preview.js'
@@ -480,6 +480,9 @@ function ProjectShell({ root, projectId, onBack, inputActions, useInput, setting
   // Zoom followed the transport out of the timeline, because the tool row owns
   // both now.
   const [scale, setScale] = useState(60)
+  // 标准 / 紧凑 (交互稿 二稿 §3). Standard is the default: it is the tier the
+  // reference window fits nine of, and compact is there for tall projects.
+  const [density, setDensity] = useState('standard')
   const composerInset = useComposerInset()
   // A floating surface has no shell ancestor to inherit from, so it names the
   // shell background explicitly (2026-11-10).
@@ -891,6 +894,14 @@ function ProjectShell({ root, projectId, onBack, inputActions, useInput, setting
       h(Btn, { onClick: () => setScale((value) => Math.min(600, value * 1.5)), title: t('放大'), style: { padding: '0 7px', fontSize: 12, lineHeight: 1.6 } }, '+'),
       h('span', { style: { flex: 1 } }),
       h(Btn, {
+        onClick: () => setDensity(density === 'compact' ? 'standard' : 'compact'),
+        kind: density === 'compact' ? 'primary' : undefined,
+        title: density === 'compact'
+          ? tr('切回标准轨高', 'Back to standard track height')
+          : tr('压到紧凑轨高，同样的高度能多看几条轨', 'Compact rows: more tracks in the same height'),
+        style: { padding: '4px 8px' },
+      }, density === 'compact' ? tr('紧凑轨高', 'Compact') : tr('标准轨高', 'Standard')),
+      h(Btn, {
         onClick: () => { setDockView('bin'); setDockOpen(true) },
         kind: dockOpen && dockView === 'bin' ? 'primary' : undefined,
         title: tr('打开素材箱', 'Open the material bin'),
@@ -944,6 +955,7 @@ function ProjectShell({ root, projectId, onBack, inputActions, useInput, setting
           onClearSelection: clearSelection,
           scale,
           onScale: setScale,
+          rowHeight: density === 'compact' ? TRACK_HEIGHT_COMPACT : TRACK_HEIGHT,
         }),
       ),
       dockOpen
