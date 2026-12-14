@@ -89,7 +89,7 @@ try {
   for (const [name, notes] of Object.entries(PHRASES)) {
     await test(`${name}: take is the phrase span, starts on the first note, sits at -6 dBFS`, async () => {
       const out = join(scratch, `${name}.wav`)
-      const result = await manager.sing({ notes, out, maxSeconds: 60 })
+      const result = await manager.sing({ notes, out, maxSeconds: 60, method: 'ears' })
       const wav = parseWav(await readFile(out))
       takes[name] = { wav, result }
       const expected = span(notes)
@@ -143,7 +143,7 @@ await test('re-sing puts the new take back on the phrase time at the same level'
     notes: [{ start: 2, dur: 0.6, midi: 60, lyric: '明' }],
   }]
   const rendered = await renderRegions({
-    workspaceRoot: scratch, projectId: 'prj_phrase_live', regions, device: 'auto',
+    workspaceRoot: scratch, projectId: 'prj_phrase_live', regions, device: 'auto', method: 'ears',
   })
   assert.ok(rendered[0]?.seconds > 0, 'the region was re-sung')
   const composed = composeMaterial({
