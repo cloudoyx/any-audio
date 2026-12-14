@@ -92,27 +92,59 @@ export const earsToolDefinition = finalizeTool({
     },
     required: ['input'],
   },
-  render: textRenderer((args, value) => {
-    const lines = []
-    if (value.score) {
-      lines.push(`带词谱：${value.score.notes} 个音，${value.score.phrases} 句，${value.score.matched}/${value.score.words} 个词挂上`)
-      if (value.score.missing) lines.push(`缺音词 ${value.score.missing} 个（见 report.json）`)
-    }
-    if (value.products?.stems) lines.push(`分轨：${value.products.vocal} / ${value.products.backing}`)
-    if (value.products?.words) lines.push(`听写：${value.wordCount ?? 0} 个词 → ${value.products.words}`)
-    if (value.products?.score) lines.push(`谱面文件：${value.products.score}`)
-    if (value.missing?.length) {
-      lines.push('需要人耳确认的词（挂不上音）：')
-      for (const item of value.missing.slice(0, 8)) lines.push(`- ${item.text} @ ${item.start}s（${item.at}）`)
-    }
-    if (value.flags?.length) {
-      lines.push('疑点：')
-      for (const flag of value.flags.slice(0, 6)) lines.push(`- 第 ${flag.phrase} 句：${flag.kind} ${flag.detail ?? ''}`.trim())
-    }
-    if (value.installHint) lines.push(value.installHint)
-    lines.push(`用时 ${value.seconds}s，产物目录 ${value.outDir}`)
-    return lines.join('\n')
-  }),
+  output: {
+    schema: {
+      type: 'object',
+      additionalProperties: true,
+      properties: {
+        ok: { type: 'boolean' },
+        input: { type: 'string' },
+        outDir: { type: 'string' },
+        tasks: { type: 'array', items: { type: 'string' } },
+        durationSec: { oneOf: [{ type: 'number' }, { type: 'null' }] },
+        sampleRate: { type: 'number' },
+        language: { oneOf: [{ type: 'string' }, { type: 'null' }] },
+        wordCount: { oneOf: [{ type: 'number' }, { type: 'null' }] },
+        seconds: { type: 'number' },
+        products: { type: 'object', additionalProperties: true },
+        score: { type: 'object', additionalProperties: true },
+        missing: { type: 'array', items: { type: 'object', additionalProperties: true } },
+        flags: { type: 'array', items: { type: 'object', additionalProperties: true } },
+        notes: {
+          type: 'array',
+          description: 'Four-field notes [startSec, durSec, midi, lyric] ready for anyaudio_sing.',
+          items: {
+            type: 'array',
+            items: { oneOf: [{ type: 'number' }, { type: 'string' }] },
+          },
+        },
+        notesNote: { type: 'string' },
+        installHint: { type: 'string' },
+        workspaceRoot: { type: 'string' },
+      },
+    },
+    render: textRenderer((args, value) => {
+      const lines = []
+      if (value.score) {
+        lines.push(`带词谱：${value.score.notes} 个音，${value.score.phrases} 句，${value.score.matched}/${value.score.words} 个词挂上`)
+        if (value.score.missing) lines.push(`缺音词 ${value.score.missing} 个（见 report.json）`)
+      }
+      if (value.products?.stems) lines.push(`分轨：${value.products.stems.vocal} / ${value.products.stems.backing}`)
+      if (value.products?.words) lines.push(`听写：${value.wordCount ?? 0} 个词 → ${value.products.words}`)
+      if (value.products?.score) lines.push(`谱面文件：${value.products.score}`)
+      if (value.missing?.length) {
+        lines.push('需要人耳确认的词（挂不上音）：')
+        for (const item of value.missing.slice(0, 8)) lines.push(`- ${item.text} @ ${item.start}s（${item.at}）`)
+      }
+      if (value.flags?.length) {
+        lines.push('疑点：')
+        for (const flag of value.flags.slice(0, 6)) lines.push(`- 第 ${flag.phrase} 句：${flag.kind} ${flag.detail ?? ''}`.trim())
+      }
+      if (value.installHint) lines.push(value.installHint)
+      lines.push(`用时 ${value.seconds}s，产物目录 ${value.outDir}`)
+      return lines.join('\n')
+    }),
+  },
   async execute(args, exec) {
     // The host may not answer the working directory (older agent shapes); the
     // process cwd is the same folder DSH started in, which is where a relative
@@ -217,3 +249,4 @@ export function registerEarsTool(ctx) {
 }
 
 export { TASK_LABEL }
+
