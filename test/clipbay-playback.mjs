@@ -21,12 +21,17 @@ const root = dirname(dirname(fileURLToPath(import.meta.url)))
 // though no test calls the hook. Declaring it here keeps the pure helpers
 // loadable without a browser.
 const mixParamsSource = readFileSync(join(root, 'src', 'client', 'clipbay', 'mix-params.js'), 'utf8')
+// `scheduleClips` reads a chain's speed change through `fx-nodes.js`, which
+// reads the shared effect parameters — the same three modules the bundle inlines.
+const fxSource = readFileSync(join(root, 'src', 'audio', 'fx.js'), 'utf8')
+const fxNodesSource = readFileSync(join(root, 'src', 'client', 'clipbay', 'fx-nodes.js'), 'utf8')
+  .replace(/^import .*$/gm, '')
 const source = readFileSync(join(root, 'src', 'client', 'clipbay', 'audio.js'), 'utf8')
   // The hooks import react, which is not needed for the pure helpers.
   .replace(/^import .*$/gm, '')
   .replace(/export function usePlayback[\s\S]*$/m, '')
 const { scheduleClips, audibleTracks, dbToGain, scheduledLength, mixedGain, resolveTrackGain, itemParams, masterParams, panGains, contentEnd, playbackStart } = await import(
-  `data:text/javascript;base64,${Buffer.from(`const API = '/api/dsh-any-audio'\n${mixParamsSource}\n${source}`, 'utf8').toString('base64')}`
+  `data:text/javascript;base64,${Buffer.from(`const API = '/api/dsh-any-audio'\n${fxSource}\n${fxNodesSource}\n${mixParamsSource}\n${source}`, 'utf8').toString('base64')}`
 )
 
 let passed = 0

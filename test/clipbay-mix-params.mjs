@@ -204,8 +204,13 @@ await test('the rendered samples equal the preview schedule applied to the same 
     .replace(/^import .*$/gm, '')
     .replace(/export function usePlayback[\s\S]*$/m, '')
   const sharedSource = read('src/client/clipbay/mix-params.js')
+  // The schedule reads a chain's speed change through `fx-nodes.js`, so the
+  // shared effect parameters and that module come along — the same three files
+  // the bundle inlines.
+  const fxSource = read('src/audio/fx.js')
+  const fxNodesSource = read('src/client/clipbay/fx-nodes.js').replace(/^import .*$/gm, '')
   const { scheduleClips } = await import(
-    `data:text/javascript;base64,${Buffer.from(`const API = '/api/dsh-any-audio'\n${sharedSource}\n${previewSource}`, 'utf8').toString('base64')}`
+    `data:text/javascript;base64,${Buffer.from(`const API = '/api/dsh-any-audio'\n${fxSource}\n${fxNodesSource}\n${sharedSource}\n${previewSource}`, 'utf8').toString('base64')}`
   )
 
   // A tone, so the only thing that varies is the gain the two chains apply to

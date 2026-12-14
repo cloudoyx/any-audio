@@ -18,7 +18,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { API } from '../api.js'
 import { buildDuckCurve, needsTail } from '../../audio/fx.js'
 import { clipMixGain, contentEnd, fadeCurve, itemParams, masterParams, panGains, playbackStart, resolveTrackGain, toStereoChannels } from './mix-params.js'
-import { applyDuckCurve, buildFxChain, chainPlaybackRate, ensureReverbWorklet, updateFxChain } from './fx-nodes.js'
+import { applyDuckCurve, buildFxChain, chainPitch, ensureReverbWorklet, stretchBuffer, updateFxChain } from './fx-nodes.js'
 
 /**
  * Resolution of a ducking curve in the preview: 50 points a second.
@@ -179,9 +179,21 @@ export function scheduleClips(project, fromSec = 0) {
       const clipStart = Number(item.startSec) || 0
       if (clipStart + length <= start) continue
 
+      // A pitch effect changes how much *material* a second of the timeline
+      // covers, so the playhead's position inside the clip has to be converted
+      // into material seconds before it can become a source offset. Without it a
+      // 2× clip resumed half-way played material from the halfway point of its
+      // *slot* instead of from twice that far in — the person heard again what
+      // they had just heard, and the clip ended late (measured against the
+      // renderer, which always starts from `inSec`).
+      const { factor, stretch, playbackRate } = chainPitch(item.fx)
+      const speed = factor > 0 ? factor : 1
       const skipped = Math.max(0, start - clipStart)
-      const duration = length - skipped
-      if (!(duration > 0)) continue
+      const sourceSkipped = Math.min(length, skipped * speed)
+      const sourceDuration = length - sourceSkipped
+      // The material is already used up: what is left of the slot is the silence
+      // the renderer pads with, so there is nothing to schedule.
+      if (!(sourceDuration > 0)) continue
 
       const params = itemParams(item, track)
       const itemGain = item.muted ? 0 : params.gain
@@ -190,18 +202,27 @@ export function scheduleClips(project, fromSec = 0) {
         trackId: track.id,
         material: item.material,
         when: Math.max(0, clipStart - start),
-        duration,
-        inSec: (Number(item.inSec) || 0) + skipped,
+        // The slot, in timeline seconds: the playhead and the clip's place on the
+        // timeline are described in these, and a speed change must not move it.
+        duration: length - skipped,
+        // The part of the material that is still ahead, in material seconds, and
+        // where it starts. `duration / speed` is how long it takes to play.
+        sourceDuration,
+        speed,
+        stretch,
+        playbackRate,
+        inSec: (Number(item.inSec) || 0) + sourceSkipped,
         // The two factors are kept apart as well as multiplied: the graph applies
         // them on separate nodes so a track fader never overwrites a clip fade.
         trackGain,
         itemGain,
         gain: trackGain * itemGain,
         pan: params.pan,
-        // Fades are relative to the clip, so a clip entered mid-way keeps only
-        // the part of its fade the playhead has not passed yet.
-        fadeInSec: Math.max(0, params.fadeInSec - skipped),
-        fadeOutSec: Math.min(params.fadeOutSec, duration),
+        // Fades are shaped on the material (the renderer applies them before its
+        // speed change), so the part already played is taken off in material
+        // seconds as well.
+        fadeInSec: Math.max(0, params.fadeInSec - sourceSkipped),
+        fadeOutSec: Math.min(params.fadeOutSec, sourceDuration),
       })
     }
   }
@@ -287,6 +308,11 @@ export function usePlayback(root, projectId) {
 
   const contextRef = useRef(null)
   const cacheRef = useRef(null)
+  // 保持音高 needs the material stretched before it can be played at 1×, which
+  // costs a pass over the whole buffer. Keyed by material and factor, and capped:
+  // a fifteen-minute stereo material is ~346 MB, and holding every factor the
+  // person tried would be a memory leak with a play button.
+  const stretchRef = useRef(new Map())
   const sourcesRef = useRef([])
   const masterRef = useRef(null)
   // The bus chain outlives the clips: an EQ move has to reach nodes that belong
@@ -467,6 +493,23 @@ export function usePlayback(root, projectId) {
     setPlaying(true)
 
     /**
+     * The material stretched for 保持音高, cached per material and factor.
+     *
+     * Three entries covers a person comparing 慢速/原速/快速 on the same clip; past
+     * that the oldest is dropped rather than held for the whole session.
+     */
+    const stretchedBufferFor = (material, buffer, factor) => {
+      const key = `${material}@${factor}`
+      const cache = stretchRef.current
+      const cached = cache.get(key)
+      if (cached) return cached
+      const stretched = stretchBuffer(context, buffer, factor)
+      if (cache.size >= 3) cache.delete(cache.keys().next().value)
+      cache.set(key, stretched)
+      return stretched
+    }
+
+    /**
      * Build one clip's graph and start it. Returns the node record to stop later,
      * or null when the clip has nothing to play.
      *
@@ -476,7 +519,6 @@ export function usePlayback(root, projectId) {
      */
     const scheduleOne = (entry, buffer) => {
       const source = context.createBufferSource()
-      source.buffer = buffer
 
       // Three stages, so a live fader move and a running fade cannot overwrite
       // each other: the fade shapes `fade`, and `itemLevel` carries the clip
@@ -487,12 +529,18 @@ export function usePlayback(root, projectId) {
       itemLevel.gain.value = entry.gain
 
       const clipStart = startedAtRef.current + entry.when
-      const offset = Math.max(0, entry.inSec)
-      const duration = Math.max(0, Math.min(entry.duration, buffer.duration - offset))
-      if (!(duration > 0)) return null
+      const speed = Number(entry.speed) > 0 ? Number(entry.speed) : 1
+      const sourceIn = Math.max(0, entry.inSec)
+      const sourceSpan = Math.max(0, Math.min(entry.sourceDuration ?? entry.duration, buffer.duration - sourceIn))
+      if (!(sourceSpan > 0)) return null
 
-      // Same cosine curve the renderer applies, scheduled as a value curve.
-      scheduleFades(fade.gain, clipStart, duration, entry.fadeInSec, entry.fadeOutSec)
+      // The renderer shapes the fades on the material and *then* changes the
+      // speed, so a fade lasts `fadeSec / speed` of the output and finishes where
+      // the audible content does. Anchoring it to the slot instead put the
+      // fade-out after a sped-up clip had already stopped — the export faded out
+      // and the preview clicked.
+      const audibleSec = sourceSpan / speed
+      scheduleFades(fade.gain, clipStart, audibleSec, entry.fadeInSec / speed, entry.fadeOutSec / speed)
 
       // Pan by hand, not with StereoPannerNode: that node gives 0.707 per side at
       // centre, while the renderer's law is a true bypass (1, 1) at centre — a
@@ -526,10 +574,25 @@ export function usePlayback(root, projectId) {
       panLeft.connect(merger, 0, 0)
       panRight.connect(merger, 0, 1)
       merger.connect(master)
-      // A pitch effect is varispeed in both runtimes: `start`'s duration is in
-      // buffer time, so the clip still occupies its place on the timeline.
-      const rate = chainPlaybackRate(item?.fx)
-      if (rate !== 1) source.playbackRate.value = rate
+
+      // 保持音高 is the one kind of speed change a source node cannot do on its
+      // own: resampling always moves the pitch. The material is stretched by the
+      // renderer's own algorithm and played at 1×, so the preview keeps the pitch
+      // the export keeps. A chain may hold a varispeed part as well, which stays
+      // on the source node — the two factors multiply the same way the renderer
+      // applies them one after another.
+      const stretch = Number(entry.stretch) > 0 ? Number(entry.stretch) : 1
+      let playBuffer = buffer
+      let playOffset = sourceIn
+      let playSpan = sourceSpan
+      const playbackRate = Number(entry.playbackRate) > 0 ? Number(entry.playbackRate) : 1
+      if (stretch !== 1) {
+        playBuffer = stretchedBufferFor(entry.material, buffer, stretch)
+        playOffset = sourceIn / stretch
+        playSpan = sourceSpan / stretch
+      }
+      source.buffer = playBuffer
+      if (playbackRate !== 1) source.playbackRate.value = playbackRate
 
       // A chain with a reverb or delay needs room past the clip to decay into,
       // or the tail is chopped off exactly where the preview says the clip ends
@@ -538,9 +601,12 @@ export function usePlayback(root, projectId) {
       // is capped by what is left in the material, so a clip shorter than its
       // source never reads past the end of it.
       const tailSec = needsTail(item?.fx)
-        ? Math.max(0, Math.min(PREVIEW_TAIL_SEC, buffer.duration - offset - duration))
+        ? Math.max(0, Math.min(PREVIEW_TAIL_SEC, buffer.duration - sourceIn - sourceSpan))
         : 0
-      source.start(clipStart, offset, duration + tailSec)
+      // `start`'s duration is in *buffer* time, so a stretched buffer's extra time
+      // is the material's, divided by the factor that built it.
+      const tailInBuffer = stretch !== 1 ? tailSec / stretch : tailSec
+      source.start(clipStart, playOffset, playSpan + tailInBuffer)
       return {
         source, fade, itemLevel, splitter, merger, panLeft, panRight,
         trackId: entry.trackId, itemId: entry.itemId, clipChain,
@@ -666,6 +732,8 @@ export function usePlayback(root, projectId) {
   useEffect(() => () => {
     tokenRef.current++
     stopSources()
+    // The stretched copies belong to the context that is about to close.
+    stretchRef.current.clear()
     if (contextRef.current) {
       contextRef.current.close().catch(() => {})
       contextRef.current = null

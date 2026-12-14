@@ -11,10 +11,12 @@
  * Two exceptions, both deliberate and both visible to the listener:
  *  - reverb runs `createReverbProcessor` inside an AudioWorklet, because the
  *    renderer uses Freeverb and no native node does Freeverb;
- *  - `pitch` is varispeed in both runtimes (the renderer's `preservePitch` adds a
- *    granular stretch that has no preview counterpart).
+ *  - `pitch` is not a node: varispeed is the source node's `playbackRate`, and
+ *    保持音高 plays a stretched buffer built with the renderer's own granular
+ *    stretch. Both numbers come from `pitchFactor`/`stretchChannels`, so what the
+ *    person hears and what the export writes cannot drift apart.
  */
-import { createReverbProcessor, pitchFactor, resolveChain, resolveFx } from '../../audio/fx.js'
+import { createReverbProcessor, pitchFactor, resolveChain, resolveFx, stretchChannels } from '../../audio/fx.js'
 
 /** The worklet has to be added once per AudioContext, and only when needed. */
 const workletState = new WeakMap()
@@ -202,7 +204,7 @@ export function buildFxChain(context, chain, { hasWorklet = false } = {}) {
     nodes,
     effects: usable,
     effectTypes: usable.map((entry) => entry.effectType ?? entry.fx.type),
-    pitchFx: built.find((entry) => entry.fx.type === 'pitch')?.fx ?? null,
+    pitchFx: built.filter((entry) => entry.fx.type === 'pitch').map((entry) => entry.fx),
     duckCurves: usable
       .filter((entry) => entry.duckGain)
       .map((entry) => ({ fx: entry.fx, gain: entry.duckGain })),
@@ -225,7 +227,13 @@ export function buildFxChain(context, chain, { hasWorklet = false } = {}) {
  */
 export function updateFxChain(built, chain) {
   if (!built) return true
-  const wanted = resolveChain(chain)
+  // `pitch` is the one type with no node of its own, so it is left out of the
+  // positional walk — the chain's *sound* is still the same length as
+  // `built.effects` only after that. Leaving it in made every chain that carried
+  // a pitch effect report "the shape changed" and quietly stop applying the
+  // person's EQ or compressor move until the next play.
+  const resolved = resolveChain(chain)
+  const wanted = resolved.filter((fx) => fx.type !== 'pitch')
   if (wanted.length !== built.effects.length) return false
   for (let index = 0; index < wanted.length; index++) {
     const fx = wanted[index]
@@ -286,7 +294,24 @@ export function updateFxChain(built, chain) {
         break
     }
   }
+  // A pitch change is a speed change, which no running `AudioBufferSourceNode`
+  // can be scaled by hand: the clip already started, its fades are scheduled
+  // against the old length and its buffer was stretched for the old factor. So
+  // the parameters are reported as "lands on the next play" — silently claiming
+  // they were applied is the one answer that is never true.
+  const pitchWanted = resolved.filter((fx) => fx.type === 'pitch')
+  if (pitchKey(pitchWanted) !== pitchKey(built.pitchFx)) return false
   return true
+}
+
+/**
+ * The resolved pitch parameters of a chain, comparable as one string.
+ *
+ * A chain may hold more than one 变速变调 (the renderer multiplies their
+ * factors), so this compares the list, not the first entry.
+ */
+function pitchKey(list) {
+  return JSON.stringify((list ?? []).map((fx) => [fx.rate, fx.pitchSemitones, fx.preservePitch === true]))
 }
 
 /**
@@ -311,4 +336,56 @@ export function applyDuckCurve(gainNode, curve, { fromSec, when, durationSec, po
 export function chainPlaybackRate(chain) {
   const fx = resolveChain(chain).find((entry) => entry.type === 'pitch')
   return fx ? pitchFactor(resolveFx(fx)) : 1
+}
+
+/**
+ * A chain's speed change, as the preview has to schedule it.
+ *
+ * `factor` is the total: how much shorter the material gets. `stretch` is the
+ * part of it that keeps the pitch (material stretched before playback) and
+ * `playbackRate` the part that does not (the source node's rate). The renderer
+ * applies its pitch effects one after another, so two 变速变调 effects multiply;
+ * a chain with only varispeed gives `stretch: 1` and a chain with only 保持音高
+ * gives `playbackRate: 1`, which is the same plan the browser builds either way.
+ */
+export function chainPitch(chain) {
+  const list = resolveChain(chain).filter((fx) => fx.type === 'pitch')
+  if (list.length === 0) return { factor: 1, stretch: 1, playbackRate: 1, preservePitch: false }
+  let factor = 1
+  let stretch = 1
+  let playbackRate = 1
+  for (const fx of list) {
+    const resolved = resolveFx(fx)
+    const part = pitchFactor(resolved)
+    factor *= part
+    if (resolved.preservePitch) stretch *= part
+    else playbackRate *= part
+  }
+  return { factor, stretch, playbackRate, preservePitch: stretch !== 1 }
+}
+
+/**
+ * The material, time-compressed/expanded with the pitch kept.
+ *
+ * This is the renderer's own `stretchChannels`, wrapped in an `AudioBuffer` the
+ * transport can schedule. It exists because 变速变调's 保持音高 switch used to be
+ * export-only: the preview set `playbackRate` and therefore changed the pitch by
+ * the same factor, so a clip with +12 semitones sounded an octave up in the
+ * panel and stayed at its own pitch in the exported file (measured: preview
+ * 880 Hz, render 440 Hz for a 440 Hz material).
+ *
+ * `factor` follows the renderer's meaning: the *length* is divided by it, while
+ * the pitch is untouched. The phase of the grains differs from the renderer's
+ * because that one stretches the clip's slice and this one stretches the whole
+ * material once, which is the difference between an audible match and a
+ * sample-identical one — the preview cannot be sample-identical anyway.
+ */
+export function stretchBuffer(context, buffer, factor) {
+  if (!(factor > 0) || Math.abs(factor - 1) < 1e-9 || !buffer) return buffer
+  const channels = []
+  for (let index = 0; index < buffer.numberOfChannels; index++) channels.push(buffer.getChannelData(index))
+  const stretched = stretchChannels(channels, factor)
+  const out = context.createBuffer(channels.length, stretched[0].length, buffer.sampleRate)
+  for (let index = 0; index < channels.length; index++) out.copyToChannel(stretched[index], index)
+  return out
 }

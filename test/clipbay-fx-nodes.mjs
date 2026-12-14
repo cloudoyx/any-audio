@@ -105,7 +105,7 @@ class FakeWorkletNode {
 }
 globalThis.AudioWorkletNode = FakeWorkletNode
 
-const { buildFxChain, updateFxChain, chainPlaybackRate } = await import(
+const { buildFxChain, updateFxChain, chainPlaybackRate, chainPitch } = await import(
   `data:text/javascript;base64,${Buffer.from(`${fxSource}\n${nodesSource}`, 'utf8').toString('base64')}`
 )
 
@@ -297,6 +297,54 @@ test('pitch is not a node: it is the source playback rate', () => {
   assert.ok(Math.abs(chainPlaybackRate([{ type: 'pitch', pitchSemitones: 12 }]) - 2) < 1e-9, 'an octave is 2×')
   assert.equal(chainPlaybackRate([]), 1)
   assert.equal(chainPlaybackRate(undefined), 1)
+})
+
+test('a chain with a pitch effect still takes live parameter moves', () => {
+  // The defect this pins: `updateFxChain` walked the resolved chain position by
+  // position, but a pitch effect builds no node. So *every* chain carrying one
+  // reported "the shape changed" and silently stopped applying the EQ, limiter
+  // or compressor move the person was making until the next play — the other six
+  // effects lost their live behaviour the moment a speed change joined them.
+  const context = makeContext()
+  const chain = [
+    { type: 'eq', bands: [{ type: 'peaking', freqHz: 1000, gainDb: 0, q: 1 }] },
+    { type: 'pitch', rate: 2 },
+  ]
+  const built = buildFxChain(context, chain)
+  assert.ok(built, 'the EQ half still builds')
+  chain[0] = { type: 'eq', bands: [{ type: 'peaking', freqHz: 1000, gainDb: 6, q: 1 }] }
+  assert.equal(updateFxChain(built, chain), true, 'a moved EQ band is applied')
+  assert.equal(built.effects[0].nodes[0].gain.value, 6, 'the band really moved')
+
+  // A pitch move is a speed move: nothing on a running source can absorb it, so
+  // the answer must say "next play" rather than pretend.
+  const moved = [...chain, { type: 'pitch', rate: 1.5 }]
+  assert.equal(updateFxChain(built, moved), false, 'a changed speed is reported as not applied')
+
+  const context2 = makeContext()
+  const reversed = [{ type: 'pitch', rate: 2 }, { type: 'limiter' }]
+  const built2 = buildFxChain(context2, reversed)
+  assert.equal(updateFxChain(built2, reversed), true, 'pitch first is the same rule')
+})
+
+test('a pitch chain reports its speed and whether the pitch is kept', () => {
+  const keep = chainPitch([{ type: 'pitch', rate: 2, preservePitch: true }])
+  assert.equal(keep.factor, 2)
+  assert.equal(keep.stretch, 2, '保持音高 is the stretched part')
+  assert.equal(keep.playbackRate, 1, 'and nothing is resampled')
+  const play = chainPitch([{ type: 'pitch', pitchSemitones: 12 }])
+  assert.equal(play.factor, 2)
+  assert.equal(play.playbackRate, 2)
+  assert.equal(play.stretch, 1, 'varispeed is the source rate')
+  // Two pitch effects multiply, the way the renderer applies them in order.
+  const both = chainPitch([
+    { type: 'pitch', rate: 1.5, preservePitch: false },
+    { type: 'pitch', rate: 2, preservePitch: true },
+  ])
+  assert.equal(both.factor, 3)
+  assert.equal(both.playbackRate, 1.5)
+  assert.equal(both.stretch, 2)
+  assert.deepEqual(chainPitch([]), { factor: 1, stretch: 1, playbackRate: 1, preservePitch: false })
 })
 
 test('dispose disconnects every node it created', () => {

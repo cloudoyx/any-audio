@@ -541,9 +541,12 @@ function resampleChannels(channels, factor) {
  *
  * Grains of 60 ms with a Hann window and a 50% overlap are enough for speech and
  * pads; it is not a phase vocoder and does not claim to be. Both the preview and
- * the renderer call this, so a clip sounds the same either way.
+ * the renderer call this, so a clip sounds the same either way — the preview
+ * stretches the decoded material with this same function and plays it at 1×
+ * (see `stretchBuffer` in `client/clipbay/fx-nodes.js`), which is what makes
+ * 保持音高 audible instead of only exported.
  */
-function stretchChannels(channels, factor) {
+export function stretchChannels(channels, factor) {
   const frames = channels[0].length
   const outFrames = Math.max(1, Math.round(frames / factor))
   const grain = Math.max(64, Math.round(0.06 * 44100))
