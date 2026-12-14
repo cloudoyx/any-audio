@@ -15,7 +15,7 @@
  */
 import { h, useState, useEffect, useCallback, S, C, Btn, Notice, Select, Slider, Switch, useSurface } from '../ui.js'
 import { api, API } from '../api.js'
-import { t, detectLanguage, setLanguage, languageFromLocale, setLanguagePreference } from '../i18n.js'
+import { t, language, detectLanguage, setLanguage, languageFromLocale, setLanguagePreference } from '../i18n.js'
 import { useProject } from './state.js'
 import { usePlayback } from './audio.js'
 import { useDraftAutosave } from './saving.js'
@@ -26,6 +26,8 @@ import { Preview } from './preview.js'
 import { ClipProperties } from './properties.js'
 import { FxEditor } from './fx-editor.js'
 import { buildMention, appendToDraft } from './mention.js'
+import { CREATION_ENTRIES, ENTRY_ICONS, draftWithEntry, entryText } from './entries.js'
+import { tr } from './copy.js'
 import {
   moveClip, trimClip, splitClip, deleteClip, duplicateClip,
   setClipGain, setClipPan, setClipFades, setClipMuted, assertWithinLimits,
@@ -95,7 +97,83 @@ function HelpDot({ title, text }) {
   )
 }
 
-function ProjectList({ root, onOpen }) {
+/** The stroke icon in front of a creation entry's label (from the 交互稿 二稿). */
+function EntryIcon({ id, size = 16 }) {
+  return h('svg', {
+    width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
+    strokeWidth: 1.8, strokeLinejoin: 'round', strokeLinecap: 'round',
+    style: { flex: '0 0 auto' },
+  }, h('path', { d: ENTRY_ICONS[id] ?? '' }))
+}
+
+/**
+ * The seven creation entries, in one row above the projects (方案 §2).
+ *
+ * Clicking one writes that entry's prompt into the chat draft. It is the same
+ * append path 添加到对话 uses, so nothing already typed is replaced, no attachment
+ * is cleared, and nothing is sent — the row only fills words.
+ */
+function CreationBar({ filledId, onPick }) {
+  const lang = language()
+  return h('div', {
+    style: {
+      display: 'flex', gap: 8, overflowX: 'auto', paddingBottom: 4,
+      scrollbarWidth: 'thin',
+    },
+  }, CREATION_ENTRIES.map((entry) => {
+    const text = entryText(entry, lang)
+    const active = filledId === entry.id
+    return h('button', {
+      key: entry.id,
+      type: 'button',
+      title: text.intent,
+      onClick: () => onPick(entry),
+      style: {
+        display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 7,
+        flex: '1 0 auto', padding: '9px 13px', borderRadius: 8, cursor: 'pointer',
+        whiteSpace: 'nowrap', fontSize: 12.5,
+        border: `1px solid ${active ? C.accent : C.border}`,
+        background: active ? C.soft : 'transparent',
+        color: active ? C.accent : 'inherit',
+      },
+    }, h(EntryIcon, { id: entry.id }), h('span', null, text.label))
+  }))
+}
+
+/**
+ * The one complete example an empty workspace shows (方案 §2: 「空工作区给出一个
+ * 完整示例和可编辑的对话框，避免整屏按钮」).
+ *
+ * It follows whichever entry was clicked last, so the row and the example say the
+ * same thing instead of offering eight different ideas at once.
+ */
+function ExampleCard({ entry, onPick, onCopy, copied }) {
+  const text = entryText(entry, language())
+  return h('div', {
+    style: {
+      border: `1px solid ${C.border}`, borderRadius: 14, padding: '24px 26px',
+      marginTop: 16, display: 'flex', flexDirection: 'column', gap: 11, background: C.softer,
+      maxWidth: 680,
+    },
+  },
+    h('span', { style: { ...S.desc, fontSize: 11 } }, tr('开始第一件作品', 'Start the first one')),
+    h('h3', { style: { margin: 0, fontSize: 19, fontWeight: 650, letterSpacing: -0.2 } },
+      tr('想听到什么？直接告诉 Agent', 'What do you want to hear? Tell the agent'),
+    ),
+    h('p', { style: { margin: 0, fontSize: 13.5, lineHeight: 1.85 } }, text.prompt),
+    h('div', { style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' } },
+      h(Btn, { kind: 'primary', onClick: () => onPick(entry) },
+        tr('填入对话输入框', 'Put this in the chat box')),
+      h(Btn, { onClick: () => onCopy(text.prompt) },
+        copied ? tr('已复制', 'Copied') : tr('复制提示词', 'Copy the prompt')),
+    ),
+    h('p', { style: { ...S.desc, margin: 0, fontSize: 11 } },
+      tr('可先改写内容、附上文件，再决定是否发送。',
+        'Rewrite it or attach files first — sending is still your call.')),
+  )
+}
+
+function ProjectList({ root, onOpen, filledId, onPickEntry, fillNotice }) {
   const [projects, setProjects] = useState(null)
   const [error, setError] = useState('')
   const [copied, setCopied] = useState('')
@@ -112,8 +190,19 @@ function ProjectList({ root, onOpen }) {
 
   useEffect(() => { void reload() }, [reload])
 
+  const copy = useCallback(async (text) => {
+    try {
+      await navigator.clipboard.writeText(text)
+      setCopied(text)
+    } catch {
+      setCopied('')
+    }
+  }, [])
+
   if (error) {
     return h('div', { style: S.workbench },
+      h('div', { style: S.header }, h('h2', { style: S.title }, t('剪辑台'))),
+      h(CreationBar, { filledId, onPick: onPickEntry }),
       h(Notice, { tone: 'error' }, error),
       h('div', null, h(Btn, { onClick: () => void reload() }, t('重试'))),
     )
@@ -121,38 +210,28 @@ function ProjectList({ root, onOpen }) {
   if (!projects) return h('div', { style: S.workbench }, h('p', { style: S.desc }, t('正在读取工程…')))
   if (projects.length === 0) {
     // The empty state teaches the product rather than apologising for being
-    // empty: what the clip bay is for is easier to show with four real requests
-    // than with a sentence about projects (2026-11-10).
-    const examples = [
-      t('做一个 30 秒的水墨动画：石缝里的一粒种子长成树苗。配一点中国风音乐和风声，不要旁白。'),
-      t('古筝主旋律，弦乐铺底，大提琴走低音；人声出现时把音乐压下去。'),
-      t('帮我写一首日式 RPG 的战斗曲目，可无限循环，30 秒到 60 秒。乐器用鼓组 + 电吉他 + 弦乐。'),
-      t('帮我把《三国演义》第一章做成有声小说，旁白低沉浑厚，角色音色要有所区分，配一些简单的配乐和音效即可。'),
-    ]
+    // empty: the seven entries say what can be started, and one complete example
+    // carries the wording a person can edit instead of guessing (方案 §2).
+    const example = CREATION_ENTRIES.find((entry) => entry.id === filledId) ?? CREATION_ENTRIES[0]
     return h('div', { style: S.workbench },
       h('div', { style: S.header },
         h('h2', { style: S.title }, t('剪辑台')),
       ),
-      h('p', { style: S.desc }, t('这个工作区还没有工程。在会话里像平时一样提需求，Agent 会自己建工程并渲染音频：')),
-      h('div', { style: { display: 'flex', flexDirection: 'column', gap: 8, marginTop: 4 } },
-        examples.map((line, index) => h('div', {
-          key: index,
-          style: { border: `1px solid ${C.border}`, borderRadius: 8, padding: '8px 10px', display: 'flex', gap: 10, alignItems: 'flex-start' },
-        },
-          h('span', { style: { flex: 1, fontSize: 12, lineHeight: 1.6 } }, `「${line}」`),
-          h(Btn, {
-            onClick: async () => {
-              try {
-                await navigator.clipboard.writeText(line)
-                setCopied(line)
-              } catch {
-                setCopied('')
-              }
-            },
-          }, copied === line ? t('已复制') : t('复制')),
-        )),
-      ),
-      h('p', { style: { ...S.desc, marginTop: 6 } }, t('也可以直接说「新建一个剪辑台工程」，先有一个空工程再让它往里加东西。')),
+      h(CreationBar, { filledId, onPick: onPickEntry }),
+      h('p', { style: { ...S.desc, margin: 0, fontSize: 11 } },
+        tr('按钮只把提示词填进对话框，不会自己发送；框里已有的内容会保留。',
+          'A button only writes the prompt into the chat box — it never sends, and whatever is already there stays.')),
+      fillNotice ? h(Notice, fillNotice.tone === 'error' ? { tone: 'error' } : null, fillNotice.text) : null,
+      h(ExampleCard, {
+        entry: example,
+        copied: copied !== '' && copied === entryText(example, language()).prompt,
+        onPick: onPickEntry,
+        onCopy: (text) => void copy(text),
+      }),
+      h('p', { style: { ...S.desc, marginTop: 10 } },
+        t('这个工作区还没有工程。把提示词填进对话发出去，Agent 会自己建工程并渲染音频。')),
+      h('p', { style: { ...S.desc, marginTop: 4 } },
+        t('也可以直接说「新建一个剪辑台工程」，先有一个空工程再让它往里加东西。')),
     )
   }
   return h('div', { style: S.workbench },
@@ -162,11 +241,19 @@ function ProjectList({ root, onOpen }) {
       h('span', { style: { flex: 1 } }),
       h(Btn, { onClick: () => void reload() }, t('刷新')),
     ),
+    // The same seven entries sit above an existing project list (方案 §2: 「已有
+    // 工程时紧邻标题」) — starting something new does not mean going back to an
+    // empty workspace first.
+    h(CreationBar, { filledId, onPick: onPickEntry }),
+    fillNotice ? h(Notice, fillNotice.tone === 'error' ? { tone: 'error' } : null, fillNotice.text) : null,
     // One card per project, wide enough that a picture is worth looking at.
     // The card carries what a person decides on: what it looks like, how long it
     // is, how many tracks and materials, when it last changed, and whether a
     // draft is waiting. The id is kept but pushed to the quiet corner — it is a
     // thing to copy, not a thing to read.
+    h('div', { style: { display: 'flex', alignItems: 'baseline', gap: 8, marginTop: 6 } },
+      h('h3', { style: { margin: 0, fontSize: 14, fontWeight: 600 } }, t('最近工程')),
+    ),
     h('div', {
       style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(300px, 1fr))', gap: 14 },
     }, projects.map((project) => h(ProjectCard, { key: project.id, root, project, onOpen }))),
@@ -957,12 +1044,70 @@ export function ClipBayPanel({ useWorkspaces, sessionId, inputActions, useInput,
   // 是宿主自己的面板，插件没有地址可给，那边就不显示这个按钮。
   const [settingsEntry, setSettingsEntry] = useState('none')
   const [, setLangTick] = useState(0)
+  // What the last creation entry wrote, and which entry it was: an untouched fill
+  // is swapped when the person clicks another entry, an edited one is left alone
+  // (方案 §2: 「当前模板未编辑时可换模板，编辑后保留内容」).
+  const [filled, setFilled] = useState(null)
+  const [fillNotice, setFillNotice] = useState(null)
+  // Read the draft at the top level so a click appends to the value the panel
+  // already has; `useInput` is a hook and may not be called from a handler.
+  const useInputState = typeof useInput === 'function' ? useInput : useNoInput
+  const draft = useInputState((state) => state)?.draft ?? ''
   // One way in for every language change: adopt it, tell the document, repaint.
   const adoptLanguage = (next) => {
     setLanguage(next)
     if (typeof document !== 'undefined') document.documentElement.lang = next === 'en' ? 'en' : 'zh-CN'
     setLangTick((tick) => tick + 1)
   }
+
+  /** The honest fallback: say it could not write, and hand over the words. */
+  const copyEntry = useCallback(async (text, caught) => {
+    const reason = caught instanceof Error ? `（${caught.message}）` : ''
+    try {
+      await navigator.clipboard.writeText(text)
+      setFillNotice({
+        tone: 'warn',
+        text: tr(`这个界面没有可写入的输入框${reason}，提示词已复制到剪贴板，粘贴到对话里就行。`,
+          `This surface cannot write the chat box${reason ? ` (${caught.message})` : ''}, so the prompt was copied — paste it into the conversation.`),
+      })
+    } catch {
+      setFillNotice({
+        tone: 'error',
+        text: `${tr('没能写入输入框，也没能复制。可手动复制这段：', 'Could not write the chat box, and could not copy. Copy this by hand:')}\n${text}`,
+      })
+    }
+  }, [])
+
+  /**
+   * Fill one creation entry into the chat draft (方案 §2).
+   *
+   * Three things it deliberately does not do: it does not replace what is already
+   * typed, it does not clear attachments, and it does not send. The host drafts
+   * through `inputActions.setDraft`, which replaces the whole document — so the
+   * append is computed from the current text first. When this surface has no
+   * writable draft (another host, a different slot), it says so and puts the
+   * prompt on the clipboard rather than pretending the click worked.
+   */
+  const pickEntry = useCallback((entry) => {
+    const text = entryText(entry, language()).prompt
+    if (!text) return
+    const next = draftWithEntry(draft, text, filled?.text)
+    if (!inputActions?.setDraft) {
+      void copyEntry(text, null)
+      return
+    }
+    try {
+      inputActions.setDraft(next)
+      inputActions.persistDraft?.()
+      setFilled({ id: entry.id, text })
+      setFillNotice({
+        text: tr('已填入对话输入框，没有发送。可以接着改写或加附件，再自己按发送。',
+          'Written into the chat box — nothing was sent. Edit it or attach files, then send when you are ready.'),
+      })
+    } catch (caught) {
+      void copyEntry(text, caught)
+    }
+  }, [draft, filled, inputActions, copyEntry])
 
   // A different Session is a different workspace, and an open project belongs to
   // the old one — close it rather than let the shell keep writing to a folder the
@@ -1034,5 +1179,11 @@ export function ClipBayPanel({ useWorkspaces, sessionId, inputActions, useInput,
       settingsEntry,
     })
   }
-  return h(ProjectList, { root: workspace.path, onOpen: setOpened })
+  return h(ProjectList, {
+    root: workspace.path,
+    onOpen: setOpened,
+    filledId: filled?.id ?? null,
+    onPickEntry: pickEntry,
+    fillNotice,
+  })
 }
