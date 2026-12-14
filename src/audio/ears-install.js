@@ -969,35 +969,58 @@ async function ensureZhEnvironment(root, component, ctx, options = {}) {
 }
 
 /**
- * Copy the Chinese models from folders the person already has, instead of
- * downloading them again. Every file is checked against the manifest digest
- * before it is kept, so an unrelated folder cannot be imported by name only.
+ * Where an imported file comes from: a language pack with several folders is
+ * keyed by folder (`{asr, vad, punc}`), a single-folder model by one path.
  */
-async function importZhModels(root, component, sources, ctx) {
-  const note = (message) => ctx.onProgress?.({ phase: 'transcribe-zh', item: 'transcribe-zh', message })
-  const keys = Object.keys(component.dirs)
-  for (const spec of component.files) {
-    const relative = spec.path.slice('models/funasr/'.length)
+function importSourceFor(component, sources, spec) {
+  if (!sources) return null
+  if (component.dirs) {
+    const relative = spec.path.slice(`${component.dirs.asr.split('/').slice(0, -1).join('/')}/`.length)
     const key = relative.split('/')[0]
-    const name = relative.slice(key.length + 1)
-    const sourceDir = sources?.[key] || sources?.[keys.find((item) => relative.startsWith(`${item}/`))]
+    return sources[key] ?? null
+  }
+  if (typeof sources === 'string') return sources
+  if (component.dir) return sources.dir ?? null
+  return null
+}
+
+function importedName(component, spec) {
+  if (component.dirs) {
+    const base = component.dirs.asr.split('/').slice(0, -1).join('/')
+    const relative = spec.path.slice(`${base}/`.length)
+    return relative.slice(relative.indexOf('/') + 1)
+  }
+  return basename(spec.path)
+}
+
+/**
+ * Copy a model from folders the person already has, instead of downloading it
+ * again. Every file is checked against the manifest digest before it is kept, so
+ * an unrelated folder cannot be imported by name only. The originals are only
+ * read: nothing outside this root is written, moved or renamed.
+ */
+async function importModels(root, component, sources, ctx) {
+  const note = (message) => ctx.onProgress?.({ phase: component.id, item: component.id, message })
+  for (const spec of component.files) {
+    const sourceDir = importSourceFor(component, sources, spec)
     if (!sourceDir) continue
+    const name = importedName(component, spec)
     const from = join(sourceDir, name)
     if (!existsSync(from)) continue
     const to = join(root, spec.path)
     if (existsSync(to) && await fileSize(to) === spec.bytes) continue
     await mkdir(dirname(to), { recursive: true })
-    note(`importing ${key}/${name}`)
+    note(`importing ${name}`)
     await copyFile(from, to)
     const size = await fileSize(to)
     if (size !== spec.bytes) {
       await rm(to, { force: true })
-      throw new Error(`${key}/${name} was imported but its size is ${size} instead of ${spec.bytes}`)
+      throw new Error(`${name} was imported but its size is ${size} instead of ${spec.bytes}`)
     }
     const digest = await sha256File(to)
     if (spec.sha256 && digest !== spec.sha256) {
       await rm(to, { force: true })
-      throw new Error(`${key}/${name} was imported but its digest does not match the published model`)
+      throw new Error(`${name} was imported but its digest does not match the published model`)
     }
   }
 }
@@ -1346,13 +1369,15 @@ export async function runEarsInstall(options = {}) {
       continue
     }
     // Models the person already has are copied in, digest-checked, before any
-    // download is attempted: re-downloading 1.3 GB that is already on the disk
-    // is the one thing this installer must not do.
-    if (component.id === 'transcribe-zh' && options.importFrom) {
-      await importZhModels(root, component, options.importFrom, ctx)
+    // download is attempted: re-downloading gigabytes that are already on the
+    // disk is the one thing this installer must not do. Any component can be
+    // imported; `importFrom` is keyed by item id.
+    const importSources = options.importFrom?.[component.id]
+    if (importSources) {
+      await importModels(root, component, importSources, ctx)
       const stillMissing = await missingFiles(component, root)
       if (stillMissing.length === 0) {
-        note('Chinese models imported from the local folders')
+        note(`${component.id} imported from the local folders`)
         continue
       }
     }
@@ -1410,5 +1435,5 @@ export async function removeEarsInstall(options = {}) {
 export const __earsInstallTest = {
   downloadUrl, downloadArtifact, ensureFile, ensureArchive, installFromArchive, missingFiles,
   sourceOrder, probeOrigins, rankPipSources, defaultExtract, defaultPip, runProcess, probePython, sum, mb,
-  defaultZhPip, ensureZhEnvironment, importZhModels, legacyInstalled, ZH_PIP_SPECS, ZH_ENV_MB,
+  defaultZhPip, ensureZhEnvironment, importModels, legacyInstalled, ZH_PIP_SPECS, ZH_ENV_MB,
 }

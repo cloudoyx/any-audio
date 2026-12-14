@@ -1104,7 +1104,7 @@ await step('existing Chinese models are imported, verified, and downloaded no fu
   await mkdir(join(installRoot, 'zh-env', 'Scripts'), { recursive: true })
   await writeFile(join(installRoot, 'zh-env', 'Scripts', 'python.exe'), 'fake')
   await writeFile(join(installRoot, 'zh-env', 'deps.ok'), '')
-  await __earsInstallTest.importZhModels(installRoot, component, { vad: sourceDir }, { onProgress: () => {} })
+  await __earsInstallTest.importModels(installRoot, component, { vad: sourceDir }, { onProgress: () => {} })
   assert((await stat(join(installRoot, spec.path))).size === spec.bytes, 'the file was imported')
   assert(sha(await readFile(join(installRoot, spec.path))) === spec.sha256, 'the imported file matches the digest')
   // A file with the right name but the wrong bytes must be refused, not kept.
@@ -1114,11 +1114,67 @@ await step('existing Chinese models are imported, verified, and downloaded no fu
   await writeFile(join(badDir, 'am.mvn'), Buffer.alloc(spec.bytes, 9))
   let refused = false
   try {
-    await __earsInstallTest.importZhModels(installRoot, component, { vad: badDir }, { onProgress: () => {} })
+    await __earsInstallTest.importModels(installRoot, component, { vad: badDir }, { onProgress: () => {} })
   } catch {
     refused = true
   }
   assert(refused, 'an import whose digest does not match is refused')
+})
+
+await step('the English model can come from a local folder instead of the network', async () => {
+  const installRoot = await preparedRoot('en-import')
+  const bytes = Buffer.alloc(96, 3)
+  const spec = { path: 'models/whisper/faster-whisper-medium/config.json', bytes: bytes.length, sha256: sha(bytes) }
+  const component = {
+    id: 'transcribe',
+    dir: 'models/whisper/faster-whisper-medium',
+    files: [spec],
+  }
+  const sourceDir = join(testDir, 'import-en')
+  await mkdir(sourceDir, { recursive: true })
+  await writeFile(join(sourceDir, 'config.json'), bytes)
+  await __earsInstallTest.importModels(installRoot, component, sourceDir, { onProgress: () => {} })
+  assert((await stat(join(installRoot, spec.path))).size === spec.bytes, 'the file was imported')
+  assert(sha(await readFile(join(installRoot, spec.path))) === spec.sha256, 'the imported file matches the digest')
+  // The originals are read, never rewritten.
+  assert(sha(await readFile(join(sourceDir, 'config.json'))) === spec.sha256, 'the source folder is untouched')
+})
+
+await step('a whole language pack can be satisfied from local folders, with no network at all', async () => {
+  const installRoot = await preparedRoot('import-flow')
+  await mkdir(join(installRoot, 'zh-env', 'Scripts'), { recursive: true })
+  await writeFile(join(installRoot, 'zh-env', 'Scripts', 'python.exe'), 'fake')
+  await writeFile(join(installRoot, 'zh-env', 'deps.ok'), '')
+  const weights = Buffer.from('local-chinese-weights')
+  const spec = { path: 'models/funasr/asr/model.pt', bytes: weights.length, sha256: sha(weights) }
+  const manifest = {
+    runtime: { file: 'cpython-test.tar.gz', bytes: 1, sha256: null, urls: [], estimated: true },
+    base: { id: 'base', mb: 1, runtimeMb: 1, pipMb: 0, estimated: true },
+    components: [{
+      id: 'transcribe-zh',
+      mb: 1,
+      modelsMb: 1,
+      pipMb: 1,
+      estimated: true,
+      files: [spec],
+      env: { id: 'zh', dir: 'zh-env', pipPackages: ['funasr==1.2.9'] },
+      dirs: { asr: 'models/funasr/asr', vad: 'models/funasr/vad', punc: 'models/funasr/punc' },
+    }],
+    legacy: { id: 'transcribe-small', dir: 'models/whisper/faster-whisper-small', mb: 1, files: [] },
+  }
+  const sourceDir = join(testDir, 'import-flow-src', 'asr')
+  await mkdir(sourceDir, { recursive: true })
+  await writeFile(join(sourceDir, 'model.pt'), weights)
+  const status = await runEarsInstall({
+    root: installRoot,
+    manifest,
+    items: ['transcribe-zh'],
+    importFrom: { 'transcribe-zh': { asr: sourceDir } },
+    pipImpl: fakePip,
+    fetchImpl: () => { throw new Error('the installer went to the network') },
+  })
+  assert(status.ready['transcribe-zh'] === true, 'the pack is ready with nothing downloaded')
+  assert(status.transcribe.zh.ready === true, 'and it is reported as the accepted engine')
 })
 
 await step('the English model has a domestic mirror, a mirror and the origin', async () => {
