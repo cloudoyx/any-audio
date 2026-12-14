@@ -1,4 +1,5 @@
 import { isToolNameEnabled, readToolSwitches } from './switches.js'
+import { registerEarsTool } from './ears.js'
 import { registerMusicTool } from './music.js'
 import { registerProjectTool } from './project.js'
 import { registerSingTool } from './sing.js'
@@ -16,6 +17,7 @@ export const TOOL_REGISTRARS = [
   ['anyaudio_tts', registerTtsTool, 'tts'],
   ['anyaudio_sfx', registerSfxTool, 'sfx'],
   ['anyaudio_sources', registerSourcesTool, 'sources'],
+  ['anyaudio_ears', registerEarsTool, 'ears'],
   ['anyaudio_project', registerProjectTool, null],
 ]
 
@@ -97,3 +99,4 @@ export { projectToolDefinition } from './project.js'
 export { singToolDefinition } from './sing.js'
 export { sfxToolDefinition } from './sfx.js'
 export { ttsToolDefinition } from './tts.js'
+export { earsToolDefinition } from './ears.js'

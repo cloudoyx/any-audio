@@ -1518,7 +1518,7 @@ await test('a failed config read keeps every tool registered', async () => {
       logger: { info: () => {} },
       tools: { register: (definition) => { registered.add(definition.name); return () => registered.delete(definition.name) } },
     }, () => {})
-    for (const name of ['anyaudio_music', 'anyaudio_sfx', 'anyaudio_tts', 'anyaudio_sing', 'anyaudio_sources', 'anyaudio_project']) {
+    for (const name of ['anyaudio_music', 'anyaudio_sfx', 'anyaudio_tts', 'anyaudio_sing', 'anyaudio_sources', 'anyaudio_ears', 'anyaudio_project']) {
       assert(registered.has(name), `${name} must fail open when config cannot be read`)
     }
     registry.dispose()

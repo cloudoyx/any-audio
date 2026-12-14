@@ -468,8 +468,14 @@ async function probePython(python) {
 
 export const EARS_ITEM_IDS = ['base', 'separate', 'transcribe', 'score']
 
-/** Expand "all" / a single id / a list into a clean, ordered item list. */
-export function normalizeEarsItems(items) {
+/**
+ * Expand "all" / a single id / a list into a clean, ordered item list.
+ *
+ * `withBase` is true for installing (a capability is useless without the
+ * runtime) and false for removal (removing one model must not delete the shared
+ * environment the others still need).
+ */
+export function normalizeEarsItems(items, { withBase = true } = {}) {
   const requested = items === undefined || items === 'all'
     ? [...EARS_ITEM_IDS]
     : Array.isArray(items) ? items : [items]
@@ -484,7 +490,7 @@ export function normalizeEarsItems(items) {
   }
   // A capability needs its base; adding it here is what "one click install the
   // missing parts" means, and it keeps the CLI honest too.
-  if (chosen.size > 0) chosen.add('base')
+  if (withBase && chosen.size > 0) chosen.add('base')
   return EARS_ITEM_IDS.filter((id) => chosen.has(id))
 }
 

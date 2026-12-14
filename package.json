@@ -30,6 +30,9 @@
     "test/ears-install.mjs",
     "test/ears-process.mjs",
     "test/ears-engine.mjs",
+    "test/ears-tool.mjs",
+    "test/ears-routes.mjs",
+    "test/ears-settings.mjs",
     "test/ears_engine.py",
     "test/fixtures/fake-ears-worker.mjs",
     "engine/ears_common.py",
@@ -77,7 +80,7 @@
     "test:client": "node test/client-bundle.mjs",
     "test:settings": "node test/settings.mjs",
     "test:ui": "node test/settings-ui.mjs",
-    "test:ears": "node test/ears-install.mjs && node test/ears-process.mjs && node test/ears-engine.mjs",
+    "test:ears": "node test/ears-install.mjs && node test/ears-process.mjs && node test/ears-engine.mjs && node test/ears-tool.mjs && node test/ears-routes.mjs && node test/ears-settings.mjs",
     "test:vst3": "node test/vst3-catalog.mjs && node test/vst3-presets.mjs && node test/vst3-process.mjs && node test/vst3-mixed.mjs && node test/vst3-source-tiers.mjs && node test/vst3-scan.mjs && node test/vst3-install.mjs",
     "test:codex": "node --test codex/bridge/test/security.test.mjs codex/bridge/test/address.test.mjs codex/mcp/test/workspace.test.mjs codex/mcp/test/switches.test.mjs codex/mcp/test/startup.test.mjs"
   },

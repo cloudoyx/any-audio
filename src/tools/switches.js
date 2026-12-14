@@ -16,8 +16,8 @@
  */
 import { readConfigSync } from '../config.js'
 
-/** Config ids of the five switchable tools, in the order they are listed. */
-export const TOGGLEABLE_TOOL_IDS = ['music', 'sfx', 'tts', 'sing', 'sources']
+/** Config ids of the six switchable tools, in the order they are listed. */
+export const TOGGLEABLE_TOOL_IDS = ['music', 'sfx', 'tts', 'sing', 'sources', 'ears']
 
 /**
  * Tool name → config id. `anyaudio_project` is absent on purpose: the project
@@ -29,6 +29,7 @@ const TOOL_NAME_TO_ID = {
   anyaudio_tts: 'tts',
   anyaudio_sing: 'sing',
   anyaudio_sources: 'sources',
+  anyaudio_ears: 'ears',
 }
 
 /** Whether one config id is switched on. Unknown ids read as on. */

@@ -56,6 +56,12 @@ export const DEFAULTS = {
     device: 'auto',
     idleSec: 60,
   },
+  // Ears: own root, own runtime, own switch. Only preferences live here — what
+  // is installed is read from disk, never recorded in the config.
+  ears: {
+    language: 'auto',
+    threads: 4,
+  },
   music: {
     font: '',
     peakDb: -3,
@@ -87,6 +93,7 @@ export const DEFAULTS = {
 
 const PROVIDERS = ['edge', 'mimo', 'deepseek']
 const UI_LANGUAGES = ['auto', 'zh', 'en']
+const EARS_LANGUAGES = ['auto', 'zh', 'en']
 // The running worker (engine/worker.py) and the tool schema (tools/sing.js) both
 // speak auto/cpu/cuda - not "gpu" - so validation must accept exactly those.
 const SINGING_DEVICES = ['auto', 'cpu', 'cuda']
@@ -96,7 +103,7 @@ const EDGE_VOICES = [
   'en-US-AriaNeural', 'en-US-JennyNeural', 'en-US-GuyNeural',
   'ja-JP-NanamiNeural',
 ]
-const TOOL_IDS = ['music', 'sfx', 'tts', 'sing', 'sources']
+const TOOL_IDS = ['music', 'sfx', 'tts', 'sing', 'sources', 'ears']
 export const TTS_PROVIDER_IDS = PROVIDERS
 export { EDGE_VOICES }
 
@@ -193,6 +200,12 @@ export function normalizeConfig(input) {
   const singingRaw = isPlainObject(raw.singing) ? raw.singing : {}
   const singingDevice = SINGING_DEVICES.includes(singingRaw.device) ? singingRaw.device : DEFAULTS.singing.device
   if (singingRaw.device !== undefined && singingDevice !== singingRaw.device) issues.push(`singing.device "${String(singingRaw.device)}" is unknown; using "${singingDevice}"`)
+
+  const earsRaw = isPlainObject(raw.ears) ? raw.ears : {}
+  const earsLanguage = EARS_LANGUAGES.includes(earsRaw.language) ? earsRaw.language : DEFAULTS.ears.language
+  if (earsRaw.language !== undefined && earsLanguage !== earsRaw.language) {
+    issues.push(`ears.language "${String(earsRaw.language)}" is unknown; using "${earsLanguage}"`)
+  }
 
   const musicRaw = isPlainObject(raw.music) ? raw.music : {}
   const music = {
@@ -317,6 +330,10 @@ export function normalizeConfig(input) {
           : DEFAULTS.singing.voicebank,
         device: singingDevice,
         idleSec: Math.round(clampNumber(singingRaw.idleSec, 0, 3600, DEFAULTS.singing.idleSec)),
+      },
+      ears: {
+        language: earsLanguage,
+        threads: Math.round(clampNumber(earsRaw.threads, 1, 32, DEFAULTS.ears.threads)),
       },
       music,
       vst3: { plugins: vst3Plugins, hidden: vst3Hidden, timbres: vst3Timbres },
