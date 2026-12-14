@@ -12,7 +12,11 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
-const suites = [join(root, 'test', 'ears_engine.py'), join(root, 'test', 'ears_worker.py')]
+const suites = [
+  join(root, 'test', 'ears_engine.py'),
+  join(root, 'test', 'ears_worker.py'),
+  join(root, 'test', 'ears_parity.py'),
+]
 const candidates = [
   process.env.EARS_TEST_PYTHON,
   process.env.ANYAUDIO_EARS_PYTHON,

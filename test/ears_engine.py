@@ -5,6 +5,7 @@ Run directly (`python -X utf8 test/ears_engine.py`) or through
 `node test/ears-engine.mjs`, which finds an interpreter that can import numpy.
 Everything here uses synthetic notes/words on purpose: the model-driven path is
 exercised by the real-sample job, and a test must not need 900 MB of weights.
+The port against the accepted four-song baseline lives in test/ears_parity.py.
 """
 
 from __future__ import annotations
@@ -70,64 +71,88 @@ def span_voiced(rms, t, a, b, floor_db=-50.0):
     return float(np.mean(rms[lo:hi] > 10 ** (floor_db / 20)))
 
 
-@check("a 0.9 s rest splits the melody into two phrases")
-def test_phrase_split_by_long_rest():
-    # Both halves are longer than the 3 s minimum, or the baseline's own rule
-    # would merge them back into one phrase (which the next test covers).
+def words_from(pairs):
+    return [{"text": text, "start": start, "end": end} for text, start, end in pairs]
+
+
+@check("a 0.5 s rest ends a phrase and every note lands in exactly one")
+def test_group_splits_on_a_rest():
     notes = notes_from([(1.0, 1.0, 60), (2.1, 1.0, 62), (3.2, 1.3, 64),
                         (10.0, 1.0, 64), (11.1, 1.0, 65), (12.2, 1.3, 66)])
-    rms, t = envelope_from([(1.0, 4.5), (10.0, 13.5)])
-    phrases, gaps, _snaps = ears_score.segment(notes, [], rms, t, span_median, span_voiced)
-    if len(phrases) != 2:
-        raise AssertionError(f"expected 2 phrases, got {len(phrases)}: {phrases}")
-    if phrases[0]["note_from"] != 0 or phrases[1]["note_to"] != 5:
+    pieces = ears_score.group(notes)
+    if len(pieces) != 2:
+        raise AssertionError(f"expected 2 phrases, got {len(pieces)}")
+    if sum(len(piece) for piece in pieces) != len(notes):
         raise AssertionError("every note must belong to exactly one phrase")
-    if phrases[0]["end"] > phrases[1]["start"]:
+    if pieces[0][-1]["start"] + pieces[0][-1]["dur"] > pieces[1][0]["start"]:
         raise AssertionError("phrases overlap")
 
 
-@check("two short phrases merge instead of leaving unsingable stubs")
-def test_short_phrases_merge():
-    notes = notes_from([(1.0, 0.8, 60), (2.0, 0.8, 62), (10.0, 0.8, 64), (11.0, 0.8, 65)])
-    rms, t = envelope_from([(1.0, 2.8), (10.0, 11.8)])
-    phrases, _gaps, _snaps = ears_score.segment(notes, [], rms, t, span_median, span_voiced)
-    if len(phrases) != 1:
-        raise AssertionError(f"two 1.8 s halves must merge into one phrase, got {len(phrases)}")
+@check("a breath shorter than 0.5 s keeps its notes in one phrase")
+def test_group_keeps_a_short_breath_inside():
+    notes = notes_from([(1.0, 1.0, 60), (2.4, 1.0, 62)])
+    if len(ears_score.group(notes)) != 1:
+        raise AssertionError("a 0.4 s breath is not a phrase boundary")
 
 
-@check("a short gap with sound in it does not become a phrase boundary")
-def test_short_gap_kept_inside_phrase():
-    notes = notes_from([(1.0, 0.5, 60), (1.7, 0.5, 62), (2.3, 0.5, 64)])
-    rms, t = envelope_from([(1.0, 2.8)])
-    phrases, _gaps, _snaps = ears_score.segment(notes, [], rms, t, span_median, span_voiced)
-    if len(phrases) != 1:
-        raise AssertionError(f"expected 1 phrase, got {len(phrases)}")
-
-
-@check("a phrase longer than 14 s is cut at an internal gap")
-def test_long_phrase_split():
-    pairs = []
-    for index in range(30):
-        start = 1.0 + index * 0.6
-        pairs.append((start, 0.5, 60 + index % 5))
+@check("a block longer than 14 s is cut at an internal gap")
+def test_group_cuts_a_long_block():
+    pairs = [(1.0 + index * 0.6, 0.5, 60 + index % 5) for index in range(30)]
     notes = notes_from(pairs)
-    rms, t = envelope_from([(1.0, 19.0)])
-    phrases, _gaps, _snaps = ears_score.segment(notes, [], rms, t, span_median, span_voiced)
-    if len(phrases) < 2:
-        raise AssertionError(f"a 19 s melody must be split, got {len(phrases)}")
-    for phrase in phrases:
-        if phrase["end"] - phrase["start"] > ears_score.MAX_PHRASE + 2.0:
-            raise AssertionError(f"phrase still too long: {phrase}")
+    pieces = ears_score.group(notes)
+    if len(pieces) < 2:
+        raise AssertionError(f"a 17.9 s melody must be cut, got {len(pieces)}")
+    if sum(len(piece) for piece in pieces) != len(notes):
+        raise AssertionError("the cut must not lose or duplicate a note")
+    for piece in pieces:
+        span = piece[-1]["start"] + piece[-1]["dur"] - piece[0]["start"]
+        if span > ears_score.GROUP_MAX_SPAN + 1e-6:
+            raise AssertionError(f"a {span:.2f}s phrase survived the cut")
+
+
+@check("two short blocks stay two phrases instead of being merged")
+def test_group_does_not_merge_short_blocks():
+    # The accepted baseline freezes boundaries before it reads words, so a 1.8 s
+    # phrase stays a 1.8 s phrase: it is not a stub to be glued to its neighbour.
+    notes = notes_from([(1.0, 0.8, 60), (2.0, 0.8, 62), (10.0, 0.8, 64), (11.0, 0.8, 65)])
+    pieces = ears_score.group(notes)
+    if len(pieces) != 2:
+        raise AssertionError(f"expected 2 phrases, got {len(pieces)}")
+
+
+@check("a word goes to the phrase whose span holds its middle")
+def test_assignment_by_middle():
+    notes = notes_from([(1.0, 1.0, 60), (10.0, 1.0, 64)])
+    units = words_from([("a", 1.1, 1.3), ("b", 10.1, 10.3)])
+    phrases = ears_score.phrases_from(notes, units, 20.0)
+    if [unit["text"] for unit in phrases[0]["units"]] != ["a"]:
+        raise AssertionError(f"the first word went elsewhere: {phrases[0]['units']}")
+    if [unit["text"] for unit in phrases[1]["units"]] != ["b"]:
+        raise AssertionError(f"the second word went elsewhere: {phrases[1]['units']}")
+    if abs(phrases[0]["limit"] - phrases[1]["start"]) > 1e-9:
+        raise AssertionError("a phrase is bounded by where the next one starts")
+    if abs(phrases[-1]["limit"] - 20.0) > 1e-9:
+        raise AssertionError("the last phrase is bounded by the song's end")
+
+
+@check("an interlude is never counted into the phrase in front of it")
+def test_interlude_stays_outside_the_phrase():
+    notes = notes_from([(1.0, 1.0, 60), (2.1, 1.0, 62), (10.0, 1.0, 64), (11.1, 1.0, 65)])
+    units = words_from([("a", 1.1, 1.3), ("b", 10.1, 10.3)])
+    _four, review, report = ears_score.build(notes, units, None, 20.0, "en")
+    if report["phrases"] != 2:
+        raise AssertionError(f"expected 2 phrases, got {report['phrases']}")
+    first, second = review
+    if first["end"] > second["start"]:
+        raise AssertionError(f"the 6.9 s interlude reached the earlier phrase: {first}")
+    if abs(first["end"] - 3.1) > 1e-6:
+        raise AssertionError(f"the phrase must end on its last note, not 3.1: {first['end']}")
 
 
 @check("fit labels notes in word order and never invents an attack")
 def test_fit_order_preserving():
     notes = notes_from([(1.0, 0.5, 60), (1.6, 0.5, 62), (2.2, 0.5, 64)])
-    words = [
-        {"text": "a", "start": 1.0, "end": 1.4},
-        {"text": "b", "start": 1.55, "end": 2.0},
-        {"text": "c", "start": 2.2, "end": 2.6},
-    ]
+    words = words_from([("a", 1.0, 1.4), ("b", 1.55, 2.0), ("c", 2.2, 2.6)])
     fitted = ears_score.fit(notes, words, None, 20.0)
     labels = [note[3] for note in fitted["four"]]
     if labels != ["a", "b", "c"]:
@@ -143,10 +168,7 @@ def test_repair_splits_a_merged_note():
     # One 2 s note carrying two syllables: the DP attaches the first and refuses
     # the second (its onset is more than a second away), so repair cuts the note.
     notes = notes_from([(1.0, 2.0, 60)])
-    words = [
-        {"text": "a", "start": 1.0, "end": 1.6},
-        {"text": "b", "start": 2.2, "end": 2.8},
-    ]
+    words = words_from([("a", 1.0, 1.6), ("b", 2.2, 2.8)])
     phrase = {"start": 1.0, "end": 3.0, "notes": notes, "units": words, "limit": 20.0}
     four, unmatched, tail, ops = ears_score.repair(phrase, None)
     lyrics = [note[3] for note in four]
@@ -162,19 +184,59 @@ def test_repair_splits_a_merged_note():
         raise AssertionError("split pieces must not overlap")
 
 
+@check("equal counts reflow in order, with no distance guard of the baseline's own")
+def test_reflow_has_no_added_distance_limit():
+    # Two notes, two words, and the second word was heard three seconds late.
+    # The accepted baseline assigns in order and records the fix; a distance
+    # guard invented on top of it would refuse instead.
+    notes = notes_from([(1.0, 0.5, 60), (1.6, 0.5, 62)])
+    words = words_from([("a", 1.0, 1.4), ("b", 4.0, 4.4)])
+    phrase = {"start": 1.0, "end": 2.1, "notes": notes, "units": words, "limit": 20.0}
+    four, unmatched, _tail, ops = ears_score.repair(phrase, None)
+    if [note[3] for note in four] != ["a", "b"]:
+        raise AssertionError(f"the words must be assigned in order: {four}")
+    if unmatched:
+        raise AssertionError(f"the count matches, so nothing is left over: {unmatched}")
+    if not any(op["how"] == "reflow_notes" for op in ops):
+        raise AssertionError(f"the reflow must be recorded: {ops}")
+
+
+@check("a phrase that starts on an unlabelled note keeps its syllable on the onset")
+def test_preserve_onset_moves_the_syllable_not_the_note():
+    four = [[1.0, 0.5, 60, ""], [1.6, 0.5, 62, "la"], [2.2, 0.5, 64, ""]]
+    ops = []
+    ears_score.preserve_onset(four, ops)
+    if [note[3] for note in four] != ["la", "", ""]:
+        raise AssertionError(f"the syllable must move to the onset: {four}")
+    if four[0][:3] != [1.0, 0.5, 60] or four[1][:3] != [1.6, 0.5, 62]:
+        raise AssertionError("only the lyric moves; the notes stay where they were sung")
+    if not ops or ops[0]["how"] != "onset_shift":
+        raise AssertionError(f"the move must be recorded: {ops}")
+
+
+@check("the raw pass keeps the empty onset and the review pass fills it")
+def test_review_layer_is_the_only_place_the_onset_moves():
+    notes = notes_from([(1.0, 0.5, 60), (1.6, 0.5, 62)])
+    units = words_from([("la", 1.6, 1.9)])
+    raw, _raw_review, _raw_report = ears_score.build(notes, units, None, 20.0, "en", review=False)
+    if [note[3] for note in raw] != ["", "la"]:
+        raise AssertionError(f"the raw pass must not move the lyric: {raw}")
+    reviewed, review_rows, _report = ears_score.build(notes, units, None, 20.0, "en")
+    if [note[3] for note in reviewed] != ["la", ""]:
+        raise AssertionError(f"the review pass must fill the onset: {reviewed}")
+    if review_rows[0]["no_initial_lyric"]:
+        raise AssertionError("after the review the phrase starts on a lyric")
+
+
 @check("the whole score keeps every word it could place and reports the rest")
 def test_build_reports_missing_words():
     notes = notes_from([(1.0, 0.5, 60), (6.0, 0.5, 62)])
-    words = [
-        {"text": "one", "start": 1.0, "end": 1.5},
-        {"text": "two", "start": 3.0, "end": 3.5},
-    ]
-    rms, t = envelope_from([(1.0, 1.6), (6.0, 6.6)])
-    four, review, report = ears_score.build(notes, words, None, 20.0, "en", rms=rms, t=t)
-    # Two 0.5 s blocks would each be a stub, so the 3 s rule merges them into one
-    # phrase; the word between them still has no note of its own.
-    if report["phrases"] != 1:
-        raise AssertionError(f"expected the two short blocks to merge, got {report['phrases']} phrase(s)")
+    units = words_from([("one", 1.0, 1.5), ("two", 3.0, 3.5)])
+    four, review, report = ears_score.build(notes, units, None, 20.0, "en")
+    # The 4.5 s rest ends the phrase, so the second note is its own phrase; the
+    # word sung in the middle of the rest has no note of its own to sit on.
+    if report["phrases"] != 2:
+        raise AssertionError(f"expected 2 phrases, got {report['phrases']}")
     placed = [lyric for _s, _d, _m, lyric in four if lyric]
     if "one" not in placed:
         raise AssertionError(f"the first word must be placed: {placed}")
@@ -184,42 +246,26 @@ def test_build_reports_missing_words():
         raise AssertionError("review entries are part of the score")
 
 
-@check("the score's phrase boundaries obey the 3-14 s rule, not every short rest")
-def test_build_merges_short_blocks():
-    # Three note blocks separated by ordinary breaths: as blocks they are 1.4 s,
-    # 1.4 s and 1.3 s, i.e. three phrases under the 3 s minimum. The score must
-    # merge them into musical phrases instead of handing the person three stubs.
+@check("three short blocks stay three phrases and every word stays on its note")
+def test_build_keeps_short_blocks_apart():
     notes = notes_from([(1.0, 0.6, 60), (1.8, 0.6, 62),
                         (3.0, 0.6, 64), (3.8, 0.6, 65),
                         (5.0, 0.6, 67), (5.7, 0.6, 69)])
-    words = [
-        {"text": "a", "start": 1.0, "end": 1.4},
-        {"text": "b", "start": 3.0, "end": 3.4},
-        {"text": "c", "start": 5.0, "end": 5.4},
-    ]
-    rms, t = envelope_from([(1.0, 2.4), (3.0, 4.4), (5.0, 6.3)])
-    four, review, report = ears_score.build(notes, words, None, 20.0, "en", rms=rms, t=t)
-    for phrase in review:
-        span = phrase["end"] - phrase["start"]
-        if span < ears_score.MIN_PHRASE - 0.5:
-            raise AssertionError(f"a {span:.2f}s phrase reached the score: {phrase}")
-    if report["phrases"] != 1:
-        raise AssertionError(f"the three short blocks belong to one phrase, got {report['phrases']}")
+    units = words_from([("a", 1.0, 1.4), ("b", 3.0, 3.4), ("c", 5.0, 5.4)])
+    four, _review, report = ears_score.build(notes, units, None, 20.0, "en")
+    if report["phrases"] != 3:
+        raise AssertionError(f"the three blocks are three phrases, got {report['phrases']}")
     placed = [lyric for _s, _d, _m, lyric in four if lyric]
     if placed != ["a", "b", "c"]:
         raise AssertionError(f"every word must stay on its note: {placed}")
 
 
-@check("a score without the envelope refuses instead of guessing boundaries")
-def test_build_requires_envelope():
-    notes = notes_from([(1.0, 0.5, 60)])
-    try:
-        ears_score.build(notes, [], None, 20.0, "en")
-    except ValueError as error:
-        if "envelope" not in str(error):
-            raise
-        return
-    raise AssertionError("build must not silently fall back to a different segmentation")
+@check("build reads its boundaries from the note grid, so no envelope is needed")
+def test_build_needs_no_envelope():
+    notes = notes_from([(1.0, 0.5, 60), (6.0, 0.5, 62)])
+    _four, _review, report = ears_score.build(notes, [], None, 20.0, "en")
+    if report["phrases"] != 2:
+        raise AssertionError(f"the 4.5 s rest is a boundary, got {report['phrases']} phrase(s)")
 
 
 @check("a word sung entirely on silence is dropped, never sung")
