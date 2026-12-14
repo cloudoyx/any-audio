@@ -121,19 +121,27 @@ export const singToolDefinition = finalizeTool({
     'score.json/report.json itself, keeps the real phrase boundaries, the original time, pitch and sustains, and inserts the rests the engine needs ' +
     '(without them a whole song is sung as one segment). Do NOT copy the ears notes by hand and do NOT rewrite the song from memory. ' +
     'For small lyric fixes pass lyricEdits [{index, lyric}] (0-based note index in that job\'s score.json); only the lyric changes, the base score is never modified. ' +
+    'Use lyricEdits for review, not for rewriting: every change needs evidence (the transcript, the person\'s lyric line, or the ears report\'s missing/flags), ' +
+    'stays inside that phrase, and changes only the lyric — never pitch, start, duration or sustains, never a note added or removed, and never a guessed character ' +
+    'to make a line look complete. Leave unresolved doubts in the reply. A supplied lyrics string is not automatically the correction. ' +
     'The full score — pitch, start, duration, lyric, voicebank and device — is saved with the material, so the clip bay\'s roll window can edit ' +
     'those exact notes later and re-sing only the affected phrases without touching the original audio. ' +
     'The engine corrects polyphonic characters by reading the whole lyric line (e.g. 银行 → h ang). ' +
-    'When singing a named existing song, look up its real score first (do not invent the melody from memory) and tell the person which song and score source you used, the key/tempo, and where you applied slurs and breaths — so if the result is not to their taste they know it is a score matter, not a plugin limitation. ' +
+    'When singing a named existing song and the person supplied no recording, look up its real score first (do not invent the melody from memory) and tell the person ' +
+    'which song and score source you used, the key/tempo, and where you applied slurs and breaths — so if the result is not to their taste they know it is a score matter, ' +
+    'not a plugin limitation. If the person supplied their own recording of that song, the recording is the performance: keep its sung melody and timing (use the ears ' +
+    'to get the score) and do not replace it with a web score. ' +
     'Regenerating one line is the core strength: sing a four-line song, then only re-run this tool with the 3rd line\'s notes to replace just that line ' +
     '(change the score / voicebank / melody), and use the clip bay\'s split-and-replace to cut the old line and drop in the new — ' +
-    'no need to regenerate the whole song. The first call may take a while (the runtime and voicebank must be installed).',
+    'no need to regenerate the whole song. For a cover, the mix belongs to the project: add the original backing at its original start with the import default gain ' +
+    '(no auto-gain, no fades), keep the sung vocal at that same default gain, and check the render peak instead of normalising twice or adding a fade-out the source does not have. ' +
+    'The first call may take a while (the runtime and voicebank must be installed).',
   parameters: {
     type: 'object',
     properties: {
       notes: {
         type: 'array',
-        description: 'Song notes in four-field form: [startSec, durSec, midi|null, lyric]. startSec and durSec are numbers, midi is an integer or null for a rest, lyric is a string (empty = melisma continuing the previous character). Absolutely positioned in seconds; the tool zeroes each phrase before sending it to the engine. Pass either notes or earsJob, never both.',
+        description: 'Song notes in four-field form: [startSec, durSec, midi|null, lyric]. startSec and durSec are numbers, midi is an integer or null for a rest, lyric is a string (empty = melisma continuing the previous character). Absolutely positioned in seconds; the tool zeroes each phrase before sending it to the engine. For a named song with no recording, write the melody from a real score and say which source; never paste an ears score here — pass earsJob. Pass either notes or earsJob, never both.',
         items: {
           type: 'array',
           items: { oneOf: [{ type: 'number' }, { type: 'string' }, { type: 'null' }] },
@@ -141,11 +149,11 @@ export const singToolDefinition = finalizeTool({
       },
       earsJob: {
         type: 'string',
-        description: 'Name of a finished anyaudio_ears job under <workspace>/.anyaudio/ears/<name> (e.g. "danyuanrenchangjiu"). The tool reads score.json + report.json from that job, keeps every note\'s original start/dur/pitch/sustain, assembles the real phrases with explicit rests, and skips a lyric-less interlude. Mutually exclusive with notes. Only job folder names are accepted (no paths, no ..).',
+        description: 'Name of a finished anyaudio_ears job under <workspace>/.anyaudio/ears/<name> (e.g. "danyuanrenchangjiu"). The tool reads score.json + report.json from that job, keeps every note\'s original start/dur/pitch/sustain, assembles the real phrases with explicit rests, and skips a lyric-less interlude. When the person supplied their own recording, that job\'s score is that performance, not a stand-in. Mutually exclusive with notes. Only job folder names are accepted (no paths, no ..).',
       },
       lyricEdits: {
         type: 'array',
-        description: 'Lyric fixes when earsJob is used: [{index, lyric}] with index = 0-based note index in that job\'s score.json. Only the lyric of that note changes; timing, pitch, sustains and the ears job on disk are untouched. There is no fixed count limit (a Chinese song may need hundreds of homophone fixes), but each note appears at most once and every index must exist. Do not use this to rewrite a whole song.',
+        description: 'Lyric review when earsJob is used: [{index, lyric}] with index = 0-based note index in that job\'s score.json. Only the lyric of that note changes; timing, pitch, sustains and the ears job on disk are untouched. Each change needs evidence from the transcript, the supplied lyric line or the report\'s missing/flags, must stay inside that note\'s phrase, and must not guess a character, add a note or cross a phrase boundary. Unresolved doubts stay as doubts in the reply; a supplied lyrics string is not automatically the correction. There is no fixed count limit (a Chinese song may need many homophone fixes), but each note appears at most once and every index must exist. Do not use this to rewrite a whole song.',
         items: {
           type: 'object',
           properties: {
