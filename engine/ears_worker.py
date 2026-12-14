@@ -273,6 +273,9 @@ def run_job(job, state, started):
         words_path = os.path.join(out_dir, "words.json")
         common.dump_json(words_path, {"language": detected, "words": raw_words})
         ears_resume.write_words_meta(out_dir, analysis, detected, source, len(raw_words))
+        # The score step uses these words directly: they were heard from the
+        # signal this run is analysing, so there is nothing to re-read or verify.
+        words = raw_words
         result["products"]["words"] = words_path
         result["language"] = detected
         result["wordCount"] = len(raw_words)

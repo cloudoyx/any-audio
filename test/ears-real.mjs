@@ -86,6 +86,30 @@ assert(score.notes.every((note) => typeof note.lyric === 'string'), 'lyrics are 
 assert(Array.isArray(report.missing), 'the missing-word list is always an array')
 assert(report.phrases > 0, 'the score is split into phrases')
 
+// The retry contract: a second run in the same job folder must analyse the vocal
+// it already separated, not the original mix. A retry that quietly fell back to
+// the mix is how an interlude becomes false notes.
+const retry = await runEarsJob({
+  input: env.audio,
+  outDir,
+  tasks: ['transcribe', 'score'],
+  python: env.python,
+  uvr: env.uvr,
+  whisper: env.whisper,
+  game: env.game,
+  language: 'auto',
+  workspaceRoot: root,
+  ffmpeg: process.env.EARS_TEST_FFMPEG ?? 'ffmpeg',
+  timeoutMs: 30 * 60 * 1000,
+})
+assert.equal(retry.ok, true)
+assert.equal(retry.analysis?.kind, 'vocal', 'the retry analyses the separated vocal')
+assert.equal(retry.analysis?.reused, true, 'the retry reuses the recorded separation')
+assert.equal(retry.reuse?.separation, 'reused-separation', 'the reuse is reported, not silent')
+assert(!existsSync(join(outDir, 'analysis.wav')), 'the retry never decoded the original mix')
+assert((retry.score?.notes ?? 0) > 0, 'the retry still produces a score')
+assert(!(retry.timings?.separate > 0), 'the retry does not separate again')
+
 // Report the numbers the acceptance decision depends on.
 const summary = {
   seconds,
@@ -101,6 +125,9 @@ const summary = {
   missingWords: report.missing_count,
   flags: report.flags.length,
   repairOps: report.phrases_detail.reduce((total, phrase) => total + (phrase.repair?.length ?? 0), 0),
+  retryReused: retry.analysis?.reused,
+  retryAnalysis: retry.analysis?.kind,
+  retrySeconds: retry.seconds,
   outDir: result.outDir,
 }
 console.log(JSON.stringify(summary, null, 1))

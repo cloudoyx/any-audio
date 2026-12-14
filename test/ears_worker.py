@@ -252,6 +252,7 @@ def test_retry_reuses_the_vocal():
         assert_equal(STORE["separations"], 1, "no second separation ran")
         assert_true(os.path.isfile(os.path.join(parts.out, "score.json")), "the score is written")
         assert_equal(second["reuse"]["separation"], "reused-separation", "the reuse is reported")
+        assert_equal(second["reuse"]["words"], "fresh", "newly transcribed words are not called reused")
         assert_true("timings" in second and "total" in second["timings"], "step times are reported")
 
 
