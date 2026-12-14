@@ -8,6 +8,10 @@
  * 拼接是确定性的样本操作，不调用 ffmpeg，也不需要浏览器：
  * 读原素材的采样率与声道，清零旧分句覆盖的区间，再把新片段写到同一个
  * 起始帧。声库演唱失败会抛错，绝不拿旧声音冒充新结果。
+ *
+ * 连续试听复用同一个唱歌进程：冷启动的运行时与声库加载只付一次，之后
+ * 只付推理；进程按 device/voicebank 自行回收，空闲 60 秒关闭。测试换工厂
+ * 是一条隔离边界，旧进程先退出，新工厂不会复用它。
  */
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { randomBytes } from 'node:crypto'
@@ -17,11 +21,59 @@ import { createSingingProcess } from '../audio/singing-process.js'
 import { projectDir } from './paths.js'
 import { derivePhrases, MIN_NOTE_SEC, ScoreError } from './score.js'
 
-let processFactory = (options) => createSingingProcess(options)
+const defaultProcessFactory = (options) => createSingingProcess(options)
+let processFactory = defaultProcessFactory
 
-/** 测试注入假唱歌进程；生产用真实 M1 进程管理器。 */
+// 连续试听只留一个唱歌进程：预览、应用、下一句改动都复用它。进程自己按
+// device/voicebank 变化回收，空闲 60 秒后关闭；这里不再每渲染一次就重开，
+// 冷启动的模型加载只付一次。串行由进程管理器内部的队列保证。
+let sharedProcess = null
+// 换工厂（只发生在测试里）或显式关闭时，先等旧进程退出再让下一次渲染建新
+// 进程，任何时刻都不会有两个唱歌进程同时在跑。
+let lifecycle = Promise.resolve()
+
+function retire(manager) {
+  if (!manager || typeof manager.stop !== 'function') return lifecycle
+  lifecycle = lifecycle
+    .catch(() => {})
+    .then(() => Promise.resolve().then(() => manager.stop()).catch(() => {}))
+  return lifecycle
+}
+
+/**
+ * 测试注入假唱歌进程；生产用真实 M1 进程管理器。
+ *
+ * 每次调用都会被当作一次隔离边界：上一个工厂留下的进程（哪怕是同一个
+ * 工厂函数）先关闭，下一次渲染重新创建，测试之间不会串用状态。
+ */
 export function setScoreProcessFactory(factory) {
-  processFactory = factory ?? ((options) => createSingingProcess(options))
+  processFactory = factory ?? defaultProcessFactory
+  const previous = sharedProcess
+  sharedProcess = null
+  return retire(previous)
+}
+
+/**
+ * 显式关闭共享进程（插件卸载或测试收尾）。空闲回收是常规路径；这个出口
+ * 给需要立刻释放模型的场合。下一次渲染会重新冷启动。
+ */
+export async function stopScoreProcess() {
+  const current = sharedProcess
+  sharedProcess = null
+  if (!current) {
+    await lifecycle.catch(() => {})
+    return false
+  }
+  retire(current)
+  await lifecycle.catch(() => {})
+  return true
+}
+
+async function managerFor(options) {
+  // A retiring process must be gone before a replacement can start.
+  await lifecycle.catch(() => {})
+  if (!sharedProcess) sharedProcess = processFactory(options)
+  return sharedProcess
 }
 
 function token() {
@@ -65,9 +117,9 @@ export async function renderRegions({
   const dir = projectDir(workspaceRoot, projectId)
   const scratch = join(dir, '.resing', token())
   await mkdir(scratch, { recursive: true })
-  const manager = processFactory({ device, voicebank })
   const rendered = new Map()
   try {
+    const manager = await managerFor({ device, voicebank })
     for (let index = 0; index < todo.length; index++) {
       const region = todo[index]
       const notes = region.notes
@@ -75,10 +127,15 @@ export async function renderRegions({
       const out = join(scratch, `region-${index + 1}.wav`)
       let result
       try {
-        result = await manager.sing({
-          notes, out, maxSeconds,
-          ...(method === 'ears' ? { method: 'ears' } : {}),
-        })
+        result = await manager.sing(
+          {
+            notes, out, maxSeconds,
+            ...(method === 'ears' ? { method: 'ears' } : {}),
+          },
+          // Per-call overrides: the shared process recycles itself when the
+          // person changes device or voicebank, never GPU then CPU in one worker.
+          { device, voicebank },
+        )
       } catch (error) {
         throw new ScoreError(`第 ${region.index + 1} 个改动片段重唱失败：${error.message}`)
       }
@@ -93,7 +150,6 @@ export async function renderRegions({
       })
     }
   } finally {
-    await manager.stop().catch(() => {})
     await rm(scratch, { recursive: true, force: true })
   }
   return regions.map((region) => rendered.get(region.index) ?? null)
