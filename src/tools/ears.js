@@ -17,6 +17,7 @@ import { existsSync } from 'node:fs'
 import { readConfig } from '../config.js'
 import { EARS_TASKS, runEarsJob } from '../audio/ears-process.js'
 import { earsStatus } from '../audio/ears-install.js'
+import { earsJobNameOfDir, loadEarsScore, summarizeEarsScore } from '../audio/ears-score-ref.js'
 import { findFfmpeg, finalizeTool, relativeToWorkspace, textRenderer, workspaceRootOf } from './shared.js'
 
 const TASK_LABEL = {
@@ -51,7 +52,10 @@ export const earsToolDefinition = finalizeTool({
     'Pass "lyrics" when the person already knows the words; it is used when no transcript is available. ' +
     'Everything is local; audio is never uploaded. Products are written under .anyaudio/ears/<job>/ and returned as paths: ' +
     'vocal.wav, backing.wav, words.json, notes.json, score.json (notes as {start,dur,midi,lyric}), singing_notes.json and report.json. ' +
-    'The returned four-field notes are exactly what anyaudio_sing accepts, and the score is what a roll window edits. ' +
+    'When the job is written under the workspace\'s .anyaudio/ears/<job> (the default), the answer carries earsJob plus a compact ' +
+    'per-phrase handoff (note index range per phrase) and no note list: pass earsJob straight to anyaudio_sing instead of copying notes, ' +
+    'and keep lyric fixes to lyricEdits. Copying 277 notes by hand is how a phrase-split score ends up sung as one segment. ' +
+    'The returned four-field notes (legacy/custom outDir only) are exactly what anyaudio_sing accepts, and the score is what a roll window edits. ' +
     'This tool never picks a voicebank, never creates tracks and never changes an existing project — that is the caller\'s decision. ' +
     'If a capability is not installed the error names the item and the settings page; run the tool again after installing it. ' +
     'Accuracy is honest, not promised: report the missing words and flags it returns instead of claiming the lyrics were all placed.',
@@ -119,6 +123,12 @@ export const earsToolDefinition = finalizeTool({
           },
         },
         notesNote: { type: 'string' },
+        earsJob: { type: 'string', description: 'Job folder name to pass to anyaudio_sing as earsJob (present when the job sits under .anyaudio/ears/).' },
+        handoff: {
+          type: ['object', 'null'],
+          description: 'Compact score handoff: note/phrase counts, per-phrase note index ranges, empty phrases and warnings. No full note list.',
+        },
+        warnings: { type: 'array', items: { type: 'string' } },
         installHint: { type: 'string' },
         workspaceRoot: { type: 'string' },
       },
@@ -132,11 +142,20 @@ export const earsToolDefinition = finalizeTool({
       if (value.products?.stems) lines.push(`分轨：${value.products.stems.vocal} / ${value.products.stems.backing}`)
       if (value.products?.words) lines.push(`听写：${value.wordCount ?? 0} 个词 → ${value.products.words}`)
       if (value.products?.score) lines.push(`谱面文件：${value.products.score}`)
-      if (value.missing?.length) {
+      if (value.earsJob) {
+        lines.push(`交接：anyaudio_sing 传 earsJob="${value.earsJob}"，不要手抄 ${value.handoff?.notes ?? 0} 个音`)
+        if (value.handoff?.phrases_detail?.length) {
+          const ranges = value.handoff.phrases_detail.slice(0, 30).map((p) => `${p.index}:${p.from}-${p.to}`)
+          lines.push(`分句与音符下标：${ranges.join('，')}${value.handoff.phrases_detail.length > 30 ? ' …' : ''}`)
+        }
+        for (const warning of value.handoff?.warnings ?? []) lines.push(`注意：${warning}`)
+      }
+      for (const warning of value.warnings ?? []) lines.push(`注意：${warning}`)
+      if (!value.handoff && value.missing?.length) {
         lines.push('需要人耳确认的词（挂不上音）：')
         for (const item of value.missing.slice(0, 8)) lines.push(`- ${item.text} @ ${item.start}s（${item.at}）`)
       }
-      if (value.flags?.length) {
+      if (!value.handoff && value.flags?.length) {
         lines.push('疑点：')
         for (const flag of value.flags.slice(0, 6)) lines.push(`- 第 ${flag.phrase} 句：${flag.kind} ${flag.detail ?? ''}`.trim())
       }
@@ -196,8 +215,28 @@ export const earsToolDefinition = finalizeTool({
 
     const products = result.products ?? {}
     const relative = (path) => (path ? relativeToWorkspace(workspaceRoot, path) : undefined)
+    const warnings = []
+    let handoff = null
+    const jobName = result.outDir ? earsJobNameOfDir(workspaceRoot, result.outDir) : null
+    if (products.score && jobName) {
+      // Read the score back through the same validator anyaudio_sing uses, so a
+      // broken job is reported here instead of failing at singing time.
+      try {
+        const loaded = await loadEarsScore(workspaceRoot, jobName)
+        const summary = summarizeEarsScore(loaded)
+        handoff = {
+          ...summary,
+          scoreFile: relative(summary.scoreFile) ?? summary.scoreFile,
+          reportFile: relative(loaded.reportPath) ?? undefined,
+        }
+      } catch (error) {
+        warnings.push(`耳朵谱面没能建立引用：${error.message}`)
+      }
+    } else if (products.score) {
+      warnings.push('产物目录不在 .anyaudio/ears/ 下，无法生成 earsJob 引用；已按旧方式返回 notes')
+    }
     let singingNotes = []
-    if (products.singingNotes && existsSync(products.singingNotes)) {
+    if (!handoff && products.singingNotes && existsSync(products.singingNotes)) {
       try {
         const { readFile } = await import('node:fs/promises')
         singingNotes = JSON.parse(await readFile(products.singingNotes, 'utf8'))
@@ -231,11 +270,19 @@ export const earsToolDefinition = finalizeTool({
       score: result.score,
       missing: result.missing,
       flags: result.flags,
+      // A handoff reference replaces the note list on purpose: copying a whole
+      // score by hand is what loses the phrase boundaries.
+      earsJob: handoff?.earsJob,
+      handoff,
+      warnings,
       // The four-field notes anyaudio_sing takes, unchanged: [startSec, durSec, midi, lyric].
-      notes: singingNotes,
-      notesNote: products.score
-        ? `谱面文件：${relative(products.score)}；可直接把 notes 传给 anyaudio_sing。`
-        : undefined,
+      // Only filled when no reference can be made (custom outDir outside the workspace ears folder).
+      notes: handoff ? [] : singingNotes,
+      notesNote: handoff
+        ? `交接：anyaudio_sing 传 earsJob="${handoff.earsJob}"（要改词只传 lyricEdits），不要手抄 ${handoff.notes} 个音。`
+        : products.score
+          ? `谱面文件：${relative(products.score)}；可直接把 notes 传给 anyaudio_sing。`
+          : undefined,
       installHint: describeInstall(status).length
         ? `未安装的耳朵组件：${describeInstall(status).join('、')}（设置页 AnyAudio → 耳朵）`
         : undefined,

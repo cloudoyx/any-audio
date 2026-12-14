@@ -32,10 +32,21 @@ anyaudio_ears(input: "D:/work/人声.wav", tasks: ["score"], lyrics: "已经知�
 
 ## 产物怎么接下去
 
-- `singing_notes.json` 是四字段 `[起, 长, 音高, 词]`，**原样**交给 `anyaudio_sing` 的 `notes`；空词表示延续上一个字（延音），不要自己补字。
+- 任务默认写在 `.anyaudio/ears/<任务>/` 下；这种任务的回包给 **`earsJob`** 和一张紧凑分句表（每句的音符下标范围），不给整份音符。
+- 唱整首：`anyaudio_sing(projectId: ..., earsJob: "<回包里的任务名>")`。工具自己读 `score.json`/`report.json`，保留原时间、音高、延音，按真实分句插休止，并跳过没有词的间奏段。
+- **不要手抄音符**，也不要把整首谱按记忆重写：抄一份 277 音的长串正是把 20 句唱成一整段的原因。
+- 只改一两处词：加 `lyricEdits: [{index, lyric}]`，`index` 是该任务 `score.json` 的音符下标（分句表 `from`–`to` 就是范围）。只动歌词，时间、音高、延音和底谱都不动；一次超过 40 处会被拒绝，整首改写要另说清来源。
+- 只有把 `outDir` 指到工作区外时，回包才退回旧方式（直接给 `notes`）；那种目录不能当 `earsJob` 用。
 - `score.json` 是剪辑台/卷帘窗读的谱（`kind: anyaudio-roll-score`），改谱走工程侧，不要在耳朵里改。
 - `stems/vocal.wav` 与 `stems/backing.wav` 是分析中间产物：要放进工程时由 `anyaudio_project` 决定放哪一轨、默认是否静音，耳朵不自动插轨。
 - `report.json` 里有 `missing`（有词无音）与 `boundary_moves`/`boundary_kept`（句界是否因跨词移动）。这些是给人看的疑点。
+
+```
+anyaudio_ears(input: "D:/work/歌.m4a", tasks: ["separate","transcribe","score"])
+→ earsJob: "歌-1734…"（分句表：1:0-18，2:19-23，…）
+anyaudio_sing(projectId: "prj_…", earsJob: "歌-1734…")
+→ 只想把第 3 句一个同音字改掉：anyaudio_sing(projectId: "prj_…", earsJob: "歌-1734…", lyricEdits: [{index: 24, lyric: "时"}])
+```
 
 ## 缺依赖时怎么说
 
@@ -64,4 +75,7 @@ anyaudio_ears(input: "D:/work/人声.wav", tasks: ["score"], lyrics: "已经知�
 
 - 不选声库、不决定混音、不改已有工程；
 - 不为了对齐而编词、改词或补字；
+- 不把整份 `score.json` 抄进对话或参数来"保证完整"；整首交给 `earsJob`，改动只写 `lyricEdits`；
+- 不用音符数、挂上率或句数当质量证明：数够不等于唱得对，缺词和疑点要照实说；
+- 不自行安装/升级/替换依赖来"试一下"；缺什么就按设置页的项报给用户；
 - 不在没有安装的情况下假装跑过；报错原文要带给用户，不要自己翻译成"失败了"。

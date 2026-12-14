@@ -18,6 +18,7 @@
 import { readFile, rm, mkdir } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { parseWav, encodeWav, peakOf, resample, rmsOf, toDb } from '../audio/wav.js'
+import { assembleSingingNotes, loadEarsScore } from '../audio/ears-score-ref.js'
 import { readConfig } from '../config.js'
 import { attachMaterialFile } from '../project/attach.js'
 import { projectDir } from '../project/paths.js'
@@ -116,6 +117,10 @@ export const singToolDefinition = finalizeTool({
     'A dragged syllable (melisma, one character over several notes) is ONE note with the character plus following notes with an empty lyric "" — ' +
     'never write the character on every note. Notes are automatically split at rests into phrases; each phrase is sung on its own and placed ' +
     'back at its original time, so rests stay silent and the material timeline matches the score. This is the only mode (no whole-song-in-one-pass switch). ' +
+    'When the song came from anyaudio_ears, pass earsJob (the job folder name under .anyaudio/ears/) instead of notes: the tool reads that job\'s ' +
+    'score.json/report.json itself, keeps the real phrase boundaries, the original time, pitch and sustains, and inserts the rests the engine needs ' +
+    '(without them a whole song is sung as one segment). Do NOT copy the ears notes by hand and do NOT rewrite the song from memory. ' +
+    'For small lyric fixes pass lyricEdits [{index, lyric}] (0-based note index in that job\'s score.json); only the lyric changes, the base score is never modified. ' +
     'The full score — pitch, start, duration, lyric, voicebank and device — is saved with the material, so the clip bay\'s roll window can edit ' +
     'those exact notes later and re-sing only the affected phrases without touching the original audio. ' +
     'The engine corrects polyphonic characters by reading the whole lyric line (e.g. 银行 → h ang). ' +
@@ -128,10 +133,26 @@ export const singToolDefinition = finalizeTool({
     properties: {
       notes: {
         type: 'array',
-        description: 'Song notes in four-field form: [startSec, durSec, midi|null, lyric]. startSec and durSec are numbers, midi is an integer or null for a rest, lyric is a string (empty = melisma continuing the previous character). Absolutely positioned in seconds; the tool zeroes each phrase before sending it to the engine.',
+        description: 'Song notes in four-field form: [startSec, durSec, midi|null, lyric]. startSec and durSec are numbers, midi is an integer or null for a rest, lyric is a string (empty = melisma continuing the previous character). Absolutely positioned in seconds; the tool zeroes each phrase before sending it to the engine. Pass either notes or earsJob, never both.',
         items: {
           type: 'array',
           items: { oneOf: [{ type: 'number' }, { type: 'string' }, { type: 'null' }] },
+        },
+      },
+      earsJob: {
+        type: 'string',
+        description: 'Name of a finished anyaudio_ears job under <workspace>/.anyaudio/ears/<name> (e.g. "danyuanrenchangjiu"). The tool reads score.json + report.json from that job, keeps every note\'s original start/dur/pitch/sustain, assembles the real phrases with explicit rests, and skips a lyric-less interlude. Mutually exclusive with notes. Only job folder names are accepted (no paths, no ..).',
+      },
+      lyricEdits: {
+        type: 'array',
+        description: 'Small lyric fixes when earsJob is used: [{index, lyric}] with index = 0-based note index in that job\'s score.json. Only the lyric of that note changes; timing, pitch, sustains and the ears job on disk are untouched. Do not use this to rewrite a whole song.',
+        items: {
+          type: 'object',
+          properties: {
+            index: { type: 'integer', description: '0-based note index in the ears job\'s score.json.' },
+            lyric: { type: 'string', description: 'New lyric for that one note (empty string keeps it a sustain).' },
+          },
+          required: ['index', 'lyric'],
         },
       },
       projectId: { type: 'string', description: 'The clip bay project this singing belongs to. Required: run anyaudio_project mode:"create" first when the task has no project yet.' },
@@ -142,7 +163,7 @@ export const singToolDefinition = finalizeTool({
       output: { type: 'string', description: 'Optional extra copy of the sung WAV. The project\'s own copy is always written under the project folder.' },
       maxSeconds: { type: 'number', description: 'Safety cap on total audio length in seconds, default 300.' },
     },
-    required: ['notes', 'projectId'],
+    required: ['projectId'],
   },
   output: {
     schema: {
@@ -162,6 +183,10 @@ export const singToolDefinition = finalizeTool({
           description: 'The score frozen beside the material: notes, phrases, voicebank and device.',
         },
         phrases: { type: 'array', items: { type: 'object', additionalProperties: true } },
+        reference: {
+          type: ['object', 'null'],
+          description: 'When earsJob was used: which job, how many notes/singers were taken, which edits were applied, which phrases were skipped.',
+        },
         durationSec: { type: 'number' },
         sampleRate: { type: 'number' },
         peakDb: { type: 'number' },
@@ -178,10 +203,24 @@ export const singToolDefinition = finalizeTool({
         `${value.phrases?.length ?? 0} phrase(s), device ${value.device ?? '?'}`,
         `Voice track: ${value.attached?.trackName ?? '?'} in project ${value.projectId}`,
       ]
+      if (value.reference) {
+        const ref = value.reference
+        lines.push(
+          `Score reference: ears/${ref.earsJob} → ${ref.sungNotes}/${ref.notes} notes kept, ` +
+          `${ref.phrases} sung phrase(s), ${ref.skippedPhrases} skipped, ${ref.rests} rest(s) inserted`,
+        )
+        if (ref.appliedEdits?.length) {
+          lines.push(`Lyric edits applied: ${ref.appliedEdits.length} (base score untouched)`)
+        }
+      }
       if (value.phrases?.length) {
         lines.push('Phrases:')
         for (const phrase of value.phrases) {
-          lines.push(`- ${phrase.text || '(no lyric)'}: ${phrase.seconds}s, ${phrase.notes} notes`)
+          const range = Number.isInteger(phrase.noteFrom)
+            ? ` [notes ${phrase.noteFrom}–${phrase.noteTo}]`
+            : ''
+          const ordinal = Number.isInteger(phrase.earsPhrase) ? `#${phrase.earsPhrase} ` : ''
+          lines.push(`- ${ordinal}${phrase.text || '(no lyric)'}${range}: ${phrase.seconds}s, ${phrase.notes} notes`)
         }
       }
       for (const warning of value.warnings ?? []) lines.push(`Warning: ${warning}`)
@@ -191,10 +230,44 @@ export const singToolDefinition = finalizeTool({
   async execute(args, exec) {
     const workspaceRoot = await workspaceRootOf(exec)
     const projectId = requireProjectId(args, 'anyaudio_sing')
-    if (!Array.isArray(args.notes) || args.notes.length === 0) {
-      throw new Error('anyaudio_sing needs a non-empty "notes" array of [startSec, durSec, midi|null, lyric]')
+    const earsJob = typeof args.earsJob === 'string' ? args.earsJob.trim() : ''
+    const hasNotes = Array.isArray(args.notes) && args.notes.length > 0
+    if (earsJob && hasNotes) {
+      throw new Error('anyaudio_sing: pass either "notes" or "earsJob", not both — the ears job already holds the score')
     }
-    const notes = args.notes.map((note, index) => parseNote(note, index))
+    if (!earsJob && !hasNotes) {
+      throw new Error('anyaudio_sing needs a non-empty "notes" array of [startSec, durSec, midi|null, lyric], or "earsJob" naming a finished ears job')
+    }
+    if (!earsJob && Array.isArray(args.lyricEdits) && args.lyricEdits.length) {
+      throw new Error('anyaudio_sing: lyricEdits only make sense with earsJob (they address a note index in that job\'s score.json)')
+    }
+    if (earsJob && args.lyricEdits !== undefined && !Array.isArray(args.lyricEdits)) {
+      throw new Error('anyaudio_sing: lyricEdits must be an array of {index, lyric}')
+    }
+
+    let notes
+    let reference = null
+    let warnings = []
+    if (earsJob) {
+      const loaded = await loadEarsScore(workspaceRoot, earsJob)
+      const assembled = assembleSingingNotes(loaded, { edits: args.lyricEdits })
+      notes = assembled.notes.map((note, index) => parseNote(note, index))
+      reference = {
+        earsJob: loaded.earsJob,
+        scoreFile: relativeToWorkspace(workspaceRoot, loaded.scorePath),
+        notes: assembled.stats.notes,
+        sungNotes: assembled.stats.sungNotes,
+        phrases: assembled.stats.sungPhrases,
+        skippedPhrases: assembled.stats.skippedPhrases,
+        rests: assembled.stats.rests,
+        appliedEdits: assembled.applied,
+        skipped: assembled.skipped,
+        phraseRanges: assembled.phrases,
+      }
+      warnings = [...assembled.warnings]
+    } else {
+      notes = args.notes.map((note, index) => parseNote(note, index))
+    }
     const plans = splitPhrasePlans(notes)
     if (plans.length === 0) throw new Error('anyaudio_sing: no sung notes (all notes were rests)')
 
@@ -238,12 +311,14 @@ export const singToolDefinition = finalizeTool({
         const chunk = sr === sampleRate ? mono : resample([mono], sr, sampleRate)[0]
         usedDevice = result.device ?? usedDevice
         chunks.push({ start: plan.start, mono: chunk })
+        const range = reference?.phraseRanges?.find((item) => Math.abs(item.start - plan.start) <= 1e-3) ?? null
         phraseInfo.push({
           index: index + 1,
           startSec: plan.start,
           text: result.text ?? phrase.map((n) => n[3]).filter(Boolean).join(''),
           seconds: result.seconds ?? Number((mono.length / sr).toFixed(3)),
           notes: result.notes ?? phrase.length,
+          ...(range ? { noteFrom: range.from, noteTo: range.to } : {}),
         })
       }
     } finally {
@@ -335,13 +410,14 @@ export const singToolDefinition = finalizeTool({
         device: score.device,
       },
       phrases: phraseInfo,
+      reference,
       durationSec,
       sampleRate,
       peakDb,
       rmsDb,
       device: usedDevice,
       voicebank,
-      warnings: [],
+      warnings,
     }
   },
 })

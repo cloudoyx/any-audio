@@ -111,8 +111,12 @@ await test('a gap between notes also starts a new phrase', () => {
 
 await test('tool definition is discoverable with correct schema', () => {
   assert.equal(singToolDefinition.name, 'anyaudio_sing')
-  assert.deepEqual(singToolDefinition.parameters.required, ['notes', 'projectId'])
+  assert.deepEqual(singToolDefinition.parameters.required, ['projectId'], 'notes or earsJob supplies the melody')
+  assert.equal(singToolDefinition.parameters.properties.notes.type, 'array')
+  assert.equal(singToolDefinition.parameters.properties.earsJob.type, 'string')
+  assert.equal(singToolDefinition.parameters.properties.lyricEdits.type, 'array')
   assert.ok(singToolDefinition.description.includes('startSec, durSec, midi'))
+  assert.ok(singToolDefinition.description.includes('earsJob'))
   assert.ok(singToolDefinition.description.includes('regenerat'))
   assert.equal(typeof singToolDefinition.output.render, 'function')
 })
