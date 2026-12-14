@@ -13,16 +13,22 @@ shutdown。stderr 由调用方继承（不接管道），库的进度日志都�
     worker → 调用方  {"type":"ready","device":"cpu","sampleRate":44100,...}
     调用方 → worker  {"op":"sing","id":1,"notes":[[秒,时长,MIDI|null,歌词],...],
                       "out":"...","maxSeconds":300,"speaker":"..."}
-    worker → 调用方  {"type":"result","id":1,"ok":true,"seconds":...,"notes":...,"leadingRestSec":...}
-                      音频与 seconds 已经扣掉句首为清声母额外补的休止（leadingRestSec），
-                      调用方按谱面时间把这一块放回即可，不要再前移一次。
+    worker → 调用方  {"type":"result","id":1,"ok":true,"seconds":...,"notes":...,
+                       "peakDb":-6.0,"alignSec":1.0,"leadSilenceSec":0.0,...}
+                       音频正好是这一句的谱面长度：第 0 帧就是这一句第一个音的
+                       时间，第一字的发音起点由预测出的音素时长决定（alignSec），
+                       句首没有词的音补等长静音。整句已归到 -6 dBFS 峰值（增益
+                       限幅 ±12 dB），调用方按谱面时间原位摆放，不要再补增益。
     worker → 调用方  {"type":"result","id":1,"ok":false,"kind":"param|infer","error":"..."}
     调用方 → worker  {"op":"shutdown"}
 """
 import json
+import shutil
 import sys
 import traceback
 from pathlib import Path
+
+import numpy as np
 
 # 派生 venv 的 site-packages 必须排在共享运行时之前，否则装进 venv 的显卡版
 # onnxruntime 会被基础运行时的 CPU 版盖住（附录 B.7 第 6 条）。
@@ -39,35 +45,9 @@ _PROTOCOL_OUT = sys.stdout
 sys.stdout = sys.stderr
 
 from score import ScoreConverter  # noqa: E402
+import sing_phrase  # noqa: E402
 
 MIDI_NAMES = ("C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B")
-
-
-def trim_leading_rest(path, sample_rate, seconds):
-    """裁掉引擎在句首额外插入的休止，只删这一段静音，后面的音不动。
-
-    返回 (裁掉的帧数, 裁后时长)。没有要裁的返回 (0, None)。
-    """
-    drop = int(round(max(0.0, float(seconds or 0.0)) * sample_rate))
-    if drop <= 0:
-        return 0, None
-    import wave
-
-    with wave.open(str(path), "rb") as reader:
-        channels = reader.getnchannels()
-        width = reader.getsampwidth()
-        rate = reader.getframerate()
-        total = reader.getnframes()
-        if total <= drop:
-            return 0, None
-        reader.setpos(drop)
-        data = reader.readframes(total - drop)
-    with wave.open(str(path), "wb") as writer:
-        writer.setnchannels(channels)
-        writer.setsampwidth(width)
-        writer.setframerate(rate)
-        writer.writeframes(data)
-    return drop, (total - drop) / float(rate)
 
 
 def send(payload):
@@ -218,51 +198,72 @@ class Singer:
         if not score:
             raise ValueError("缺少 notes：本引擎只接受外部音符，按指定旋律演唱")
         max_seconds = float(task.get("maxSeconds") or 60)
-        ds, notes, text, lang = self.converter.convert(score, max_seconds)
-        leading = float(ds.get("leading_rest_sec") or 0.0)
-        if not notes:
-            raise ValueError("没有可唱的音符：歌词需为声库音素表里查得到读音的汉字")
-        section = DSReader.DSSection(ds)
+        layout = sing_phrase.phrase_layout(score)
+        span = float(layout["end"] - layout["start"])
+        if span > max_seconds + 1e-6:
+            raise ValueError(f"本句 {span:.2f} 秒超过上限 {max_seconds:.0f} 秒")
+
+        dropped = []
+        ds, notes, text, lang = self.converter.convert(
+            sing_phrase.to_ds_score(layout),
+            sing_phrase.PRE_ROLL_SEC + span + 1.0,
+            strict=False,
+            dropped=dropped,
+        )
+        if not any(not note["rest"] for note in notes):
+            raise ValueError("没有可唱的音符：歌词需为声库音素表里查得到读音的汉字或英文词")
 
         out = Path(task["out"])
         out.parent.mkdir(parents=True, exist_ok=True)
         work = out.parent / (out.stem + ".work")
         work.mkdir(parents=True, exist_ok=True)
-        results = self.pred.predict_full_pipeline(
-            ds=section,
-            lang=self._pick_lang(lang),
-            speaker=self._resolve_speaker(task.get("speaker")),
-            key_shift=0,
-            pitch_steps=int(task.get("pitchSteps") or 10),
-            variance_steps=int(task.get("varianceSteps") or 10),
-            acoustic_steps=int(task.get("acousticSteps") or 40),
-            gender=float(task.get("gender") or 0),
-            output_dir=str(work),
-            save_intermediate=False,
-        )
-        produced = Path(results["audio_path"])
-        if not produced.exists():
-            raise RuntimeError(f"声码器没有写出音频：{produced}")
-        import os
-        os.replace(produced, out)
-        trimmed, trimmed_seconds = trim_leading_rest(out, self.sample_rate, leading)
-        if leading > 0:
-            print(f"句首额外休止 {leading:.3f}s，裁掉 {trimmed} 帧", file=sys.stderr)
-        for leftover in work.glob("*.ds"):
-            leftover.unlink(missing_ok=True)
         try:
-            work.rmdir()
-        except OSError:
-            pass
-        seconds = trimmed_seconds if trimmed_seconds is not None else len(results["wav"]) / float(self.sample_rate)
+            results = self.pred.predict_full_pipeline(
+                ds=DSReader.DSSection(ds),
+                lang=self._pick_lang(lang),
+                speaker=self._resolve_speaker(task.get("speaker")),
+                key_shift=0,
+                pitch_steps=int(task.get("pitchSteps") or 10),
+                variance_steps=int(task.get("varianceSteps") or 10),
+                acoustic_steps=int(task.get("acousticSteps") or 40),
+                gender=float(task.get("gender") or 0),
+                output_dir=str(work),
+                save_intermediate=False,
+            )
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+
+        # 第一字的真正起点由预测出的音素时长决定（预卷也算在里面），
+        # 不靠固定前置静音，也不在渲染后整体前移。
+        head = sing_phrase.head_phones(notes)
+        lead = sing_phrase.lead_seconds(notes)
+        onset = sing_phrase.onset_seconds(results["ph_dur"], head)
+        take, placement = sing_phrase.place_take(
+            results["wav"], layout, onset, self.sample_rate, lead_seconds=lead)
+        pcm, peak_db, rms_db, gain_db = sing_phrase.level_take(take)
+        sing_phrase.write_wav(out, pcm, self.sample_rate)
+
+        # 丢字位置从 DS 时间（含预卷）换算回这一句的时间。
+        dropped_words = [
+            {"word": item["word"], "at": round(float(item["at"]) - sing_phrase.PRE_ROLL_SEC, 4)}
+            for item in dropped
+        ]
         return {
-            "seconds": round(seconds, 3),
+            "seconds": round(placement["frames"] / float(self.sample_rate), 3),
             "notes": len(notes),
             "sungChars": len(text),
             "lang": lang,
             "sampleRate": self.sample_rate,
             "text": text,
-            "leadingRestSec": round(leading, 4),
+            "peakDb": peak_db,
+            "rmsDb": rms_db,
+            "gainDb": gain_db,
+            "alignSec": round(placement["cut"] / float(self.sample_rate), 4),
+            "leadSilenceSec": round(lead, 4),
+            "preRollSec": sing_phrase.PRE_ROLL_SEC,
+            "paddedSec": round(placement["paddedFrames"] / float(self.sample_rate), 4),
+            "bridgedTails": len(layout["bridges"]),
+            "droppedWords": dropped_words,
         }
 
 
