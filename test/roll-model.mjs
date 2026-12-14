@@ -10,7 +10,7 @@ import assert from 'node:assert/strict'
 import {
   addNote, canMerge, changedDiff, changedSpan, clipWindow, createEditor, deleteNote, displayPhrases,
   draftKey, isDirty, legatoNote, mergeWithNext, moveNote, neighbours, pitchRange, projectToScore,
-  restoreDraft, scoreForDraft, scoreToProject, splitNote, toSingNotes, updateNote,
+  restoreDraft, rollMentionPayload, scoreForDraft, scoreToProject, splitNote, toSingNotes, updateNote,
 } from '../src/client/clipbay/roll/model.js'
 
 let passed = 0
@@ -177,6 +177,21 @@ test('deleting the last note is allowed and leaves an empty editable draft', () 
   assert.equal(value.notes.length, 0)
   assert.ok(isDirty(value))
   assert.deepEqual(neighbours(value, 'n1'), { prev: null, next: null, index: -1 })
+})
+
+test('the mention payload carries the clip and the selected syllable in project time', () => {
+  const value = editor()
+  const payload = rollMentionPayload(value, 'n2', { trackName: '主唱' })
+  assert.equal(payload.trackId, 'trk_a')
+  assert.equal(payload.itemId, 'itm_a')
+  assert.equal(payload.trackName, '主唱')
+  assert.equal(payload.fromSec, 21, 'n2 starts at 2.0s in the material; clip starts at 20s with inSec 1')
+  assert.equal(payload.toSec, 21.5)
+  assert.equal(payload.selected.id, 'n2')
+  assert.equal(payload.selected.lyric, '二')
+  assert.equal(payload.lyrics, '一二三')
+  assert.equal(payload.notes.length, 3)
+  assert.ok(!('send' in payload), 'the payload is data for a draft, never an outgoing message')
 })
 
 console.log(`\n${passed}/${passed + failed} passed`)

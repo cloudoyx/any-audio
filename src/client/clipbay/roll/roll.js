@@ -23,7 +23,7 @@ import * as rollApi from './api.js'
 import {
   MIN_NOTE_SEC, addNote, canMerge, changedDiff, changedSpan, clipWindow, createEditor, deleteNote,
   displayPhrases, draftKey, isDirty, legatoNote, mergeWithNext, moveNote, noteById,
-  pitchRange, projectToScore, resizeNote, restoreDraft, scoreForDraft, scoreToProject,
+  pitchRange, projectToScore, resizeNote, restoreDraft, rollMentionPayload, scoreForDraft, scoreToProject,
   splitNote, updateNote,
 } from './model.js'
 import {
@@ -204,6 +204,7 @@ export function SingRoll({
   item,
   update,
   applyMaterial,
+  onMentionPayload,
   refreshMaterials,
   onClose,
   embedded = false,
@@ -1024,6 +1025,22 @@ export function SingRoll({
     showNotice(tr('已放弃未应用的修改', 'Discarded the unapplied edits'))
   }, [stopPlaying, root, projectId, item?.id, loadScore, showNotice])
 
+  /**
+   * 把当前片段/所选音放进对话草稿。只交给宿主的输入框，绝不发送。
+   */
+  const addToChat = useCallback(() => {
+    const current = editorRef.current
+    if (!current) return
+    const payload = rollMentionPayload(current, selectionRef.current, { trackName })
+    if (!payload) return
+    if (typeof onMentionPayload !== 'function') {
+      showNotice(tr('当前宿主没有提供添加到对话的入口', 'This host does not provide add-to-chat'))
+      return
+    }
+    onMentionPayload(payload)
+    showNotice(tr('已加入对话草稿，不会自动发送', 'Added to the chat draft; nothing was sent'))
+  }, [onMentionPayload, trackName, showNotice])
+
   const importScoreFile = useCallback(async (file) => {
     if (!file) return
     setImportBusy(true)
@@ -1124,6 +1141,10 @@ export function SingRoll({
         onClick: redo, disabled: futureRef.current.length === 0,
         title: tr('重做 (Ctrl+Y)', 'Redo (Ctrl+Y)'),
       }, tr('重做', 'Redo')) : null,
+      editable ? h(Btn, {
+        onClick: addToChat,
+        title: tr('把所选音和歌词时间加入对话草稿（不发送）', 'Add the selected note, lyrics and times to the chat draft (not sent)'),
+      }, tr('添加到对话', 'Add to chat')) : null,
       editable ? h(Btn, {
         onClick: discardChanges, disabled: !dirty,
         title: tr('回到已应用的声音和谱', 'Return to the applied take and score'),

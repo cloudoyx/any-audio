@@ -80,6 +80,7 @@ test('explicit targets from the hook are honoured', () => {
 
 test('opening from the hook turns the context into roll props', () => {
   const edits = []
+  const mentioned = []
   const context = {
     root: 'C:\\Workspace',
     projectId: 'prj_probe',
@@ -89,6 +90,7 @@ test('opening from the hook turns the context into roll props', () => {
     selection: { trackId: track.id, itemId: 'itm_b' },
     transport: { positionSec: 0 },
     onEdit: (request) => edits.push(request),
+    onMentionPayload: (payload) => mentioned.push(payload),
     targets: [
       { itemId: 'itm_a', materialId: 'mat_sing', startSec: 0, inSec: 0, outSec: 5 },
       { itemId: 'itm_b', materialId: 'mat_sing', startSec: 10, inSec: 0, outSec: 5 },
@@ -98,6 +100,7 @@ test('opening from the hook turns the context into roll props', () => {
   assert.equal(props.trackId, 'trk_sing')
   assert.equal(props.trackName, '主唱')
   assert.equal(props.item.id, 'itm_b')
+  assert.equal(typeof props.onMentionPayload, 'function', 'add-to-chat is forwarded to the overlay')
   assert.equal(props.embedded, undefined, 'the host decides embedded')
   props.applyMaterial('mat_new', { label: '新唱' })
   assert.deepEqual(edits, [{

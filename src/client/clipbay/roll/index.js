@@ -24,13 +24,12 @@
  */
 import { h } from '../../ui.js'
 import * as rollApi from './api.js'
-import { scoreToProject } from './model.js'
 import { tr } from '../copy.js'
 
 export { SingRoll } from './roll.js'
 export {
   createEditor, restoreDraft, isDirty, changedDiff, changedSpan, toSingNotes,
-  scoreForDraft, draftKey, scoreToProject, projectToScore, pitchRange,
+  scoreForDraft, draftKey, scoreToProject, projectToScore, pitchRange, rollMentionPayload,
 } from './model.js'
 
 /** 这段素材是不是演唱：入口按素材判断，不看轨道分类（旧《小星星》被归为 tts）。 */
@@ -84,29 +83,5 @@ export async function unappliedRollDrafts(root, projectId) {
     return Object.values(data?.drafts ?? {})
   } catch {
     return []
-  }
-}
-
-/**
- * 「添加到对话」的附加信息：轨道、片段、工程时间范围、所选音和歌词。
- * 沿用原有交互，不新增一种消息类型。
- */
-export function rollMentionPayload(editor, noteId = null, { trackName = '' } = {}) {
-  if (!editor) return null
-  const note = noteId ? editor.notes.find((entry) => entry.id === noteId) ?? null : null
-  const fromSec = note ? note.start : 0
-  const toSec = note ? note.start + note.dur : editor.durationSec
-  return {
-    trackId: editor.trackId,
-    trackName,
-    itemId: editor.itemId,
-    materialId: editor.materialId,
-    fromSec: scoreToProject(editor, fromSec),
-    toSec: scoreToProject(editor, toSec),
-    lyrics: editor.notes.map((entry) => entry.lyric).join(''),
-    notes: editor.notes.map((entry) => ({
-      id: entry.id, start: entry.start, dur: entry.dur, midi: entry.midi, lyric: entry.lyric,
-    })),
-    selected: note ? { ...note } : null,
   }
 }

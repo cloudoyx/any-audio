@@ -419,3 +419,27 @@ export function draftKey(editor) {
     device: editor.device,
   })
 }
+
+/**
+ * 「添加到对话」要携带的东西：轨道、片段、工程时间范围、所选音和歌词。
+ * 只组装数据，不发送；调用方把它交给宿主的输入框草稿。
+ */
+export function rollMentionPayload(editor, noteId = null, { trackName = '' } = {}) {
+  if (!editor) return null
+  const note = noteId ? editor.notes.find((entry) => entry.id === noteId) ?? null : null
+  const fromSec = note ? note.start : 0
+  const toSec = note ? note.start + note.dur : editor.durationSec
+  return {
+    trackId: editor.trackId,
+    trackName,
+    itemId: editor.itemId,
+    materialId: editor.materialId,
+    fromSec: scoreToProject(editor, fromSec),
+    toSec: scoreToProject(editor, toSec),
+    lyrics: editor.notes.map((entry) => entry.lyric).join(''),
+    notes: editor.notes.map((entry) => ({
+      id: entry.id, start: entry.start, dur: entry.dur, midi: entry.midi, lyric: entry.lyric,
+    })),
+    selected: note ? { ...note } : null,
+  }
+}

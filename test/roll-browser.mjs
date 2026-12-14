@@ -160,6 +160,7 @@ const bundle = await build({
         trackName: '主唱',
         item: fixtureProject.tracks[0].items[0],
         update,
+        onMentionPayload: (payload) => { window.__mentioned = payload },
         refreshMaterials: async () => {},
         onClose: (value) => { window.__closed = value || { closed: true } },
         embedded: true,
@@ -329,6 +330,21 @@ try {
     assert.ok(contrast(metrics.overlayColor, metrics.overlayBg) >= 4.5, `overlay text contrast ${contrast(metrics.overlayColor, metrics.overlayBg)}`)
     assert.ok(contrast(metrics.buttonColor, metrics.overlayBg) >= 4.5, `button contrast ${contrast(metrics.buttonColor, metrics.overlayBg)}`)
     assert.ok(contrast(metrics.inputColor, metrics.overlayBg) >= 4.5, `input contrast ${contrast(metrics.inputColor, metrics.overlayBg)}`)
+  })
+
+  await test('add to chat fills a draft payload and never sends it', async () => {
+    await page.getByRole('button', { name: '添加到对话', exact: true }).click()
+    await page.waitForFunction(() => window.__mentioned, null, { timeout: 3000 })
+    const payload = await page.evaluate(() => window.__mentioned)
+    assert.equal(payload.trackId, 'trk_sing')
+    assert.equal(payload.trackName, '主唱')
+    assert.equal(payload.itemId, 'itm_1')
+    assert.equal(payload.selected.id, 'n1')
+    assert.equal(payload.selected.lyric, '啊')
+    assert.equal(payload.fromSec, 11, 'project time, not material time')
+    assert.equal(payload.toSec, 12)
+    assert.ok(payload.lyrics.includes('啊哦呀'))
+    assert.equal(requests.filter((entry) => /send|message/i.test(entry.suffix)).length, 0, 'nothing was sent')
   })
 
   await test('piano mode plays without a voicebank', async () => {
@@ -501,7 +517,7 @@ try {
     await english.addScriptTag({ content: "window.__ROLL_LANG = 'en'" })
     await english.addScriptTag({ content: script })
     await english.getByText('3 notes').waitFor({ timeout: 5000 })
-    for (const label of ['Current take', 'Piano', 'Modified take', 'Apply changes', 'Undo', 'Redo']) {
+    for (const label of ['Current take', 'Piano', 'Modified take', 'Apply changes', 'Undo', 'Redo', 'Add to chat']) {
       assert.ok(await english.getByRole('button', { name: label, exact: true }).count(), `missing English button: ${label}`)
     }
     assert.ok(await english.getByText('With accompaniment', { exact: true }).count(), 'missing English accompaniment label')

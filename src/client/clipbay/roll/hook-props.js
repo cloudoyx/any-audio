@@ -81,6 +81,7 @@ export function rollPropsFromOpen(context, { onClose } = {}) {
     applyMaterial: (materialId, { label } = {}) => context.onEdit?.(
       clipMaterialEdit({ trackId, itemId: item.id, materialId, label }),
     ),
+    onMentionPayload: context.onMentionPayload,
     refreshMaterials: context.refreshMaterials,
     onClose,
   }
