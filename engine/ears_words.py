@@ -1,0 +1,146 @@
+# -*- coding: utf-8 -*-
+"""Speech-to-text with one multilingual Whisper for every language.
+
+The accepted baseline transcribed English with Whisper and Chinese with FunASR.
+The product uses faster-whisper small for both on purpose: one engine, one
+model, one download, and no second toolkit to keep in step. Chinese comes back
+as one token per character most of the time; a token covering several characters
+is split evenly onto its characters, which is what the lyric units need.
+
+Timing is the weak part of every ASR: word borders are coarser than note borders.
+Nothing here hides that — the score report lists every word that found no note.
+"""
+
+from __future__ import annotations
+
+import re
+
+PUNCT = "，。、；：？！“”‘’《》（）()[]{}.,;:?!\"'·…—"
+CONTRACTIONS = {
+    "dont": "Don't", "ive": "I've", "im": "I'm", "id": "I'd", "ill": "I'll",
+    "youd": "you'd", "youll": "you'll", "youre": "you're", "youve": "you've",
+    "theres": "there's", "thats": "that's", "whats": "what's", "theyre": "they're",
+    "theyve": "they've", "weve": "we've", "cant": "can't", "didnt": "didn't",
+    "doesnt": "doesn't", "isnt": "isn't", "arent": "aren't", "wouldnt": "wouldn't",
+    "shouldnt": "shouldn't", "hes": "he's", "shes": "she's", "lets": "let's",
+}
+CASE_SENSITIVE = {"ill", "id", "lets"}
+WORD_GATE_DB = -60.0
+HAN = re.compile(r"[\u4e00-\u9fff]")
+
+
+def is_zh(text):
+    return bool(HAN.search(str(text or "")))
+
+
+def load_model(model_dir, threads=4):
+    from faster_whisper import WhisperModel
+
+    return WhisperModel(str(model_dir), device="cpu", compute_type="int8",
+                        cpu_threads=int(threads))
+
+
+def transcribe(model, wav_path, language=None, beam_size=5):
+    """-> (words [{start,end,text,seg_start,seg_text}], detected language)."""
+    lang = None if language in (None, "", "auto") else str(language)
+    segments, info = model.transcribe(
+        str(wav_path),
+        language=lang,
+        beam_size=beam_size,
+        word_timestamps=True,
+        vad_filter=False,
+        condition_on_previous_text=False,
+    )
+    words = []
+    for segment in segments:
+        for word in segment.words or []:
+            text = (word.word or "").strip()
+            if not text:
+                continue
+            words.append({
+                "start": round(float(word.start), 3),
+                "end": round(float(word.end), 3),
+                "text_raw": text,
+                "seg_start": round(float(segment.start), 3),
+                "seg_text": (segment.text or "").strip(),
+            })
+    words.sort(key=lambda word: (word["start"], word["end"]))
+    detected = getattr(info, "language", None) or lang or "unknown"
+    return words, detected
+
+
+def clean_text(value):
+    return "".join(ch for ch in str(value) if ch not in PUNCT).strip()
+
+
+def to_simplified(text):
+    """Whisper often answers in Traditional Chinese; a zh-CN voicebank is not
+    the place to discover that. zhconv is a small pure-python table (no model);
+    when it is absent the text is left as transcribed rather than guessed."""
+    if not HAN.search(str(text or "")):
+        return text
+    try:
+        import zhconv
+    except Exception:
+        return text
+    return zhconv.convert(str(text), "zh-cn")
+
+
+def read_units(words, lang, rms, t, song_dur, span_median):
+    """ASR words -> timed lyric units, with everything dropped recorded.
+
+    Rules (the baseline's, unchanged):
+      text  = punctuation removed; English contractions restored to the spelling
+              a voice bank can read (only where the case makes it unambiguous);
+      gate  = a word whose span is at or below -60 dB is a hallucination on
+              silence: dropped and counted, never silently sung.
+    """
+    units, dropped = [], []
+    for word in words:
+        text = clean_text(word["text_raw"])
+        record = {
+            "text_raw": word["text_raw"], "text": text,
+            "start": round(float(word["start"]), 3), "end": round(float(word["end"]), 3),
+            "seg_start": round(float(word.get("seg_start", 0.0)), 2),
+            "seg_text": word.get("seg_text", ""),
+        }
+        if not text:
+            dropped.append({**record, "why": "punctuation, not a lyric"})
+            continue
+        if lang == "en" or not is_zh(text):
+            key = text.lower()
+            if key in CONTRACTIONS and (key not in CASE_SENSITIVE or text[:1].isupper()):
+                record["text"] = CONTRACTIONS[key]
+                record["normalized"] = True
+        else:
+            simplified = to_simplified(text)
+            if simplified != text:
+                record["text_raw_simplified"] = True
+            record["text"] = simplified
+        if record["end"] - record["start"] < 0.02 or record["start"] >= song_dur:
+            dropped.append({**record, "why": "invalid time or past the end"})
+            continue
+        level = span_median(rms, t, record["start"], min(record["end"], song_dur))
+        record["level_db"] = round(level, 1)
+        if level <= WORD_GATE_DB:
+            dropped.append({**record, "why": "word on silence (gate)"})
+            continue
+        units.append(record)
+    units.sort(key=lambda unit: (unit["start"], unit["end"]))
+    return units, dropped
+
+
+def split_units_by_char(units):
+    """Chinese units with several characters become one unit per character."""
+    out = []
+    for unit in units:
+        text = unit["text"]
+        if is_zh(text) and len(text) > 1:
+            step = (unit["end"] - unit["start"]) / len(text)
+            for index, char in enumerate(text):
+                out.append({**unit, "text": char, "start": round(unit["start"] + index * step, 3),
+                            "end": round(unit["start"] + (index + 1) * step, 3)})
+        else:
+            out.append(unit)
+    out.sort(key=lambda unit: (unit["start"], unit["end"]))
+    return out

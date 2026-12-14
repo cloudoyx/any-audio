@@ -1,0 +1,194 @@
+// Ears job transport: job JSON in, result JSON out, named failures.
+// A fake worker stands in for the Python one so this runs with no models.
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { EarsError, runEarsJob } from '../src/audio/ears-process.js'
+
+const root = dirname(dirname(fileURLToPath(import.meta.url)))
+const testDir = join(root, '.anyaudio', 'test-ears-process')
+const fixture = join(root, 'test', 'fixtures', 'fake-ears-worker.mjs')
+
+let passed = 0
+let failed = 0
+function assert(condition, message) {
+  if (!condition) throw new Error(message)
+}
+async function step(name, fn) {
+  try {
+    await fn()
+    passed++
+    console.log(`ok   ${name}`)
+  } catch (error) {
+    failed++
+    console.log(`FAIL ${name}\n     ${error?.stack ?? error}`)
+  }
+}
+
+function inject(extra = {}) {
+  return {
+    command: process.execPath,
+    args: [fixture],
+    workspaceRoot: root,
+    uvr: fixture,
+    whisper: fixture,
+    game: fixture,
+    ffmpeg: 'ffmpeg',
+    ...extra,
+  }
+}
+
+await rm(testDir, { recursive: true, force: true })
+await mkdir(testDir, { recursive: true })
+const source = join(testDir, 'input.wav')
+await writeFile(source, Buffer.from('RIFF-not-really-a-wav'))
+
+await step('a job is written, run and read back', async () => {
+  const result = await runEarsJob(inject({
+    input: source,
+    outDir: join(testDir, 'job-1'),
+    tasks: ['transcribe'],
+    language: 'zh',
+  }))
+  assert(result.ok, 'the result is returned')
+  assert(result.wordCount === 3, 'the fake worker answered')
+  const job = JSON.parse(await readFile(join(testDir, 'job-1', 'job.json'), 'utf8'))
+  assert(job.input === source, 'the absolute input is in the job')
+  assert(job.language === 'zh', 'the language is passed through')
+  assert(job.tasks.length === 1 && job.tasks[0] === 'transcribe', 'only the requested task runs')
+  assert(job.whisper === fixture && job.game === fixture && job.uvr === fixture, 'model paths are handed over')
+  assert(typeof job.resultPath === 'string' && job.resultPath.endsWith('result.json'), 'result path is explicit')
+})
+
+await step('a relative input resolves against the workspace', async () => {
+  const result = await runEarsJob(inject({
+    input: '.anyaudio/test-ears-process/input.wav',
+    outDir: join(testDir, 'job-2'),
+    tasks: ['separate'],
+  }))
+  assert(result.ok, 'relative input works')
+})
+
+await step('a missing input is reported before anything runs', async () => {
+  let error = null
+  try {
+    await runEarsJob(inject({ input: join(testDir, 'nope.wav'), outDir: join(testDir, 'job-3'), tasks: ['score'] }))
+  } catch (caught) {
+    error = caught
+  }
+  assert(error instanceof EarsError, 'a typed error')
+  assert(error.code === 'INPUT_NOT_FOUND', `expected INPUT_NOT_FOUND, got ${error.code}`)
+})
+
+await step('a missing capability names the install item', async () => {
+  let error = null
+  try {
+    await runEarsJob(inject({
+      input: source,
+      outDir: join(testDir, 'job-4'),
+      tasks: ['score'],
+      game: join(testDir, 'missing-game'),
+    }))
+  } catch (caught) {
+    error = caught
+  }
+  assert(error && error.code === 'MISSING_COMPONENT', `expected MISSING_COMPONENT, got ${error?.code}`)
+  assert(error.component === 'score', 'the component is named')
+  assert(/Settings/.test(error.message), 'the message says where to install it')
+})
+
+await step('a missing runtime names the settings path too', async () => {
+  let error = null
+  try {
+    await runEarsJob({
+      input: source,
+      outDir: join(testDir, 'job-5'),
+      tasks: ['separate'],
+      python: join(testDir, 'no-python.exe'),
+      uvr: fixture, whisper: fixture, game: fixture,
+      workspaceRoot: root,
+    })
+  } catch (caught) {
+    error = caught
+  }
+  assert(error && error.code === 'ENV_MISSING', `expected ENV_MISSING, got ${error?.code}`)
+  assert(error.component === 'base', 'the base environment is the missing part')
+})
+
+await step('an unreadable result is reported with the worker output', async () => {
+  const dir = join(testDir, 'job-7')
+  // A worker that exits 0 without writing a result.
+  const silent = join(testDir, 'silent-worker.mjs')
+  await writeFile(silent, 'process.exit(0)\n', 'utf8')
+  let error = null
+  try {
+    await runEarsJob({
+      command: process.execPath,
+      args: [silent],
+      workspaceRoot: root,
+      input: source,
+      outDir: dir,
+      tasks: ['transcribe'],
+      uvr: fixture, whisper: fixture, game: fixture,
+    })
+  } catch (caught) {
+    error = caught
+  }
+  assert(error && error.code === 'NO_RESULT', `expected NO_RESULT, got ${error?.code}`)
+})
+
+await step('a failing worker keeps its code and message', async () => {
+  const dir = join(testDir, 'job-8')
+  await mkdir(dir, { recursive: true })
+  const failing = join(testDir, 'failing-worker.mjs')
+  await writeFile(failing, `
+import { readFile, writeFile } from 'node:fs/promises'
+const i = process.argv.indexOf('--request')
+const job = JSON.parse(await readFile(process.argv[i + 1], 'utf8'))
+await writeFile(job.resultPath, JSON.stringify({ ok: false, code: 'MISSING_COMPONENT', error: 'the score model is not installed', component: 'score' }))
+process.exit(1)
+`, 'utf8')
+  let error = null
+  try {
+    await runEarsJob({
+      command: process.execPath,
+      args: [failing],
+      workspaceRoot: root,
+      input: source,
+      outDir: dir,
+      tasks: ['score'],
+      uvr: fixture, whisper: fixture, game: fixture,
+    })
+  } catch (caught) {
+    error = caught
+  }
+  assert(error && error.code === 'MISSING_COMPONENT', `expected the worker's code, got ${error?.code}`)
+  assert(error.component === 'score' && /Settings/.test(error.message), 'the hint survives')
+})
+
+await step('a timed-out job is killed instead of waiting forever', async () => {
+  const stuck = join(testDir, 'stuck-worker.mjs')
+  await writeFile(stuck, 'setTimeout(() => {}, 60000)\n', 'utf8')
+  let error = null
+  const started = Date.now()
+  try {
+    await runEarsJob({
+      command: process.execPath,
+      args: [stuck],
+      workspaceRoot: root,
+      input: source,
+      outDir: join(testDir, 'job-9'),
+      tasks: ['transcribe'],
+      uvr: fixture, whisper: fixture, game: fixture,
+      timeoutMs: 1500,
+    })
+  } catch (caught) {
+    error = caught
+  }
+  assert(error && error.code === 'TIMEOUT', `expected TIMEOUT, got ${error?.code}`)
+  assert(Date.now() - started < 20000, 'the timeout actually ends the wait')
+})
+
+await rm(testDir, { recursive: true, force: true })
+console.log(`\n${passed} passed, ${failed} failed`)
+if (failed > 0) process.exit(1)
