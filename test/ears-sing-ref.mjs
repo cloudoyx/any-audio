@@ -26,6 +26,8 @@ import {
   assembleSingingNotes, earsJobNameOfDir, loadEarsScore, summarizeEarsScore,
 } from '../src/audio/ears-score-ref.js'
 import { createProject } from '../src/project/store.js'
+import { projectDir } from '../src/project/paths.js'
+import { readScoreFile } from '../src/project/score.js'
 import { setSingingProcessFactory, singToolDefinition } from '../src/tools/sing.js'
 import { earsToolDefinition, setEarsJobRunner } from '../src/tools/ears.js'
 
@@ -90,7 +92,7 @@ const scoreHash = await sha(join(jobDir, 'score.json'))
 let calls = []
 setSingingProcessFactory(() => ({
   async sing(task) {
-    calls.push({ notes: task.notes, out: task.out })
+    calls.push({ notes: task.notes, out: task.out, method: task.method })
     const seconds = task.notes.reduce((sum, note) => sum + note[1], 0) + 0.3
     const frames = Math.max(1, Math.round(seconds * 44100))
     const channel = new Float32Array(frames)
@@ -248,6 +250,24 @@ await test('anyaudio_sing takes earsJob + lyricEdits and sings the real phrases'
   assert(result.warnings.some((w) => /第 2 句句首没有词/.test(w)))
   assert.equal(await sha(join(jobDir, 'score.json')), scoreHash, 'singing never rewrites the ears job')
   assert(JSON.stringify(result).length < 40000, 'sing result stays free of the note table')
+  assert.equal(calls[0].method, 'ears', 'an ear-sourced take asks for the accepted singing method')
+  const saved = await readScoreFile(projectDir(workspace, project.id), result.attached.materialId)
+  assert.equal(saved.method, 'ears', 'the saved score remembers it is ear-sourced')
+})
+
+await test('a direct notes take keeps the original singing method and records it', async () => {
+  calls = []
+  const project = await createProject(workspace, { name: 'sing-direct' })
+  const result = await singToolDefinition.execute({
+    projectId: project.id,
+    notes: [[0, 0.5, 60, '长'], [0.5, 0.5, 62, '亭'], [1, 0.5, 64, '外']],
+  }, exec)
+  assert.equal(result.ok, true)
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].method, undefined, 'direct singing never asks for the accepted method')
+  const saved = await readScoreFile(projectDir(workspace, project.id), result.attached.materialId)
+  assert.equal(saved.method, 'direct')
+  assert.equal(saved.notes.length, 3)
 })
 
 await test('notes and earsJob are mutually exclusive, and one is required', async () => {
