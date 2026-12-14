@@ -35,7 +35,7 @@ anyaudio_ears(input: "D:/work/人声.wav", tasks: ["score"], lyrics: "已经知�
 - 任务默认写在 `.anyaudio/ears/<任务>/` 下；这种任务的回包给 **`earsJob`** 和一张紧凑分句表（每句的音符下标范围），不给整份音符。
 - 唱整首：`anyaudio_sing(projectId: ..., earsJob: "<回包里的任务名>")`。工具自己读 `score.json`/`report.json`，保留原时间、音高、延音，按真实分句插休止，并跳过没有词的间奏段。
 - **不要手抄音符**，也不要把整首谱按记忆重写：抄一份 277 音的长串正是把 20 句唱成一整段的原因。
-- 只改一两处词：加 `lyricEdits: [{index, lyric}]`，`index` 是该任务 `score.json` 的音符下标（分句表 `from`–`to` 就是范围）。只动歌词，时间、音高、延音和底谱都不动；一次超过 40 处会被拒绝，整首改写要另说清来源。
+- 改词：加 `lyricEdits: [{index, lyric}]`，`index` 是该任务 `score.json` 的音符下标（分句表 `from`–`to` 就是范围）。只动歌词，时间、音高、延音和底谱都不动；中文整首可能有一两百处同音字，**不设处数上限**，但每个音符只能改一次、下标必须真实。不要借它重写整首，整首改写要另说清来源。
 - 只有把 `outDir` 指到工作区外时，回包才退回旧方式（直接给 `notes`）；那种目录不能当 `earsJob` 用。
 - `score.json` 是剪辑台/卷帘窗读的谱（`kind: anyaudio-roll-score`），改谱走工程侧，不要在耳朵里改。
 - `stems/vocal.wav` 与 `stems/backing.wav` 是分析中间产物：要放进工程时由 `anyaudio_project` 决定放哪一轨、默认是否静音，耳朵不自动插轨。

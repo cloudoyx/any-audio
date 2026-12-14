@@ -145,7 +145,7 @@ export const singToolDefinition = finalizeTool({
       },
       lyricEdits: {
         type: 'array',
-        description: 'Small lyric fixes when earsJob is used: [{index, lyric}] with index = 0-based note index in that job\'s score.json. Only the lyric of that note changes; timing, pitch, sustains and the ears job on disk are untouched. Do not use this to rewrite a whole song.',
+        description: 'Lyric fixes when earsJob is used: [{index, lyric}] with index = 0-based note index in that job\'s score.json. Only the lyric of that note changes; timing, pitch, sustains and the ears job on disk are untouched. There is no fixed count limit (a Chinese song may need hundreds of homophone fixes), but each note appears at most once and every index must exist. Do not use this to rewrite a whole song.',
         items: {
           type: 'object',
           properties: {

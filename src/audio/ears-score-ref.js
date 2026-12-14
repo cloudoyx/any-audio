@@ -20,7 +20,6 @@ export const MAX_JOB_NAME = 120
 export const MAX_SCORE_BYTES = 32 * 1024 * 1024
 export const MAX_NOTES = 20000
 export const MAX_LYRIC_LENGTH = 64
-export const MAX_LYRIC_EDITS = 40
 const EPS = 1e-6
 const SPLIT_MARKER_SEC = 0.001
 
@@ -278,7 +277,7 @@ function readLyricEdit(raw, index, count) {
 }
 
 /**
- * 按分句组装 anyaudio_sing 的输入，并应用少量按音符下标的歌词修改。
+ * 按分句组装 anyaudio_sing 的输入，并应用按音符下标的歌词修改。
  *
  * - 每句之间插入真实长度的休止（重叠或相接时用 1 毫秒分句标记），否则引擎
  *   看不到句界；休止只切分、不发声，也不进冻结谱。
@@ -288,13 +287,17 @@ function readLyricEdit(raw, index, count) {
  */
 export function assembleSingingNotes(loaded, options = {}) {
   const edits = Array.isArray(options.edits) ? options.edits : []
-  if (edits.length > MAX_LYRIC_EDITS) {
-    throw new Error(`一次最多改 ${MAX_LYRIC_EDITS} 处歌词；整首改写请用 notes 并说明来源`)
-  }
   const notes = loaded.notes.map((note) => ({ ...note }))
   const applied = []
+  const seen = new Set()
   for (let i = 0; i < edits.length; i++) {
     const edit = readLyricEdit(edits[i], i, notes.length)
+    // Each note may be rewritten once: two edits on one note would make the
+    // result depend on array order rather than on the score.
+    if (seen.has(edit.index)) {
+      throw new Error(`lyricEdits[${i}].index ${edit.index} 重复：每个音符只能改一次`)
+    }
+    seen.add(edit.index)
     const before = notes[edit.index].lyric
     notes[edit.index].lyric = edit.lyric
     if (before !== edit.lyric) applied.push({ index: edit.index, before, after: edit.lyric })

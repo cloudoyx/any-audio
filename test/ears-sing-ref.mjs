@@ -184,8 +184,10 @@ await test('bad lyric edits are refused, not silently ignored', async () => {
   const loaded = await loadEarsScore(workspace, JOB)
   assert.throws(() => assembleSingingNotes(loaded, { edits: [{ index: 99, lyric: 'x' }] }), /index/)
   assert.throws(() => assembleSingingNotes(loaded, { edits: [{ index: 1, lyric: 3 }] }), /lyric/)
-  const many = Array.from({ length: 41 }, (_, i) => ({ index: i % 7, lyric: 'a' }))
-  assert.throws(() => assembleSingingNotes(loaded, { edits: many }), /40/)
+  assert.throws(
+    () => assembleSingingNotes(loaded, { edits: [{ index: 1, lyric: 'a' }, { index: 1, lyric: 'b' }] }),
+    /重复/,
+  )
 })
 
 await test('the handoff summary is compact: one line per phrase, no note table', async () => {
@@ -209,6 +211,18 @@ await test('a big synthetic score still hands back a small summary', async () =>
   const summary = summarizeEarsScore(loaded)
   assert.equal(summary.phrases_detail.length, 60)
   assert(JSON.stringify(summary).length < 8000, `summary too big: ${JSON.stringify(summary).length}`)
+})
+
+await test('a whole song worth of homophone fixes is accepted (no 40-edit cap)', async () => {
+  const bigHash = await sha(join(earsRoot, 'job-big', 'score.json'))
+  const loaded = await loadEarsScore(workspace, 'job-big')
+  // 整首中文歌可能有一两百处同音字要改；下标必须真实、每个只改一次。
+  const edits = Array.from({ length: 120 }, (_, i) => ({ index: i * 3, lyric: i % 2 ? '时' : '是' }))
+  const assembled = assembleSingingNotes(loaded, { edits })
+  assert.equal(assembled.applied.length, 120, 'every valid edit is applied')
+  assert.equal(assembled.notes.length, 1200 + assembled.stats.rests, 'no note added or removed')
+  assert.equal(assembled.stats.sungNotes, 1200)
+  assert.equal(await sha(join(earsRoot, 'job-big', 'score.json')), bigHash, 'the base score is still untouched')
 })
 
 await test('anyaudio_sing takes earsJob + lyricEdits and sings the real phrases', async () => {
