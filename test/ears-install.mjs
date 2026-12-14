@@ -1177,6 +1177,42 @@ await step('a whole language pack can be satisfied from local folders, with no n
   assert(status.transcribe.zh.ready === true, 'and it is reported as the accepted engine')
 })
 
+await step('a finished base environment is not reinstalled for one more capability', async () => {
+  const installRoot = await preparedRoot('base-skip')
+  const weights = Buffer.from('uvr-tiny-weights')
+  const mirror = await serveFiles(new Map([['uvr.onnx', weights]]))
+  const manifest = {
+    runtime: { file: 'cpython-test.tar.gz', bytes: 1, sha256: null, urls: [], estimated: true },
+    base: { id: 'base', mb: 1, runtimeMb: 1, pipMb: 0, estimated: true },
+    components: [{
+      id: 'separate',
+      mb: 1,
+      files: [{
+        path: 'models/uvr/UVR-MDX-NET-Voc_FT.onnx',
+        bytes: weights.length,
+        sha256: sha(weights),
+        urls: [`${mirror.url}/uvr.onnx`],
+      }],
+    }],
+    legacy: { id: 'transcribe-small', dir: 'models/whisper/faster-whisper-small', mb: 1, files: [] },
+  }
+  let pipCalls = 0
+  try {
+    const status = await runEarsInstall({
+      root: installRoot,
+      manifest,
+      items: ['separate'],
+      pipImpl: async () => { pipCalls++ },
+      probe: false,
+    })
+    assert(pipCalls === 0, `the base wheels were reinstalled ${pipCalls} time(s)`)
+    assert(status.ready.separate === true, 'the new capability is ready')
+    assert(existsSync(join(installRoot, 'deps.ok')), 'the deps marker survives')
+  } finally {
+    await mirror.close()
+  }
+})
+
 await step('the English model has a domestic mirror, a mirror and the origin', async () => {
   const manifest = defaultManifest()
   const files = manifest.components.find((component) => component.id === 'transcribe').files

@@ -136,8 +136,10 @@ export const ZH_PIP_SPECS = [
   'funasr==1.2.9',
 ]
 // Download estimate for those wheels (CPU torch dominates). It is an estimate
-// on purpose: the exact bytes come from the index when the install runs.
-const ZH_ENV_MB = 430
+// on purpose: the exact bytes come from the index when the install runs. A real
+// install on 2026-12-14 pulled 366 MB for 67 packages; 370 keeps that honest
+// without pretending the index cannot change.
+const ZH_ENV_MB = 370
 
 /** The CPython build everything below runs on; the same redistributable
  *  archive the singing runtime uses, unpacked into this root's own runtime/. */
@@ -1319,7 +1321,13 @@ export async function runEarsInstall(options = {}) {
     }
 
     ctx.phase = 'pip'
-    if (options.pipImpl && !options.pipSources) {
+    // A finished environment is not rebuilt: installing one more capability must
+    // not re-download five wheels that are already importable. The marker is
+    // written only after that import succeeded, so it is the honest test.
+    const baseDepsReady = existsSync(join(root, 'deps.ok'))
+    if (baseDepsReady) {
+      note('python packages already installed, skipping')
+    } else if (options.pipImpl && !options.pipSources) {
       await options.pipImpl(python, { ...ctx, pipIndex: PIP_INDEX })
     } else if (!options.skipPip) {
       const order = await rankPipSources(ctx)
@@ -1346,7 +1354,7 @@ export async function runEarsInstall(options = {}) {
       }
       ctx.pipSource = chosen.id
     }
-    if (!options.skipPip || options.pipImpl) {
+    if ((!options.skipPip || options.pipImpl) && !baseDepsReady) {
       await writeFile(join(root, 'deps.ok'), `${new Date().toISOString()}\n`, 'utf8')
     }
   }
