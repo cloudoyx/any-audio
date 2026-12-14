@@ -77,18 +77,51 @@ function describeInstall(status) {
   return missing
 }
 
+const ENGINE_LABEL = {
+  'funasr-seaco-paraformer-zh': '中文听写（FunASR）',
+  'faster-whisper-medium': '英文听写（Whisper Medium）',
+  'faster-whisper-small': '兼容小模型（Whisper small）',
+}
+
 /**
- * The one thing the status answer must never hide: a compatibility model is not
- * the accepted one. Chinese is read by FunASR and English by Whisper medium in
- * the accepted configuration; when neither is installed, small may still do the
- * work, and the answer says so instead of reporting the ears as ready.
+ * What actually read this job's words, straight from the worker.
+ *
+ * Install status is deliberately not consulted: an installed model says
+ * nothing about which one ran, and a job that ran no dictation (or whose old
+ * transcript carries no engine record) must not claim either. `reused` comes
+ * from the worker's word-reuse state, so "carried over" and "just read" are
+ * never conflated.
  */
-function transcribeWarning(status) {
-  const transcribe = status?.transcribe
-  if (!transcribe) return ''
-  if (transcribe.en?.ready || transcribe.zh?.ready) return ''
-  if (!transcribe.legacy?.installed) return ''
-  return '听写目前只有兼容小模型（Whisper small）：它不是达标配置（中文应为 FunASR，英文应为 Whisper Medium）'
+function transcribeSummary(result) {
+  const info = result?.transcribe
+  if (!info || typeof info !== 'object' || !info.engine) return null
+  const legacySmall = info.compliant === false || info.engine === 'faster-whisper-small'
+  const wordsState = result?.reuse?.words
+  const reused = typeof wordsState === 'string'
+    && !['fresh', 'estimated', 'absent', 'none', 'stale'].includes(wordsState)
+  const language = info.language === 'zh' || info.language === 'en' ? info.language : null
+  const label = ENGINE_LABEL[info.engine] ?? String(info.engine)
+  const item = language === 'zh'
+    ? '中文听写（FunASR）'
+    : language === 'en'
+      ? '英文听写（Whisper Medium）'
+      : '对应语言的听写（中文 FunASR / 英文 Whisper Medium）'
+  const message = legacySmall
+    ? reused
+      ? `这次沿用的听写来自兼容小模型（Whisper small），不是正式配置；要更准请到设置页 AnyAudio → 耳朵 装「${item}」后重跑听写。`
+      : `这次听写用的是兼容小模型（Whisper small），不是正式配置；要更准请到设置页 AnyAudio → 耳朵 装「${item}」。`
+    : undefined
+  return {
+    engine: String(info.engine),
+    label,
+    language,
+    accepted: !legacySmall,
+    legacySmall,
+    reused,
+    reusedLegacy: legacySmall && reused,
+    ...(info.note ? { note: String(info.note) } : {}),
+    ...(message ? { message } : {}),
+  }
 }
 
 /**
@@ -211,6 +244,8 @@ export const earsToolDefinition = finalizeTool({
     'For a named song with no recording, look up its real score before singing instead of inventing the melody. ' +
     'The returned four-field notes (legacy/custom outDir only) are exactly what anyaudio_sing accepts, and the score is what a roll window edits. ' +
     'Every answer says which signal was actually analysed (the separated vocal or the original mix), whether that vocal was reused, and how long each step took. ' +
+    'It also reports the engine that actually read the words (FunASR, Whisper Medium, or the old compatibility small), whether that dictation was carried over from the job, ' +
+    'and — only when the old small ran — a plain Chinese hint to install that language\'s dictation. ' +
     'The job folder comes back as retry.outDir: pass it back as outDir to retry the same task without separating again and to confirm which vocal the score came from; ' +
     'a retry that omits it starts a new job. A retry whose stored vocal no longer matches the audio is refused (SEPARATION_STALE) instead of quietly analysing the mix; ' +
     'the failure names the folder to retry in and what to run. ' +
@@ -277,6 +312,24 @@ export const earsToolDefinition = finalizeTool({
         durationSec: { oneOf: [{ type: 'number' }, { type: 'null' }] },
         sampleRate: { type: 'number' },
         language: { oneOf: [{ type: 'string' }, { type: 'null' }] },
+        transcribe: {
+          type: 'object',
+          description:
+            'The engine that actually produced this job\'s words, taken from the run itself: engine id, label, language, accepted/legacySmall, ' +
+            'reused/reusedLegacy, and (only for the old small) a ready Chinese hint. Absent when no dictation ran and no stored engine record exists; ' +
+            'never inferred from install state.',
+          properties: {
+            engine: { type: 'string' },
+            label: { type: 'string' },
+            language: { oneOf: [{ type: 'string' }, { type: 'null' }] },
+            accepted: { type: 'boolean' },
+            legacySmall: { type: 'boolean' },
+            reused: { type: 'boolean' },
+            reusedLegacy: { type: 'boolean' },
+            note: { type: 'string' },
+            message: { type: 'string' },
+          },
+        },
         wordCount: { oneOf: [{ type: 'number' }, { type: 'null' }] },
         seconds: { type: 'number' },
         products: { type: 'object', additionalProperties: true },
@@ -341,6 +394,10 @@ export const earsToolDefinition = finalizeTool({
       if (value.analysis) {
         const how = value.analysis.reused ? '（复用已有分轨）' : value.analysis.kind === 'vocal' ? '（本次分离）' : ''
         lines.push(`分析来源：${value.analysis.label}${how}`)
+      }
+      if (value.transcribe) {
+        lines.push(`听写引擎：${value.transcribe.label}${value.transcribe.reused ? '（沿用本任务已有听写）' : '（本次听写）'}`)
+        if (value.transcribe.message) lines.push(value.transcribe.message)
       }
       if (value.timings) {
         const spent = timingLine(value.timings)
@@ -508,6 +565,9 @@ export const earsToolDefinition = finalizeTool({
       durationSec: result.durationSec,
       sampleRate: result.sampleRate,
       language: result.language ?? language,
+      // Only the run's own record: no entry means no dictation ran (or the
+      // stored transcript predates the engine marker), never a guess.
+      transcribe: transcribeSummary(result) ?? undefined,
       wordCount: result.wordCount,
       seconds: result.seconds,
       products: {
@@ -542,14 +602,9 @@ export const earsToolDefinition = finalizeTool({
         : products.score
           ? `谱面文件：${relative(products.score)}；可直接把 notes 传给 anyaudio_sing。`
           : undefined,
-      installHint: (() => {
-        const missing = describeInstall(status)
-        const warning = transcribeWarning(status)
-        const parts = []
-        if (missing.length) parts.push(`未安装的耳朵组件：${missing.join('、')}（设置页 AnyAudio → 耳朵）`)
-        if (warning) parts.push(warning)
-        return parts.length ? parts.join('；') : undefined
-      })(),
+      installHint: describeInstall(status).length
+        ? `未安装的耳朵组件：${describeInstall(status).join('、')}（设置页 AnyAudio → 耳朵）`
+        : undefined,
       workspaceRoot,
     }
   },
@@ -560,7 +615,7 @@ export function registerEarsTool(ctx) {
 }
 
 export const __earsToolTest = {
-  describeInstall, transcribeWarning, jobDirFor, timingLine, failureMessage, SEPARATION_REASON,
+  describeInstall, transcribeSummary, jobDirFor, timingLine, failureMessage, SEPARATION_REASON,
 }
 
 export { TASK_LABEL }

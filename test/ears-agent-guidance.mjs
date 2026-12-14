@@ -98,6 +98,18 @@ await test('ears description names the accepted engine per language', () => {
   assert.match(language, /first half-minute/i, 'auto explains how the language is decided')
 })
 
+await test('the reply promises the engine from the run, never install state', () => {
+  assert.match(earsText, /engine that actually read the words/i)
+  assert.match(earsText, /only when the old small ran/i)
+  const field = earsToolDefinition.output.schema.properties.transcribe
+  assert(field, 'the transcribe field is described')
+  assert.match(field.description, /actually produced this job's words/i)
+  assert.match(field.description, /never inferred from install state/i)
+  assert.equal(field.properties.legacySmall.type, 'boolean')
+  assert.equal(field.properties.reused.type, 'boolean')
+  assert.equal(field.properties.reusedLegacy.type, 'boolean')
+})
+
 await test('ears description carries the review handoff contract', () => {
   assert.match(earsText, /earsJob/i, 'the job is referenced, not copied')
   assert.match(earsText, /review evidence/i, 'the handoff is evidence, not a certificate')

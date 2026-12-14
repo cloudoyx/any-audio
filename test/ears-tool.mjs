@@ -318,7 +318,7 @@ await step('the base environment is called 耳朵基础环境', () => {
   )
 })
 
-await step('the two dictation languages are named apart, and small is never passed off as accepted', () => {
+await step('the two dictation languages are named apart', () => {
   const labels = __earsToolTest.describeInstall({
     base: { installed: true },
     components: [
@@ -327,18 +327,68 @@ await step('the two dictation languages are named apart, and small is never pass
     ],
   })
   assert.deepEqual(labels, ['英文听写（Whisper Medium）', '中文听写（FunASR）'], 'one item per language')
-  // A machine that only has the compatibility model must not look ready.
-  const warning = __earsToolTest.transcribeWarning({
-    transcribe: {
-      en: { ready: false },
-      zh: { ready: false },
-      legacy: { installed: true },
-      compliant: false,
-    },
+})
+
+await step('the engine that ran is reported, and an accepted dictation stays quiet', async () => {
+  setEarsJobRunner(async () => fakeResult({
+    transcribe: { engine: 'funasr-seaco-paraformer-zh', language: 'zh', compliant: true, note: '' },
+    reuse: { separation: 'none', words: 'fresh' },
+  }))
+  const value = await definition.execute({ input, tasks: ['transcribe'] }, exec)
+  assert.equal(value.transcribe.engine, 'funasr-seaco-paraformer-zh')
+  assert.equal(value.transcribe.label, '中文听写（FunASR）')
+  assert.equal(value.transcribe.accepted, true)
+  assert.equal(value.transcribe.legacySmall, false)
+  assert.equal(value.transcribe.reused, false)
+  assert.equal(value.transcribe.message, undefined, 'the accepted engine needs no install hint')
+  const text = renderText(value)
+  assert.match(text, /听写引擎：中文听写（FunASR）（本次听写）/, text)
+  assert.doesNotMatch(text, /兼容小模型/, 'no legacy hint for an accepted run')
+})
+
+await step('a legacy small dictation is named from the run, fresh or reused', async () => {
+  const fresh = __earsToolTest.transcribeSummary({
+    transcribe: { engine: 'faster-whisper-small', language: 'zh', compliant: false, note: '' },
+    reuse: { words: 'fresh' },
   })
-  assert(/兼容小模型/.test(warning) && /不是达标配置/.test(warning), `the warning names the difference: ${warning}`)
-  assert.equal(__earsToolTest.transcribeWarning({ transcribe: { en: { ready: true }, zh: { ready: false }, legacy: { installed: true } } }), '',
-    'an accepted engine installed is enough to stay quiet')
+  assert.equal(fresh.legacySmall, true)
+  assert.equal(fresh.accepted, false)
+  assert.equal(fresh.reused, false)
+  assert.equal(fresh.reusedLegacy, false)
+  assert.match(fresh.message, /兼容小模型/)
+  assert.match(fresh.message, /中文听写（FunASR）/)
+
+  const reused = __earsToolTest.transcribeSummary({
+    transcribe: { engine: 'faster-whisper-small', language: 'en', compliant: false, note: '' },
+    reuse: { words: 'verified' },
+  })
+  assert.equal(reused.reused, true)
+  assert.equal(reused.reusedLegacy, true)
+  assert.match(reused.message, /沿用/)
+  assert.match(reused.message, /英文听写（Whisper Medium）/)
+
+  setEarsJobRunner(async () => fakeResult({
+    transcribe: { engine: 'faster-whisper-small', language: 'zh', compliant: false, note: '' },
+    reuse: { separation: 'none', words: 'fresh' },
+  }))
+  const value = await definition.execute({ input, tasks: ['transcribe'] }, exec)
+  assert.match(value.transcribe.message, /设置页 AnyAudio → 耳朵/)
+  assert.match(renderText(value), /听写引擎：兼容小模型（Whisper small）（本次听写）/)
+})
+
+await step('no dictation or no engine marker is never reported as a model', async () => {
+  setEarsJobRunner(async () => fakeResult({
+    tasks: ['separate'],
+    transcribe: undefined,
+    score: undefined,
+    reuse: { separation: 'fresh-separation', words: 'none' },
+  }))
+  const value = await definition.execute({ input, tasks: ['separate'] }, exec)
+  assert.equal(value.transcribe, undefined, 'a stems-only run says nothing about dictation')
+  assert.doesNotMatch(renderText(value), /听写引擎：/, 'the render invents no engine')
+  assert.doesNotMatch(String(value.installHint ?? ''), /兼容小模型/, 'install status is not used to claim what ran')
+  assert.equal(__earsToolTest.transcribeSummary({ transcribe: { compliant: false } }), null, 'no engine id means no claim')
+  assert.equal(__earsToolTest.transcribeSummary({}), null, 'no transcribe record means no claim')
 })
 
 await rm(testDir, { recursive: true, force: true })
