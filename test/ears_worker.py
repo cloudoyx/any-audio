@@ -43,7 +43,7 @@ import ears_worker  # noqa: E402
 SR = common.SR
 RESULTS = []
 STORE = {"separations": 0, "sessions": 0, "whisper_loads": 0, "transcribes": 0,
-         "game_loads": 0, "covers": 0, "transcribe_fails": False}
+         "game_loads": 0, "covers": 0, "transcribe_fails": False, "transcript": None}
 DEFAULT_WORDS = [
     {"start": 0.4, "end": 0.8, "text_raw": "la", "seg_start": 0.0, "seg_text": "la"},
     {"start": 1.0, "end": 1.4, "text_raw": "li", "seg_start": 0.0, "seg_text": "la li"},
@@ -72,7 +72,12 @@ def check(name):
 
 def reset():
     for key in STORE:
-        STORE[key] = False if key == "transcribe_fails" else 0
+        if key == "transcribe_fails":
+            STORE[key] = False
+        elif key == "transcript":
+            STORE[key] = None
+        else:
+            STORE[key] = 0
 
 
 def assert_true(value, message):
@@ -137,7 +142,8 @@ def fake_transcribe(model, samples, rate=SR, language=None, beam_size=5):
     if STORE["transcribe_fails"]:
         raise RuntimeError("stub transcription crashed")
     STORE["transcribes"] += 1
-    return [dict(word) for word in DEFAULT_WORDS], "en"
+    words = DEFAULT_WORDS if STORE["transcript"] is None else STORE["transcript"]
+    return [dict(word) for word in words], "en"
 
 
 class FakeGameModel:
@@ -381,6 +387,16 @@ def test_plain_job_analyses_the_mix():
         assert_true(not os.path.isfile(record_path(parts)), "no separation record is invented")
         assert_equal(os.path.basename(result["products"]["analysis"]), "analysis.wav",
                      "the analysis product is the decoded mix")
+
+
+@check("an empty transcript still falls back to the supplied lyrics")
+def test_empty_transcript_uses_lyrics():
+    with workspace() as parts:
+        STORE["transcript"] = []
+        result = ears_worker.run(job(parts, ["separate", "transcribe", "score"], lyrics="一二三"))
+        assert_equal(result["ok"], True, "the job succeeds with the lyric sheet")
+        assert_equal(result["reuse"]["words"], "estimated", "the fallback timing is labelled")
+        assert_true(os.path.isfile(os.path.join(parts.out, "score.json")), "a score is written")
 
 
 @check("an older job folder is adopted from its stems instead of being re-separated")

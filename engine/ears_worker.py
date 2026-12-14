@@ -291,26 +291,30 @@ def run_job(job, state, started):
         import ears_score
         import ears_words
 
+        document = None
+        words_state = None
+        detail = ""
         if words is None:
             document, words_state, detail = ears_resume.read_words(out_dir, analysis)
             if document is not None:
                 words = document.get("words") or []
                 state["reuse"]["words"] = words_state
                 result["language"] = document.get("language", language)
-            if not words and job.get("lyrics"):
-                # A known lyric sheet without timings: split it onto the notes
-                # that exist, and say in the report that the timing is estimated.
-                words = estimated_words(str(job["lyrics"]), mono, duration, language)
-                state["reuse"]["words"] = "estimated"
-                result["language"] = language
-            if not words:
-                if words_state == "stale":
-                    return stopped("STALE_WORDS",
-                                   f"{detail}; rerun transcribe instead of attaching old words",
-                                   "score", {"reason": words_state})
-                return stopped("NO_WORDS", "no lyrics or transcript to attach to the notes", "score")
-            if document is not None and words_state != "verified":
-                result["wordsVerified"] = False
+        if not words and job.get("lyrics"):
+            # A known lyric sheet without timings (or a transcript that found no
+            # words): split it onto the notes that exist, and say in the report
+            # that the timing is estimated.
+            words = estimated_words(str(job["lyrics"]), mono, duration, language)
+            state["reuse"]["words"] = "estimated"
+            result["language"] = language
+        if not words:
+            if words_state == "stale":
+                return stopped("STALE_WORDS",
+                               f"{detail}; rerun transcribe instead of attaching old words",
+                               "score", {"reason": words_state})
+            return stopped("NO_WORDS", "no lyrics or transcript to attach to the notes", "score")
+        if document is not None and words_state != "verified":
+            result["wordsVerified"] = False
 
         lang = result.get("language") or language
         lang = "zh" if lang in ("zh",) else "en" if lang in ("en",) else None
