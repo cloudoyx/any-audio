@@ -170,7 +170,7 @@ def cover(model, y, win=WIN, hop=HOP):
         out.append(dict(note))
 
     notes = [
-        {"start": round(n["onset"], 3), "dur": round(n["dur"], 3), "midi": n["midi"],
+        {"start": round(n["onset"], 3), "dur": round(n["dur"], 3), "midi": round(n["midi"]),
          "raw_pitch": n["midi"]}
         for n in out
         if n["dur"] >= MIN_NOTE
