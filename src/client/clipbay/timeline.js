@@ -112,7 +112,7 @@ function Ruler({ scale, durationSec, onSeek }) {
   }, marks)
 }
 
-function Clip({ item, track, peaks, scale, height, selected, preview, audible = true, onPointerDown, onSelect }) {
+function Clip({ item, track, peaks, scale, height, selected, preview, audible = true, onPointerDown, onSelect, onOpen }) {
   const lengthSec = itemLengthSec(item)
   const dragging = preview && preview.itemId === item.id && preview.trackId === track.id
   const offset = dragging ? preview.deltaSec * scale : 0
@@ -132,6 +132,11 @@ function Clip({ item, track, peaks, scale, height, selected, preview, audible = 
   return h('div', {
     onPointerDown,
     onClick: (event) => { event.stopPropagation(); onSelect() },
+    // A single click only selects. The right column stays as it is — someone
+    // working with the column collapsed asked not to have it jump open on every
+    // click — and a double click is the deliberate way in (方案 §3: 「收起后单击不
+    // 主动展开，双击或点属性才打开」).
+    onDoubleClick: (event) => { event.stopPropagation(); onOpen?.() },
     style: {
       position: 'absolute',
       left,
@@ -267,7 +272,7 @@ function TrackHead({ track, active, audible = true, height, headWidth = HEAD_WID
   )
 }
 
-function TrackRow({ track, peaksById, scale, active, headWidth, audible = true, levelDb = null, surface, onSelect, onEdit, drag, selection, onClipPointerDown, onClipSelect, range, onRangeStart }) {
+function TrackRow({ track, peaksById, scale, active, headWidth, audible = true, levelDb = null, surface, onSelect, onEdit, drag, selection, onClipPointerDown, onClipSelect, onClipOpen, range, onRangeStart }) {
   const height = TRACK_HEIGHT
   const band = range && range.trackId === track.id && range.toSec > range.fromSec
   return h('div', {
@@ -286,6 +291,7 @@ function TrackRow({ track, peaksById, scale, active, headWidth, audible = true, 
         selected: selection?.itemId === item.id,
         preview: drag.preview,
         onSelect: () => onClipSelect(track.id, item.id),
+        onOpen: () => onClipOpen?.(track.id, item.id),
         onPointerDown: (event) => onClipPointerDown(event, track, item),
       })),
       // The range the person dragged: drawn behind nothing, on top of the clips,
@@ -315,8 +321,7 @@ function TrackRow({ track, peaksById, scale, active, headWidth, audible = true, 
   )
 }
 
-export function Timeline({ root, projectId, project, materials, transport, onEdit, selection, onSelect, onUndo, onRedo, range, onRange, onClearSelection }) {
-  const [scale, setScale] = useState(60)
+export function Timeline({ root, projectId, project, materials, transport, onEdit, selection, onSelect, onClipOpen, onUndo, onRedo, range, onRange, onClearSelection, scale = 60, onScale }) {
   const [activeTrackId, setActiveTrackId] = useState(project.tracks[0]?.id ?? null)
   const [headWidth, setHeadWidth] = useState(HEAD_WIDTH)
   const peaksById = usePeaks(root, projectId, materials)
@@ -585,22 +590,10 @@ export function Timeline({ root, projectId, project, materials, transport, onEdi
   const playheadX = positionSec * scale
 
   return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6, flex: 1, minHeight: 0 } },
-    // One compact row. Every pixel here comes out of the track area, so the
-    // transport is icon-only (title carries the word) and the track count is
-    // printed once, in the header, not again beside the zoom.
-    h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, minHeight: 22 } },
-      h(Btn, {
-        onClick: () => (transport?.playing ? transport.pause() : transport?.play?.()),
-        kind: 'primary',
-        title: transport?.playing ? t('暂停') : t('播放'),
-        style: { padding: '2px 10px', fontSize: 12, lineHeight: 1.3 },
-      }, transport?.playing ? '❚❚' : '▶'),
-      h('span', { style: { ...S.mono, fontSize: 11, minWidth: 92 } }, `${clockLabel(positionSec)} / ${clockLabel(duration)}`),
-      h('span', { style: { flex: 1 } }),
-      h(Btn, { onClick: () => setScale((value) => Math.max(10, value / 1.5)), title: t('缩小'), style: { padding: '0 7px', fontSize: 12, lineHeight: 1.5 } }, '−'),
-      h('span', { style: { ...S.mono, fontSize: 10, minWidth: 46, textAlign: 'center' } }, `${Math.round(scale)} px/s`),
-      h(Btn, { onClick: () => setScale((value) => Math.min(600, value * 1.5)), title: t('放大'), style: { padding: '0 7px', fontSize: 12, lineHeight: 1.5 } }, '+'),
-    ),
+    // The transport moved into the panel's tool row (交互稿 二稿 §3: 标题行只放
+    // 返回、工程名、保存、撤销重做、添加到对话、导出；播放与缩放归工具栏). What is
+    // left here is the track area itself, so every pixel of this component is
+    // height the person can see a track in.
     transport?.error ? h('div', { style: S.notice('error') }, transport.error) : null,
     h('div', {
       // The only scrolling area in the panel: the transport row above and the
@@ -652,6 +645,7 @@ export function Timeline({ root, projectId, project, materials, transport, onEdi
             selection,
             onClipPointerDown: startDrag,
             onClipSelect: (trackId, itemId) => onSelect?.(trackId, itemId),
+            onClipOpen,
             range,
             surface,
             onRangeStart: startRange,

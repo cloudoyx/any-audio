@@ -20,7 +20,8 @@ import { useProject } from './state.js'
 import { usePlayback } from './audio.js'
 import { useDraftAutosave } from './saving.js'
 import { useExport, availableFormats, describeJob } from './exporter.js'
-import { Timeline } from './timeline.js'
+import { Timeline, clockLabel } from './timeline.js'
+import { contentEndSec } from './serialize.js'
 import { MaterialBin } from './material-bin.js'
 import { Preview } from './preview.js'
 import { ClipProperties } from './properties.js'
@@ -260,6 +261,32 @@ function ProjectList({ root, onOpen, filledId, onPickEntry, fillNotice }) {
   )
 }
 
+/**
+ * A 24×24 stroke glyph, the shape the 交互稿 uses for its icon buttons.
+ *
+ * Drawn here rather than pulled from an icon package: the whole set the toolbar
+ * needs is six paths, and a dependency would have to survive `npm pack` too.
+ */
+const GLYPH = {
+  play: 'M6 4l13 8-13 8z',
+  pause: 'M8 5v14M16 5v14',
+  stop: 'M6 6h12v12H6z',
+  undo: 'M8 4L3 9l5 5M3 9h11a6 6 0 0 1 0 12h-2',
+  redo: 'M16 4l5 5-5 5m5-5H10a6 6 0 0 0 0 12h2',
+  send: 'M3 4h18v13H9l-6 4zM7 9h10M7 13h6',
+  bin: 'M2 5h7l2 2h11v13H2z',
+  panel: 'M3 4h18v16H3zM14 4v16',
+  expand: 'M4 9V4h5M20 15v5h-5M20 9V4h-5M4 15v5h5',
+}
+
+function Glyph({ d, size = 16, title }) {
+  return h('svg', {
+    width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
+    strokeWidth: 1.8, strokeLinejoin: 'round', strokeLinecap: 'round',
+    style: { display: 'block', flex: '0 0 auto' },
+  }, title ? h('title', null, title) : null, h('path', { d }))
+}
+
 function ProjectCard({ root, project, onOpen }) {
   const [hover, setHover] = useState(false)
   const thumbSrc = project.hasVideo
@@ -437,11 +464,22 @@ function ProjectShell({ root, projectId, onBack, inputActions, useInput, setting
   // defeat the point (2026-11-10).
   const [helpOpen, setHelpOpen] = useState(false)
   const [mentionNotice, setMentionNotice] = useState('')
-  // Which effect chain the right-hand column is showing, if any (I-07). Null means
-  // "show the selected clip": the panel is one column, so opening a track or the
-  // bus chain replaces the clip properties rather than stacking three lists in
-  // 220px.
-  const [fxTarget, setFxTarget] = useState(null)
+  // The right column shows one thing at a time: the selected clip, the material
+  // bin, or the bus chain. The bin is no longer a permanent row of its own — the
+  // tool row opens it and it closes again (交互稿 二稿 §3).
+  const [dockView, setDockView] = useState('clip')
+  const [dockOpen, setDockOpen] = useState(true)
+  // The picture folds shut, and can be blown up over the panel without stopping
+  // playback (方案 §3: 「窗内放大预览可关闭，播放不停止」). With no video the dock
+  // does not reserve the space at all.
+  const [videoCollapsed, setVideoCollapsed] = useState(false)
+  const [previewBig, setPreviewBig] = useState(false)
+  // Export moved into a menu on the title row (方案 §3). Format and normalisation
+  // are not lost — they are inside it, next to the three things it can write.
+  const [exportOpen, setExportOpen] = useState(false)
+  // Zoom followed the transport out of the timeline, because the tool row owns
+  // both now.
+  const [scale, setScale] = useState(60)
   const composerInset = useComposerInset()
   // A floating surface has no shell ancestor to inherit from, so it names the
   // shell background explicitly (2026-11-10).
@@ -676,9 +714,14 @@ function ProjectShell({ root, projectId, onBack, inputActions, useInput, setting
   // lives beside the picture, so one list at a time. Since I-41 a track has no
   // chain of its own — effects live on clips or on the bus — so the only chain
   // that can open here is the bus.
-  const fxEditor = fxTarget === 'master'
+  const fxEditor = dockView === 'master'
     ? { level: 'master', chain: project.masterFx ?? [], title: t('总线效果'), apply: (chain) => applyEdit({ kind: 'master-fx', chain }) }
     : null
+
+  // The tool row and the dock need these two, and both are plain reads of the
+  // arrangement, so they are computed once here rather than passed around.
+  const contentEnd = Math.max(1, contentEndSec(project))
+  const transportError = transport?.error ?? ''
 
   // The panel fills the view area and handles its own scrolling, so the header,
   // the preview row and the transport stay put while only the tracks scroll
@@ -713,19 +756,24 @@ function ProjectShell({ root, projectId, onBack, inputActions, useInput, setting
       position: 'relative',
     },
   },
-    // The header, the notices and the preview row are frozen: only the track
-    // area scrolls, so the picture and the tools never scroll away (improvement
-    // plan 01, I-05 — the "frozen pane" the user asked for).
-    h('div', { style: S.header },
-      h(Btn, { onClick: () => (dirty ? setLeavePrompt(true) : onBack()) }, t('← 返回')),
-      h('h2', { style: S.title }, project.name),
+    // The title row, and only the title row: 返回 · 工程名 · 保存 · 撤销重做 ·
+    // 添加到对话 · 导出 (方案 §3). Everything that used to share this row — the
+    // format picker, the normalise switch, MIDI and RPP — moved into the export
+    // menu below, so the row says what the project is instead of listing all the
+    // ways to get out of it.
+    h('div', { style: { ...S.header, flexWrap: 'nowrap', gap: 6, minHeight: 30 } },
+      h(Btn, {
+        onClick: () => (dirty ? setLeavePrompt(true) : onBack()),
+        title: tr('返回工程列表', 'Back to the project list'),
+        style: { padding: '4px 8px' },
+      }, '←'),
+      h('h2', {
+        title: project.name,
+        style: { ...S.title, fontSize: 15, minWidth: 0, maxWidth: '30vw', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
+      }, project.name),
       h('span', { style: S.chip }, `${project.tracks.length} ${t('轨')}`),
-      h('span', { style: S.chip }, `${materials.length} ${t('个素材')}`),
-      h('span', { style: { flex: 1 } }),
       // The round marks beside a button say what that button does when the label
-      // cannot: 保存 vs 放弃 is a difference worth stating in place. The guide gets
-      // a plain word instead, because a large panel and a tooltip are not the same
-      // affordance and two question marks in a row read as a defect.
+      // cannot: 保存 vs 放弃 is a difference worth stating in place.
       h(HelpDot, { title: t('保存'), text: t('把当前草稿写进工程文件。不点保存，Agent 看到的是上次保存的版本。') }),
       h(Btn, {
         onClick: () => { cancel(); void save().then(() => setSaveError('')).catch((caught) => setSaveError(caught.message)) },
@@ -734,67 +782,68 @@ function ProjectShell({ root, projectId, onBack, inputActions, useInput, setting
         title: t('保存到工程文件'),
       }, t('保存')),
       dirty ? h(Btn, { onClick: () => { cancel(); void discard() }, title: t('放弃未保存的修改') }, t('放弃')) : null,
-      h(Btn, { onClick: addToConversation, kind: (selection || range) ? 'primary' : undefined, disabled: !selection && !range }, t('添加到对话')),
+      h('span', { style: { flex: 1 } }),
+      h(Btn, { onClick: undo, disabled: !canUndo, title: 'Ctrl+Z', style: { padding: '4px 8px' } },
+        h(Glyph, { d: GLYPH.undo, title: t('撤销') })),
+      h(Btn, { onClick: redo, disabled: !canRedo, title: 'Ctrl+Shift+Z', style: { padding: '4px 8px' } },
+        h(Glyph, { d: GLYPH.redo, title: t('重做') })),
+      h(Btn, { onClick: addToConversation, kind: (selection || range) ? 'primary' : undefined, disabled: !selection && !range },
+        h(Glyph, { d: GLYPH.send, size: 14 }), t('添加到对话')),
       h(HelpDot, { title: t('添加到对话'), text: t('把选中的片段或轨道作为引用放进输入框。它不会自己发消息，你可以先引用，再给指令。举例：「这段台词换个音色」「重新编排这段旋律」。') }),
-      // The bus fader (spec §10.2's 总推子). It sits beside the bus chain button
-      // because the two act on the whole mix, and it stays a slider rather than a
-      // number box so it can be pulled while the transport runs — the head of a
-      // track carries the same control, and the two behave identically.
-      h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, width: 180, alignSelf: 'center' } },
-        h('span', { style: { ...S.mono, fontSize: 10, minWidth: 62, whiteSpace: 'nowrap' } },
-          `${t('总线音量')} ${faderDb} dB`,
-        ),
-        h(Slider, {
-          min: -60,
-          max: 12,
-          step: 0.5,
-          value: faderDb,
-          title: t('总线音量：整条混音的推子，作用在总线效果之前'),
-          onChange: (value) => applyEdit({ kind: 'master-fader', masterFaderDb: value }),
-        }),
-      ),
-      // The bus chain is one control, so it carries one plain title: a round
-      // question mark beside a button whose label already says "bus" was noise
-      // the person asked to remove (2026-11-10).
-      h(Btn, {
-        onClick: () => setFxTarget(fxTarget === 'master' ? null : 'master'),
-        kind: fxTarget === 'master' ? 'primary' : undefined,
-        title: t('总线效果：作用在母带推子之后的整条混音上'),
-      }, t('总线')),
-      h(Btn, { onClick: undo, disabled: !canUndo, title: 'Ctrl+Z' }, t('撤销')),
-      h(Btn, { onClick: redo, disabled: !canRedo, title: 'Ctrl+Shift+Z' }, t('重做')),
-      h('span', { style: { width: 8 } }),
       exporter.running
         ? h(Btn, { onClick: () => void exporter.cancel() }, t('取消导出'))
-        : h('div', { style: { display: 'flex', alignItems: 'center', gap: 8 } },
-          h('div', { style: { width: 92 } },
-            h(Select, {
-              value: chosenFormat,
-              onChange: setExportFormat,
-              options: formats.map((format) => ({ value: format, label: format.toUpperCase() })),
-            })),
-          h(Switch, {
-            checked: exportNormalize,
-            onChange: setExportNormalize,
-            label: t('导出时归一化'),
-          }),
+        : h('div', { style: { position: 'relative' } },
           h(Btn, {
-            onClick: () => void exporter.start(chosenFormat, { normalize: exportNormalize }),
             kind: 'primary',
-            title: t('用当前状态渲染成品，导出后工程不会自动保存。'),
-          }, t('导出成品')),
+            onClick: () => setExportOpen(!exportOpen),
+            title: tr('导出成品、MIDI 或工程文件', 'Export the mix, a MIDI file or the project'),
+          }, tr('导出', 'Export'), ' ▾'),
+          exportOpen
+            // A click anywhere else closes it, the way a dropdown on this bar
+            // should — the menu holds a switch and a select, so it must stay open
+            // while the person uses them.
+            ? h('div', { onClick: () => setExportOpen(false), style: { position: 'fixed', inset: 0, zIndex: 59 } })
+            : null,
+          exportOpen
+            ? h('div', {
+              style: {
+                position: 'absolute', top: '100%', right: 0, marginTop: 6, zIndex: 60, width: 276,
+                padding: 10, borderRadius: 10, border: `1px solid ${C.border}`, background: surface,
+                boxShadow: '0 12px 32px rgba(0,0,0,0.28)', display: 'flex', flexDirection: 'column', gap: 8,
+              },
+            },
+              h('div', { style: { display: 'flex', alignItems: 'center', gap: 6 } },
+                h('span', { style: { ...S.desc, whiteSpace: 'nowrap' } }, tr('成品格式', 'Format')),
+                h('div', { style: { width: 100 } },
+                  h(Select, {
+                    value: chosenFormat,
+                    onChange: setExportFormat,
+                    options: formats.map((format) => ({ value: format, label: format.toUpperCase() })),
+                  })),
+              ),
+              h(Switch, { checked: exportNormalize, onChange: setExportNormalize, label: tr('响度归一化', 'Normalise loudness') }),
+              h(Btn, {
+                kind: 'primary',
+                onClick: () => { setExportOpen(false); void exporter.start(chosenFormat, { normalize: exportNormalize }) },
+                title: t('用当前状态渲染成品，导出后工程不会自动保存。'),
+              }, tr('导出成品', 'Export the mix')),
+              h(Btn, {
+                onClick: () => { setExportOpen(false); void exportMidi() },
+                disabled: midiBusy,
+                title: t('把所有音乐素材的谱面导出成 MIDI，一轨一个文件，落到项目的 midi/ 目录。'),
+              }, midiBusy ? t('正在导出…') : tr('导出 MIDI', 'Export MIDI')),
+              h(Btn, {
+                onClick: () => { setExportOpen(false); void exportRpp() },
+                disabled: rppBusy,
+                title: t('把当前编排导出成 REAPER 工程文件，落在工程的 rpp/ 下。'),
+              }, rppBusy ? t('正在导出…') : tr('导出工程（RPP）', 'Export project (RPP)')),
+              h('span', { style: { ...S.desc, fontSize: 10, lineHeight: 1.5 } },
+                tr('成品按当前状态渲染；MIDI 只含谱面；工程可在 REAPER 中打开。',
+                  'The mix renders the current state; MIDI carries scores only; the project opens in REAPER.')),
+            )
+            : null,
         ),
-      h(Btn, {
-        onClick: () => void exportMidi(),
-        disabled: midiBusy,
-        title: t('把所有音乐素材的谱面导出成 MIDI，一轨一个文件，落到项目的 midi/ 目录。'),
-      }, midiBusy ? t('正在导出…') : t('导出 MIDI')),
-      h(Btn, {
-        onClick: () => void exportRpp(),
-        disabled: rppBusy,
-        title: t('把当前编排导出成 REAPER 工程文件，落在工程的 rpp/ 下。'),
-      }, rppBusy ? t('正在导出…') : t('导出工程')),
-      h(Btn, { onClick: () => setHelpOpen(true) }, t('帮助')),
+      h(Btn, { onClick: () => setHelpOpen(true), title: tr('剪辑台使用说明', 'Clip bay guide') }, t('帮助')),
       // 只有宿主声明了独立设置页才出现。开新标签页是必须的：设置页没有回剪辑台
       // 的入口，当前页跳过去就等于回不来了（2026-12-02）。
       settingsEntry === 'page'
@@ -819,83 +868,161 @@ function ProjectShell({ root, projectId, onBack, inputActions, useInput, setting
     exporter.job ? h(Notice, exporter.job.status === 'error' ? { tone: 'error' } : null, describeJob(exporter.job)) : null,
     midiNotice ? h(Notice, midiNotice.tone === 'error' ? { tone: 'error' } : null, midiNotice.text) : null,
     rppNotice ? h(Notice, rppNotice.tone === 'error' ? { tone: 'error' } : null, rppNotice.text) : null,
-    // The preview row: picture on the left, properties on the right, the way
-    // 剪映 puts them.
-    //
-    // The properties column was 220px, which cannot lay out an EQ band (type, Hz,
-    // dB, Q, delete) — that is the crowding the person reported. It gets a fixed
-    // width now and the picture takes whatever is left, which is the split they
-    // asked for: "右侧固定加宽一些，剩余的给左侧的视频窗口区". A chain editor needs
-    // more room than a gain field, so the width follows which one is open.
-    //
-    // `maxWidth` is the safety valve: on a panel squeezed by a wide right sidebar
-    // the column yields instead of pushing the picture into a thumbnail.
-    h('div', { style: { display: 'flex', gap: 10, minHeight: 0, flex: '0 0 auto', maxHeight: '38%' } },
-      h('div', { style: { flex: '1 1 0', minWidth: 0, minHeight: 0, display: 'flex' } },
-        h(Preview, { root, projectId, project, transport }),
+    // The tool row: transport and zoom on the left, the three ways into the right
+    // column on the right (交互稿 二稿 §3). It gives back the row the picture used
+    // to take across the top, so the tracks get the height instead.
+    h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', minHeight: 28 } },
+      h(Btn, {
+        kind: 'primary',
+        onClick: () => (transport?.playing ? transport.pause() : transport?.play?.()),
+        title: transport?.playing ? t('暂停') : t('播放'),
+        style: { width: 32, padding: '3px 0', justifyContent: 'center' },
+      }, h(Glyph, { d: transport?.playing ? GLYPH.pause : GLYPH.play, size: 13 })),
+      h(Btn, {
+        onClick: () => { transport?.pause?.(); transport?.seek?.(0) },
+        title: tr('停止并回到开头', 'Stop and go back to the start'),
+        style: { padding: '3px 7px' },
+      }, h(Glyph, { d: GLYPH.stop, size: 11 })),
+      h('span', { style: { ...S.mono, fontSize: 12, minWidth: 108 } },
+        `${clockLabel(transport?.positionSec ?? 0)} / ${clockLabel(contentEnd)}`),
+      h('span', { style: { width: 1, height: 18, background: C.border, margin: '0 2px' } }),
+      h(Btn, { onClick: () => setScale((value) => Math.max(10, value / 1.5)), title: t('缩小'), style: { padding: '0 7px', fontSize: 12, lineHeight: 1.6 } }, '−'),
+      h('span', { style: { ...S.mono, fontSize: 10, minWidth: 46, textAlign: 'center' } }, `${Math.round(scale)} px/s`),
+      h(Btn, { onClick: () => setScale((value) => Math.min(600, value * 1.5)), title: t('放大'), style: { padding: '0 7px', fontSize: 12, lineHeight: 1.6 } }, '+'),
+      h('span', { style: { flex: 1 } }),
+      h(Btn, {
+        onClick: () => { setDockView('bin'); setDockOpen(true) },
+        kind: dockOpen && dockView === 'bin' ? 'primary' : undefined,
+        title: tr('打开素材箱', 'Open the material bin'),
+        style: { padding: '4px 8px' },
+      }, h(Glyph, { d: GLYPH.bin, size: 14 }), t('素材箱')),
+      // The bus fader keeps its place because it is pulled while the transport
+      // runs; the chain beside it opens in the dock like every other editor.
+      h('div', { style: { display: 'flex', alignItems: 'center', gap: 5, width: 172 } },
+        h('span', { style: { ...S.mono, fontSize: 10, minWidth: 58, whiteSpace: 'nowrap' } },
+          `${t('总线音量')} ${faderDb} dB`,
+        ),
+        h(Slider, {
+          min: -60,
+          max: 12,
+          step: 0.5,
+          value: faderDb,
+          title: t('总线音量：整条混音的推子，作用在总线效果之前'),
+          onChange: (value) => applyEdit({ kind: 'master-fader', masterFaderDb: value }),
+        }),
       ),
-      h('div', {
-        style: {
-          flex: fxEditor ? '0 0 420px' : '0 0 340px',
-          minWidth: 260,
-          maxWidth: '55%',
-          boxSizing: 'border-box',
-          overflow: 'auto',
-          border: `1px solid ${C.border}`, borderRadius: 8, padding: '8px 10px',
-          background: C.softer,
-        },
-      },
-        fxEditor
-          ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6, minWidth: 0 } },
-            h('div', { style: { display: 'flex', alignItems: 'center', gap: 4 } },
-              h(Btn, { onClick: () => setFxTarget(null), title: t('返回片段属性'), style: { padding: '1px 6px', fontSize: 11, lineHeight: 1.4 } }, '←'),
-              h('span', { style: { fontSize: 11, color: C.muted, flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, fxEditor.title),
-            ),
-            h(FxEditor, {
-              level: fxEditor.level,
-              chain: fxEditor.chain,
-              tracks: project.tracks,
-              onChange: fxEditor.apply,
-            }),
-          )
-          : h(ClipProperties, {
-            selection,
-            track: selectedTrack,
-            item: selectedItem,
-            material: selectedMaterial,
-            // The chain editor needs every track, because a duck effect has to name
-            // the track whose level drives it.
-            tracks: project.tracks,
-            onClear: clearSelection,
-            onEdit: (request) => applyEdit({ ...request, trackId: selection?.trackId, itemId: selection?.itemId }),
-          }),
-      ),
+      h(Btn, {
+        onClick: () => { setDockView(dockView === 'master' ? 'clip' : 'master'); setDockOpen(true) },
+        kind: dockOpen && dockView === 'master' ? 'primary' : undefined,
+        title: t('总线效果：作用在母带推子之后的整条混音上'),
+      }, t('总线')),
+      h(Btn, {
+        onClick: () => { setDockOpen(!dockOpen); setDockView('clip') },
+        title: dockOpen ? tr('收起右栏，把宽度还给时间轴', 'Collapse the column and give the width back to the timeline') : tr('打开属性栏', 'Open the properties column'),
+        style: { padding: '4px 8px' },
+      }, h(Glyph, { d: GLYPH.panel, size: 14 }), dockOpen ? tr('收起', 'Collapse') : tr('属性', 'Properties')),
     ),
-    // The material bin sits between the property column and the timeline: it is a
-    // reference list, not an editing surface, so it folds away when the person is
-    // working on the tracks (improvement plan 03, I-40).
-    h(MaterialBin, {
-      root,
-      projectId,
-      materials,
-      project,
-      onDeleted: reload,
-    }),
-    h(Timeline, {
-      root,
-      projectId,
-      project,
-      materials,
-      transport,
-      onEdit: applyEdit,
-      selection,
-      onSelect: selectClip,
-      onUndo: undo,
-      onRedo: redo,
-      range,
-      onRange: setRange,
-      onClearSelection: clearSelection,
-    }),
+    // The studio: the tracks take every pixel the title and tool rows do not, and
+    // the right column stops beside them instead of pushing them down (方案 §3:
+    // 「右侧停靠栏，上方等比视频、下方片段属性」).
+    h('div', { style: { display: 'flex', gap: 8, flex: 1, minHeight: 0 } },
+      h('div', { style: { flex: '1 1 0', minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column' } },
+        h(Timeline, {
+          root,
+          projectId,
+          project,
+          materials,
+          transport,
+          onEdit: applyEdit,
+          selection,
+          onSelect: selectClip,
+          onClipOpen: () => { setDockOpen(true); setDockView('clip') },
+          onUndo: undo,
+          onRedo: redo,
+          range,
+          onRange: setRange,
+          onClearSelection: clearSelection,
+          scale,
+          onScale: setScale,
+        }),
+      ),
+      dockOpen
+        ? h('aside', {
+          style: {
+            flex: '0 0 clamp(270px, 22vw, 355px)', minWidth: 0, maxWidth: '55%',
+            display: 'flex', flexDirection: 'column', minHeight: 0,
+            border: `1px solid ${C.border}`, borderRadius: 8, background: C.softer, overflow: 'hidden',
+          },
+        },
+          // No video, no picture block: a pure-audio project used to reserve a
+          // black placeholder above the properties (方案 §3: 「没有视频就不创建预览区」).
+          project.video?.path
+            ? h('div', {
+              style: {
+                display: 'flex', flexDirection: 'column', gap: 6, padding: '8px 10px',
+                borderBottom: `1px solid ${C.border}`, flex: '0 0 auto',
+              },
+            },
+              h('div', { style: { display: 'flex', alignItems: 'center', gap: 6 } },
+                h('span', { style: { fontSize: 11, fontWeight: 600, flex: 1, minWidth: 0 } },
+                  tr('视频预览', 'Video preview')),
+                h(Btn, {
+                  onClick: () => setVideoCollapsed(!videoCollapsed),
+                  style: { padding: '1px 6px', fontSize: 10, lineHeight: 1.5 },
+                  title: videoCollapsed ? tr('展开视频', 'Show the video') : tr('收起视频，把高度留给属性', 'Hide the video and give the height to the properties'),
+                }, videoCollapsed ? tr('展开', 'Show') : tr('收起', 'Hide')),
+                h(Btn, {
+                  onClick: () => setPreviewBig(true),
+                  style: { padding: '1px 6px', fontSize: 10, lineHeight: 1.5 },
+                  title: tr('放大预览（播放不停止）', 'Enlarge the preview (playback keeps going)'),
+                }, '⛶'),
+              ),
+              videoCollapsed
+                ? null
+                : h('div', {
+                  onClick: () => setPreviewBig(true),
+                  title: tr('点一下放大', 'Click to enlarge'),
+                  style: { position: 'relative', aspectRatio: '16 / 9', background: '#000', borderRadius: 6, overflow: 'hidden', cursor: 'zoom-in' },
+                }, h(Preview, { root, projectId, project, transport })),
+            )
+            : null,
+          h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, padding: '7px 10px 3px', flex: '0 0 auto' } },
+            h('span', {
+              style: { fontSize: 12, fontWeight: 600, flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
+            }, dockView === 'bin' ? t('素材箱') : fxEditor ? fxEditor.title : tr('片段属性', 'Clip properties')),
+            fxEditor
+              ? h(Btn, { onClick: () => setDockView('clip'), title: tr('返回片段属性', 'Back to the clip properties'), style: { padding: '1px 6px', fontSize: 11 } }, '←')
+              : null,
+            h(Btn, { onClick: () => setDockOpen(false), title: tr('收起右栏', 'Collapse the column'), style: { padding: '1px 6px', fontSize: 11 } }, '✕'),
+          ),
+          // The one scrolling area on this side: the column keeps its height, and
+          // a long chain scrolls inside it instead of pushing the tracks shorter
+          // (方案 §3: 「片段属性过长只滚右栏」).
+          h('div', { style: { flex: 1, minHeight: 0, overflow: 'auto', padding: '0 10px 10px' } },
+            dockView === 'bin'
+              ? h(MaterialBin, { root, projectId, materials, project, onDeleted: reload, docked: true })
+              : fxEditor
+                ? h(FxEditor, {
+                  level: fxEditor.level,
+                  chain: fxEditor.chain,
+                  tracks: project.tracks,
+                  onChange: fxEditor.apply,
+                })
+                : h(ClipProperties, {
+                  selection,
+                  track: selectedTrack,
+                  item: selectedItem,
+                  material: selectedMaterial,
+                  // The chain editor needs every track, because a duck effect has to
+                  // name the track whose level drives it.
+                  tracks: project.tracks,
+                  onClear: clearSelection,
+                  onEdit: (request) => applyEdit({ ...request, trackId: selection?.trackId, itemId: selection?.itemId }),
+                }),
+          ),
+        )
+        : null,
+    ),
     // The leave prompt is a modal, not a toast: it is the only moment the person
     // can lose an evening of edits, and a corner message is easy to miss
     // (improvement plan 05).
@@ -932,6 +1059,34 @@ function ProjectShell({ root, projectId, onBack, inputActions, useInput, setting
         ),
       ),
     ) : null,
+    // The enlarged picture floats over the clip bay only, and it is the same
+    // transport: opening it does not touch the position, and closing it does not
+    // stop the sound (方案 §3: 「窗内放大预览可关闭，播放不停止」).
+    previewBig && project.video?.path
+      ? h('div', {
+        onClick: () => setPreviewBig(false),
+        style: {
+          position: 'fixed', inset: 0, zIndex: 62, padding: 24, background: 'rgba(0,0,0,0.78)',
+          display: 'flex', alignItems: 'center', justifyContent: 'center',
+        },
+      },
+        h('div', {
+          onClick: (event) => event.stopPropagation(),
+          style: { width: 'min(1200px, 94vw)', display: 'flex', flexDirection: 'column', gap: 8 },
+        },
+          h('div', { style: { display: 'flex', alignItems: 'center', gap: 10, color: '#fff' } },
+            h('span', {
+              style: { flex: 1, fontSize: 13, fontWeight: 600, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
+            }, project.name),
+            h('span', { style: { fontSize: 11, color: '#c7cedb' } }, tr('播放不会停止', 'Playback keeps running')),
+            h(Btn, { onClick: () => setPreviewBig(false) }, tr('关闭', 'Close')),
+          ),
+          h('div', {
+            style: { position: 'relative', width: '100%', aspectRatio: '16 / 9', background: '#000', borderRadius: 8, overflow: 'hidden' },
+          }, h(Preview, { root, projectId, project, transport })),
+        ),
+      )
+      : null,
     h(HelpDrawer, { open: helpOpen, onClose: () => setHelpOpen(false), surface }),
   )
 }

@@ -41,8 +41,12 @@ function references(project, materialId) {
   return { count, label }
 }
 
-export function MaterialBin({ root, projectId, materials, project, onDeleted }) {
-  const [open, setOpen] = useState(false)
+export function MaterialBin({ root, projectId, materials, project, onDeleted, docked = false, onClose }) {
+  const [openState, setOpen] = useState(false)
+  // Docked (工具栏「素材箱」打开时) it is already inside the right column, whose
+  // own header says which view is showing — a second accordion header there would
+  // be one heading too many (交互稿 二稿 §3: 素材箱从常驻一行改为临时面板).
+  const open = docked || openState
   const [playing, setPlaying] = useState(null)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(null)
@@ -95,23 +99,41 @@ export function MaterialBin({ root, projectId, materials, project, onDeleted }) 
   const totalBytes = (materials ?? []).reduce((sum, material) => sum + (Number(material.bytes) || 0), 0)
 
   return h('div', {
-    style: { border: `1px solid ${C.border}`, borderRadius: 8, display: 'flex', flexDirection: 'column' },
+    style: docked
+      ? { display: 'flex', flexDirection: 'column', minHeight: 0 }
+      : { border: `1px solid ${C.border}`, borderRadius: 8, display: 'flex', flexDirection: 'column' },
   },
-    h('div', {
-      onClick: () => setOpen(!open),
-      style: { display: 'flex', alignItems: 'center', gap: 8, padding: '4px 10px', cursor: 'pointer', fontSize: 12, fontWeight: 600 },
-    },
-      h('span', null, open ? '▾' : '▸'),
-      h('span', null, t('素材箱')),
-      h('span', { style: S.chip }, `${rows.length}`),
-      orphans.length > 0
-        ? h('span', { style: { ...S.chip, borderColor: C.warn, color: C.warn } }, `${orphans.length} ${t('条未被引用')}`)
-        : null,
-      h('span', { style: { flex: 1 } }),
-      h('span', { style: { ...S.desc, fontWeight: 400 } }, totalBytes > 0 ? `${(totalBytes / 1048576).toFixed(1)} MB` : ''),
-    ),
+    docked
+      ? h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', padding: '0 0 6px' } },
+        h('span', { style: S.chip }, `${rows.length}`),
+        orphans.length > 0
+          ? h('span', { style: { ...S.chip, borderColor: C.warn, color: C.warn } }, `${orphans.length} ${t('条未被引用')}`)
+          : null,
+        h('span', { style: { flex: 1 } }),
+        h('span', { style: { ...S.desc, fontWeight: 400 } }, totalBytes > 0 ? `${(totalBytes / 1048576).toFixed(1)} MB` : ''),
+      )
+      : h('div', {
+        onClick: () => setOpen(!open),
+        style: { display: 'flex', alignItems: 'center', gap: 8, padding: '4px 10px', cursor: 'pointer', fontSize: 12, fontWeight: 600 },
+      },
+        h('span', null, open ? '▾' : '▸'),
+        h('span', null, t('素材箱')),
+        h('span', { style: S.chip }, `${rows.length}`),
+        orphans.length > 0
+          ? h('span', { style: { ...S.chip, borderColor: C.warn, color: C.warn } }, `${orphans.length} ${t('条未被引用')}`)
+          : null,
+        h('span', { style: { flex: 1 } }),
+        h('span', { style: { ...S.desc, fontWeight: 400 } }, totalBytes > 0 ? `${(totalBytes / 1048576).toFixed(1)} MB` : ''),
+        onClose
+          ? h(Btn, { onClick: (event) => { event.stopPropagation(); onClose() }, style: tinyBtn }, '✕')
+          : null,
+      ),
     open
-      ? h('div', { style: { borderTop: `1px solid ${C.border}`, padding: '4px 8px 6px', display: 'flex', flexDirection: 'column', gap: 4 } },
+      ? h('div', {
+        style: docked
+          ? { display: 'flex', flexDirection: 'column', gap: 4, minHeight: 0, overflow: 'auto' }
+          : { borderTop: `1px solid ${C.border}`, padding: '4px 8px 6px', display: 'flex', flexDirection: 'column', gap: 4 },
+      },
         error ? h('p', { style: { ...S.desc, color: C.bad, margin: 0 } }, error) : null,
         rows.length === 0
           ? h('p', { style: { ...S.desc, margin: 0 } }, t('这个工程还没有素材。'))

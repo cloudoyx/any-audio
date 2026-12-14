@@ -98,35 +98,39 @@ test('the panel clips its overflow so the frozen parts really stay put', () => {
   assert.match(head.slice(0, 200), /overflow: 'hidden'/, 'the panel hides overflow')
 })
 
-test('the preview row is capped so the tracks keep most of the height', () => {
-  const start = panel.indexOf('maxHeight: \'38%\'')
-  assert.ok(start > 0, 'the preview row has a height cap')
-  const row = panel.slice(Math.max(0, start - 400), start + 20)
-  assert.match(row, /flex: '0 0 auto'/, 'the row does not grow')
+test('the picture sits in a right-hand column instead of a row above the tracks', () => {
+  // 方案 §3 put the picture and the properties in one docked column on the right,
+  // and gave the row it used to occupy back to the tracks: 「视频横跨上半区，属性
+  // 跟着增高」 was the problem. The cap that used to protect the tracks is gone
+  // with the row itself — what protects them now is that the column is a sibling
+  // of the timeline, not a block above it.
+  assert.equal(/maxHeight: '38%'/.test(panel), false, 'the top preview row is gone')
+  const studioAt = panel.indexOf("h('div', { style: { display: 'flex', gap: 8, flex: 1, minHeight: 0 } }")
+  assert.ok(studioAt > 0, 'the studio is one row')
+  const studio = panel.slice(studioAt, panel.indexOf('previewBig && project.video?.path', studioAt))
+  const timelineAt = studio.indexOf('h(Timeline,')
+  const asideAt = studio.indexOf("h('aside',")
+  assert.ok(timelineAt > 0 && asideAt > 0, 'the tracks and the column both render')
+  assert.ok(timelineAt < asideAt, 'the column comes after the tracks, not over them')
+  assert.match(studio, /flex: '0 0 clamp\(270px, 22vw, 355px\)'/, 'the column is wide enough for an EQ row, and yields on a narrow panel')
+  assert.match(studio, /flex: '1 1 0'/, 'the tracks take whatever the column does not')
+  // 方案 §3: 「没有视频就不创建预览区」 — a pure-audio project must not reserve a
+  // black box for a picture it does not have.
+  assert.match(studio, /project\.video\?\.path/, 'the picture block is conditional on having a picture')
 })
 
-test('clip properties sit beside the preview, not below the timeline', () => {
-  // The user was explicit: the item properties belong to the right of the video,
-  // the way 剪映 lays them out, and the column has to be wide enough for an EQ row
-  // (type / Hz / dB / Q / delete) — "右侧固定加宽一些，剩余的给左侧的视频窗口区".
-  const previewAt = panel.indexOf('h(Preview')
-  const columnAt = panel.indexOf("flex: fxEditor ? '0 0 420px' : '0 0 340px'")
-  const timelineAt = panel.indexOf('h(Timeline')
-  assert.ok(previewAt > 0 && columnAt > 0 && timelineAt > 0, 'all three render')
-  assert.ok(columnAt > previewAt, 'the properties column comes after the preview in document order')
-  assert.ok(columnAt < timelineAt, 'and before the timeline, so they share its row')
-  // The column is a fixed width and the picture takes the rest. It also has to
-  // yield on a squeezed panel (wide right sidebar), or the picture becomes a
-  // thumbnail — hence the `maxWidth` valve rather than a hard width.
-  const row = panel.slice(panel.indexOf('h(Preview') - 700, timelineAt)
-  assert.match(row, /flex: '1 1 0'/, 'the picture takes the space the column does not')
-  assert.match(row, /flex: fxEditor \? '0 0 420px' : '0 0 340px'/, 'the column is a fixed width, wider while a chain is open')
-  assert.match(row, /maxWidth: '55%'/, 'and it yields instead of squeezing the picture to nothing')
-  // The column holds one editor at a time: the clip's own fields, or a chain.
-  // Both have to be inside the row, between the picture and the timeline.
-  const body = panel.slice(columnAt, timelineAt)
-  assert.match(body, /h\(ClipProperties/, 'the clip properties render inside the column')
+test('the right column holds the properties, the chain and the bin, and scrolls on its own', () => {
+  const asideAt = panel.indexOf("h('aside',")
+  assert.ok(asideAt > 0, 'the dock exists')
+  const body = panel.slice(asideAt, panel.indexOf('previewBig && project.video?.path', asideAt))
+  assert.match(body, /h\(Preview/, 'the picture lives at the top of the column')
+  assert.match(body, /h\(ClipProperties/, 'the clip properties render in the column')
   assert.match(body, /h\(FxEditor/, 'and so does the effect-chain editor it swaps to')
+  assert.match(body, /h\(MaterialBin/, 'the material bin opens here too, instead of holding a permanent row')
+  // 方案 §3: 「片段属性过长只滚右栏」. The column keeps its height and scrolls
+  // inside it, so a long chain cannot squeeze the tracks.
+  assert.match(body, /flex: 1, minHeight: 0, overflow: 'auto'/, 'the column body is the only scroller on that side')
+  assert.match(body, /aspectRatio: '16 \/ 9'/, 'the picture keeps its 16:9 box inside the column')
 })
 
 test('the timeline is the only scrolling area', () => {
