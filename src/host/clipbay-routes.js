@@ -266,6 +266,7 @@ function publicScoreStatus(status, { recognize = false, recognizeHint = '' } = {
     device: status.score?.device ?? null,
     sampleRate: status.score?.sampleRate ?? null,
     source: status.score?.source ?? null,
+    method: status.score?.method ?? null,
     estimated: status.score?.estimated === true,
     createdAt: status.score?.createdAt ?? null,
     legacy: status.legacy,
@@ -361,6 +362,7 @@ async function renderScoreEdit({ workspaceRoot, projectId, status, nextScore, vo
       workspaceRoot, projectId, regions,
       voicebank: voicebank ?? base.voicebank,
       device: device ?? base.device ?? 'auto',
+      method: base.method === 'ears' ? 'ears' : 'direct',
     })
     const composed = composeMaterial({
       channels: audio.channels,
@@ -521,6 +523,7 @@ async function handle(req, res, { url, method, path, ctx }) {
       materialId,
       materialDurationSec: material.durationSec,
       source,
+      method: source === 'ears' ? 'ears' : 'direct',
       // A score recovered by the ear is an estimate and must say so.
       estimated: source === 'ears' || body?.estimated === true,
     })
@@ -648,6 +651,7 @@ async function handle(req, res, { url, method, path, ctx }) {
       materialId,
       materialDurationSec: material.durationSec,
       source: 'ears',
+      method: 'ears',
       estimated: true,
     })
     const saved = await writeScoreFile(dir, materialId, prepared)
