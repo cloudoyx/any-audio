@@ -618,34 +618,35 @@ export function SingRoll({
 
   const gridSize = useElementSize(gridWrapRef)
   const pitch = useMemo(() => (editor ? pitchRange(editor) : { low: 57, high: 72 }), [editor])
+  const scoreDuration = editor?.durationSec ?? info?.durationSec ?? 1
   const gridHeight = gridSize.height > 40 ? gridSize.height : DEFAULT_GRID_HEIGHT
   const gridWidth = gridSize.width > 80 ? gridSize.width : 900
   const layout = useMemo(() => layoutRoll({
     width: gridWidth,
     height: gridHeight,
-    durationSec: editor?.durationSec ?? 1,
+    durationSec: scoreDuration,
     low: pitch.low,
     high: pitch.high,
     // The piano keys are their own DOM column, so the canvas starts at zero.
     keyWidth: 0,
-  }), [gridWidth, gridHeight, editor?.durationSec, pitch.low, pitch.high])
+  }), [gridWidth, gridHeight, scoreDuration, pitch.low, pitch.high])
   const waveLayout = useMemo(() => layoutRoll({
     width: gridWidth,
     height: WAVE_HEIGHT,
-    durationSec: editor?.durationSec ?? 1,
+    durationSec: scoreDuration,
     low: pitch.low,
     high: pitch.high,
     keyWidth: 0,
-  }), [gridWidth, editor?.durationSec, pitch.low, pitch.high])
+  }), [gridWidth, scoreDuration, pitch.low, pitch.high])
   const rulerLayout = useMemo(() => layoutRoll({
     width: gridWidth,
     height: RULER_HEIGHT,
-    durationSec: editor?.durationSec ?? 1,
+    durationSec: scoreDuration,
     low: pitch.low,
     high: pitch.high,
     keyWidth: 0,
-  }), [gridWidth, editor?.durationSec, pitch.low, pitch.high])
-  const step = useMemo(() => gridStep(editor?.durationSec ?? 1, gridWidth), [editor?.durationSec, gridWidth])
+  }), [gridWidth, scoreDuration, pitch.low, pitch.high])
+  const step = useMemo(() => gridStep(scoreDuration, gridWidth), [scoreDuration, gridWidth])
   const playheadScore = editor ? projectToScore(editor, positionSec) : 0
   const loopScore = useMemo(() => (loop && editor
     ? { from: projectToScore(editor, loop.from), to: projectToScore(editor, loop.to) }
@@ -676,17 +677,17 @@ export function SingRoll({
 
   // 波形数据：和剪辑台同一份 peaks 文件。
   useEffect(() => {
-    if (!editor || !root || !projectId) return undefined
+    if (!materialId || !root || !projectId) return undefined
     let cancelled = false
     const controller = new AbortController()
-    rollApi.loadPeaks(peaksUrl(root, projectId, editor.materialId), controller.signal)
+    rollApi.loadPeaks(peaksUrl(root, projectId, materialId), controller.signal)
       .then((peaks) => {
         if (cancelled || !peaks) return
         setInfo((current) => (current ? { ...current, peaks } : current))
       })
       .catch(() => {})
     return () => { cancelled = true; controller.abort() }
-  }, [root, projectId, editor?.materialId])
+  }, [root, projectId, materialId])
 
   // 选中音被撤销掉后不要留下一个不存在的选择。
   useEffect(() => {
@@ -999,6 +1000,7 @@ export function SingRoll({
     if (preview.status === 'current') return '与当前演唱一致'
     return '与当前演唱一致'
   })()
+  const editable = info?.editable === true
 
   const overlayStyle = {
     position: embedded ? 'absolute' : 'fixed',
@@ -1026,18 +1028,18 @@ export function SingRoll({
       h(Btn, { onClick: close, title: '退出改谱，未应用的修改会保留' }, '← 返回'),
       h('span', { style: { fontWeight: 600, fontSize: 13 } }, trackName || '演唱'),
       item?.label ? h('span', { style: { ...S.desc, fontSize: 11 } }, item.label) : null,
-      h('span', { style: S.chip }, `${editor?.notes.length ?? 0} 个音`),
+      h('span', { style: S.chip }, editable ? `${editor?.notes.length ?? 0} 个音` : '旧素材 · 只读'),
       info?.estimated ? h('span', { style: { ...S.chip, color: C.warn } }, '估算谱') : null,
       h('span', { style: { flex: 1 } }),
-      h(Btn, { onClick: undo, disabled: pastRef.current.length === 0, title: '撤销 (Ctrl+Z)' }, '撤销'),
-      h(Btn, { onClick: redo, disabled: futureRef.current.length === 0, title: '重做 (Ctrl+Y)' }, '重做'),
-      h(Btn, { onClick: discardChanges, disabled: !dirty, title: '回到已应用的声音和谱' }, '放弃修改'),
-      h(Btn, {
+      editable ? h(Btn, { onClick: undo, disabled: pastRef.current.length === 0, title: '撤销 (Ctrl+Z)' }, '撤销') : null,
+      editable ? h(Btn, { onClick: redo, disabled: futureRef.current.length === 0, title: '重做 (Ctrl+Y)' }, '重做') : null,
+      editable ? h(Btn, { onClick: discardChanges, disabled: !dirty, title: '回到已应用的声音和谱' }, '放弃修改') : null,
+      editable ? h(Btn, {
         kind: 'primary',
         onClick: applyChanges,
         disabled: !dirty || applyState.status === 'applying' || (editor?.notes.length ?? 0) === 0,
         title: '生成新素材并只替换这个片段，原演唱保留',
-      }, applyState.status === 'applying' ? '应用修改…' : '应用修改')),
+      }, applyState.status === 'applying' ? '应用修改…' : '应用修改') : null),
 
     // 试听与编辑工具
     h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, padding: '6px 10px', borderBottom: `1px solid ${C.border}`, flexWrap: 'wrap' } },
@@ -1045,7 +1047,7 @@ export function SingRoll({
       h(Btn, { onClick: () => { stopPlaying(); seek(loop?.from ?? 0) }, title: '停止并回到循环起点' }, '停止'),
       h('span', { style: { fontFamily: 'Consolas, monospace', fontSize: 13, minWidth: 56, textAlign: 'center' } }, clock(positionSec)),
       h('span', { style: { width: 1, height: 18, background: C.border } }),
-      h(Segment, {
+      editable ? h(Segment, {
         value: mode,
         onChange: (value) => setMode(value),
         options: [
@@ -1053,16 +1055,16 @@ export function SingRoll({
           { value: 1, label: '钢琴', title: '内置钢琴，点音即响' },
           { value: 2, label: '修改后演唱', title: '停止拖动后自动重唱改动句' },
         ],
-      }),
-      h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 12, whiteSpace: 'nowrap' } },
+      }) : null,
+      editable ? h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 12, whiteSpace: 'nowrap' } },
         h('input', {
           type: 'checkbox',
           checked: accompaniment,
           onChange: (event) => setAccompaniment(event.target.checked),
         }),
-        '含伴奏'),
+        '含伴奏') : null,
       h('span', { style: { flex: 1 } }),
-      h(Btn, {
+      editable ? h(Btn, {
         onClick: () => {
           const current = editorRef.current
           if (!current) return
@@ -1081,27 +1083,27 @@ export function SingRoll({
         },
         disabled: !editor,
         title: '在播放线新增一个音符',
-      }, '＋ 音符'),
-      h(Btn, {
+      }, '＋ 音符') : null,
+      editable ? h(Btn, {
         onClick: () => {
           const current = editorRef.current
           if (!current || !selection) return
           commit((value) => splitNote(value, selection, projectToScore(value, positionSec)))
         },
         disabled: !selectedNote || selectedNote.dur < MIN_NOTE_SEC * 2,
-      }, '拆分'),
-      h(Btn, {
+      }, '拆分') : null,
+      editable ? h(Btn, {
         onClick: () => { if (!selection) return; commit((current) => mergeWithNext(current, selection)) },
         disabled: !editor || !selection || !canMerge(editor, selection),
-      }, '合并'),
-      h(Btn, {
+      }, '合并') : null,
+      editable ? h(Btn, {
         onClick: () => { if (!selection) return; commit((current) => legatoNote(current, selection)) },
         disabled: !selection,
-      }, '延音'),
-      h(Btn, {
+      }, '延音') : null,
+      editable ? h(Btn, {
         onClick: () => { if (!selection) return; commit((current) => deleteNote(current, selection)) },
         disabled: !selection,
-      }, '删除')),
+      }, '删除') : null),
 
     h('div', { style: { display: 'flex', flex: 1, minHeight: 0 } },
       h('div', { style: { display: 'flex', flexDirection: 'column', flex: 1, minWidth: 0, minHeight: 0 } },
@@ -1120,7 +1122,8 @@ export function SingRoll({
           h('div', { style: { width: KEY_WIDTH, flex: 'none', fontSize: 10, color: C.muted, display: 'flex', alignItems: 'center', justifyContent: 'center', borderRight: `1px solid ${C.border}` } }, '波形'),
           h('div', { style: { flex: 1, minWidth: 0, position: 'relative' } },
             h('canvas', { ref: waveCanvasRef, style: { display: 'block', width: '100%', height: '100%' } }))),
-        h('div', { style: { display: 'flex', flex: 1, minHeight: 120, overflow: 'hidden' } },
+        editable
+          ? h('div', { style: { display: 'flex', flex: 1, minHeight: 120, overflow: 'hidden' } },
           h('div', {
             style: {
               width: KEY_WIDTH, flex: 'none', overflow: 'hidden', borderRight: `1px solid ${C.border}`,
@@ -1159,10 +1162,17 @@ export function SingRoll({
               style: { display: 'block', width: '100%', height: '100%', touchAction: 'none', cursor: 'default' },
             }),
             !editor ? h('div', { style: { position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', color: C.muted, fontSize: 12, padding: 16, textAlign: 'center' } },
-              load.status === 'loading' ? '读取谱…' : (info?.reason || '这段演唱没有可编辑的谱')) : null))),
+              load.status === 'loading' ? '读取谱…' : (info?.reason || '这段演唱没有可编辑的谱')) : null))
+          : h('div', { style: { flex: 1, minHeight: 160, overflow: 'auto', display: 'flex', justifyContent: 'center' } },
+            h(LegacyPanel, {
+              info,
+              busy: importBusy,
+              onImport: () => fileInputRef.current?.click(),
+              onEars: () => showNotice(info?.capabilities?.recognizeHint || '需要安装耳朵'),
+            }))),
 
       // 右侧：所选音符属性与状态
-      h('div', {
+      editable ? h('div', {
         style: {
           width: 236, flex: 'none', borderLeft: `1px solid ${C.border}`, padding: 10,
           display: 'flex', flexDirection: 'column', gap: 10, overflow: 'auto', boxSizing: 'border-box',
@@ -1171,14 +1181,7 @@ export function SingRoll({
         h('div', { style: { display: 'flex', alignItems: 'center', gap: 6 } },
           h('b', { style: { fontSize: 12, flex: 1 } }, selectedNote ? '音符属性' : '这段演唱'),
           h('span', { style: { fontSize: 11, color: C.muted } }, statusText)),
-        !info?.editable
-          ? h(LegacyPanel, {
-            info,
-            busy: importBusy,
-            onImport: () => fileInputRef.current?.click(),
-            onEars: () => showNotice(info?.capabilities?.recognizeHint || '需要安装耳朵'),
-          })
-          : selectedNote
+        selectedNote
             ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 8 } },
               h('div', { style: { display: 'flex', alignItems: 'center', gap: 6 } },
                 h(Btn, { onClick: () => commit((current) => updateNote(current, selectedNote.id, { midi: selectedNote.midi + 1 })) }, '−'),
@@ -1234,7 +1237,7 @@ export function SingRoll({
           `声库：${editor?.voicebank || '跟随设置'}　设备：${editor?.device || '自动'}`,
           info?.estimated ? '　（估算谱）' : ''),
         h('p', { style: { ...S.desc, fontSize: 11, margin: 0, lineHeight: 1.6 } },
-          '空格播放 / 暂停；Shift+空格在歌词里输入空格；Esc 退出。'))),
+          '空格播放 / 暂停；Shift+空格在歌词里输入空格；Esc 退出。')) : null),
 
     notice ? h('div', { style: { position: 'absolute', bottom: 14, left: '50%', transform: 'translateX(-50%)', ...S.notice(), background: surface, padding: '8px 14px', zIndex: 5 } }, notice) : null,
     h('input', {
