@@ -62,9 +62,9 @@ const score = {
   origin: 'score',
   reason: '',
   notes: [
-    { id: 'n1', start: 1.0, dur: 1.0, midi: 60, lyric: '一' },
-    { id: 'n2', start: 2.0, dur: 0.5, midi: 62, lyric: '二' },
-    { id: 'n3', start: 5.0, dur: 0.5, midi: 64, lyric: '三' },
+    { id: 'n1', start: 1.0, dur: 1.0, midi: 60, lyric: '啊' },
+    { id: 'n2', start: 2.0, dur: 0.5, midi: 62, lyric: '哦' },
+    { id: 'n3', start: 5.0, dur: 0.5, midi: 64, lyric: '呀' },
   ],
   phrases: [
     { scoreStart: 1, scoreEnd: 2.5, materialStart: 1, materialEnd: 2.7 },
@@ -138,6 +138,8 @@ const bundle = await build({
       import * as React from 'react'
       import { createRoot } from 'react-dom/client'
       import { SingRoll } from './src/client/clipbay/roll/index.js'
+      import { setLanguage } from './src/client/i18n.js'
+      if (window.__ROLL_LANG === 'en') setLanguage('en')
       const fixtureProject = ${JSON.stringify(project)}
       const fixtureMaterials = ${JSON.stringify(materials)}
       window.__project = structuredClone(fixtureProject)
@@ -160,7 +162,7 @@ const bundle = await build({
         update,
         refreshMaterials: async () => {},
         onClose: (value) => { window.__closed = value || { closed: true } },
-        embedded: false,
+        embedded: true,
       }
       createRoot(document.getElementById('root')).render(React.createElement(SingRoll, props))
     `,
@@ -198,14 +200,38 @@ async function test(name, run) {
   }
 }
 
+function rgb(value) {
+  const match = String(value ?? '').match(/rgba?\(([^)]+)\)/)
+  if (!match) return null
+  const parts = match[1].split(',').map(Number)
+  return parts.slice(0, 3)
+}
+
+function contrast(foreground, background) {
+  const fg = rgb(foreground)
+  const bg = rgb(background)
+  if (!fg || !bg) return 0
+  const luminance = (channels) => {
+    const [r, g, b] = channels.map((value) => {
+      const c = value / 255
+      return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4
+    })
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+  }
+  const a = luminance(fg)
+  const b = luminance(bg)
+  return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05)
+}
+
 try {
-  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } })
+  // The product baseline: 1,550 × 805 with the clip bay's own 675px of height.
+  const page = await browser.newPage({ viewport: { width: 1550, height: 805 } })
   page.setDefaultTimeout(8000)
   const errors = []
   const requests = []
   page.on('pageerror', (error) => errors.push(error.message))
   page.on('console', (message) => { if (message.type() === 'error') errors.push(message.text()) })
-  await page.route('**/api/dsh-any-audio/**', async (route) => {
+  async function handleApi(route) {
     const request = route.request()
     const url = new URL(request.url())
     const suffix = url.pathname.replace('/api/dsh-any-audio', '')
@@ -253,11 +279,12 @@ try {
       return route.fulfill({ status: 200, contentType: 'audio/wav', body: mediaBytes })
     }
     return json({ ok: false, error: `probe route not handled: ${suffix}` })
-  })
+  }
+  await page.route('**/api/dsh-any-audio/**', handleApi)
 
   // A base URL is what makes the component's relative /api requests testable;
   // about:blank has no origin and fetch() refuses them.
-  await page.setContent('<!doctype html><base href="http://roll.test/"><meta charset="utf-8"><style>html,body{margin:0;height:100%;} #root{height:100vh}</style><div id="root"></div>')
+  await page.setContent('<!doctype html><base href="http://roll.test/"><meta charset="utf-8"><style>html,body{margin:0;height:100%;background:#15181e;color:#ecedf2} #root{position:relative;width:100%;height:675px;background:#15181e;color:#ecedf2;overflow:hidden}</style><div id="root"></div>')
   await page.addScriptTag({ content: script })
   await page.waitForSelector('canvas')
 
@@ -265,7 +292,43 @@ try {
     await page.getByText('3 个音').waitFor({ timeout: 5000 })
     assert.ok(await page.locator('canvas').count() >= 3, 'ruler, waveform and grid canvases exist')
     assert.equal(errors.length, 0, errors.join('\n'))
-    await page.screenshot({ path: join(root, 'test', 'out', 'roll-initial.png') })
+    await page.locator('[data-roll-overlay]').screenshot({ path: join(root, 'test', 'out', 'roll-initial.png') })
+  })
+
+  await test('the mounted keys, canvas and text line up at the real size', async () => {
+    const metrics = await page.evaluate(() => {
+      const overlay = document.querySelector('[data-roll-overlay]')
+      const keys = [...document.querySelectorAll('[data-roll-key]')]
+      const canvas = document.querySelector('[data-roll-canvas]')
+      const input = document.querySelector('input[placeholder^="歌词"]')
+      const button = [...document.querySelectorAll('button')].find((entry) => entry.textContent.trim() === '撤销')
+      const keyBox = keys[0].parentElement.getBoundingClientRect()
+      const canvasBox = canvas.getBoundingClientRect()
+      const style = (node) => getComputedStyle(node)
+      return {
+        keys: keys.length,
+        overlayHeight: overlay.getBoundingClientRect().height,
+        mainHeight: document.querySelector('[data-roll-overlay] > div:nth-child(3) > div:first-child').getBoundingClientRect().height,
+        keyHeight: keyBox.height,
+        keyBottom: keys[keys.length - 1].getBoundingClientRect().bottom,
+        canvas: { width: canvasBox.width, height: canvasBox.height, bottom: canvasBox.bottom, attrWidth: canvas.width, attrHeight: canvas.height },
+        dpr: devicePixelRatio,
+        overlayBg: style(overlay).backgroundColor,
+        overlayColor: style(overlay).color,
+        buttonColor: button ? style(button).color : null,
+        inputColor: input ? style(input).color : null,
+      }
+    })
+    if (process.env.DEBUG_ROLL) console.log(metrics)
+    assert.equal(metrics.keys, 15, 'the pitch range shows every key')
+    assert.ok(metrics.canvas.height > 300, `the grid uses the mounted height (${metrics.canvas.height})`)
+    assert.ok(Math.abs(metrics.keyHeight - metrics.canvas.height) <= 1, 'keys and grid are the same height')
+    assert.ok(Math.abs(metrics.canvas.attrWidth - metrics.canvas.width * metrics.dpr) <= 1, 'no horizontal stretching')
+    assert.ok(Math.abs(metrics.canvas.attrHeight - metrics.canvas.height * metrics.dpr) <= 1, 'no vertical stretching')
+    assert.ok(metrics.keyBottom >= metrics.canvas.bottom - 8 && metrics.keyBottom <= metrics.canvas.bottom + 1, 'the last key reaches the grid bottom')
+    assert.ok(contrast(metrics.overlayColor, metrics.overlayBg) >= 4.5, `overlay text contrast ${contrast(metrics.overlayColor, metrics.overlayBg)}`)
+    assert.ok(contrast(metrics.buttonColor, metrics.overlayBg) >= 4.5, `button contrast ${contrast(metrics.buttonColor, metrics.overlayBg)}`)
+    assert.ok(contrast(metrics.inputColor, metrics.overlayBg) >= 4.5, `input contrast ${contrast(metrics.inputColor, metrics.overlayBg)}`)
   })
 
   await test('piano mode plays without a voicebank', async () => {
@@ -291,7 +354,7 @@ try {
     await page.getByRole('button', { name: '修改后演唱', exact: true }).click()
     await page.getByText('试听已就绪 · 未应用').waitFor({ timeout: 8000 })
     assert.ok(await page.locator('canvas').count() >= 3)
-    await page.screenshot({ path: join(root, 'test', 'out', 'roll-modified.png') })
+    await page.locator('[data-roll-overlay]').screenshot({ path: join(root, 'test', 'out', 'roll-modified.png') })
   })
 
   await test('lyric editing keeps one syllable per note', async () => {
@@ -323,7 +386,129 @@ try {
     assert.ok(requests.some((entry) => entry.method === 'POST' && entry.suffix === '/clipbay/score/draft'), 'draft autosave ran')
     assert.ok(requests.some((entry) => entry.method === 'POST' && entry.suffix === '/clipbay/score/apply'))
     assert.equal(errors.length, 0, errors.join('\n'))
-    await page.screenshot({ path: join(root, 'test', 'out', 'roll-applied.png') })
+    await page.locator('[data-roll-overlay]').screenshot({ path: join(root, 'test', 'out', 'roll-applied.png') })
+  })
+
+  await test('light theme keeps every label readable on its own background', async () => {
+    const light = await browser.newPage({ viewport: { width: 1550, height: 805 } })
+    light.setDefaultTimeout(8000)
+    const lightErrors = []
+    light.on('pageerror', (error) => lightErrors.push(error.message))
+    await light.route('**/api/dsh-any-audio/**', handleApi)
+    await light.setContent('<!doctype html><base href="http://roll.test/"><meta charset="utf-8"><style>html,body{margin:0;height:100%;background:#ffffff;color:#1a1a1a} #root{position:relative;width:100%;height:675px;background:#ffffff;color:#1a1a1a;overflow:hidden}</style><div id="root"></div>')
+    await light.addScriptTag({ content: script })
+    await light.getByText('3 个音').waitFor({ timeout: 5000 })
+    const colors = await light.evaluate(() => {
+      const overlay = document.querySelector('[data-roll-overlay]')
+      const input = document.querySelector('input[placeholder^="歌词"]')
+      const button = [...document.querySelectorAll('button')].find((entry) => entry.textContent.trim() === '撤销')
+      const hint = [...document.querySelectorAll('p')].find((entry) => entry.textContent.includes('空格播放'))
+      const style = (node) => (node ? getComputedStyle(node) : null)
+      return {
+        bg: style(overlay).backgroundColor,
+        fg: style(overlay).color,
+        input: input ? style(input).color : null,
+        button: button ? style(button).color : null,
+        hint: hint ? style(hint).color : null,
+      }
+    })
+    assert.ok(contrast(colors.fg, colors.bg) >= 4.5, `light body text ${contrast(colors.fg, colors.bg)}`)
+    assert.ok(contrast(colors.button, colors.bg) >= 4.5, `light button ${contrast(colors.button, colors.bg)}`)
+    assert.ok(contrast(colors.input, colors.bg) >= 4.5, `light input ${contrast(colors.input, colors.bg)}`)
+    assert.ok(contrast(colors.hint, colors.bg) >= 4.5, `light hint ${contrast(colors.hint, colors.bg)}`)
+    assert.equal(lightErrors.length, 0, lightErrors.join('\n'))
+    await light.locator('[data-roll-overlay]').screenshot({ path: join(root, 'test', 'out', 'roll-light.png') })
+    await light.close()
+  })
+
+  await test('low notes keep their keys above the bottom of the grid', async () => {
+    const lowScore = {
+      ...score,
+      notes: [
+        { id: 'n1', start: 1.0, dur: 1.0, midi: 53, lyric: '低' },
+        { id: 'n2', start: 2.5, dur: 1.0, midi: 57, lyric: '音' },
+      ],
+    }
+    const low = await browser.newPage({ viewport: { width: 1550, height: 805 } })
+    low.setDefaultTimeout(8000)
+    await low.route('**/api/dsh-any-audio/**', async (route) => {
+      const url = new URL(route.request().url())
+      if (url.pathname.endsWith('/clipbay/score') && route.request().method() === 'GET') {
+        return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(lowScore) })
+      }
+      return handleApi(route)
+    })
+    await low.setContent('<!doctype html><base href="http://roll.test/"><meta charset="utf-8"><style>html,body{margin:0;height:100%;background:#15181e;color:#ecedf2} #root{position:relative;width:100%;height:675px;background:#15181e;color:#ecedf2;overflow:hidden}</style><div id="root"></div>')
+    await low.addScriptTag({ content: script })
+    await low.getByText('2 个音').waitFor({ timeout: 5000 })
+    const metrics = await low.evaluate(() => {
+      const keys = [...document.querySelectorAll('[data-roll-key]')]
+      const key = document.querySelector('[data-roll-key="53"]')
+      const canvas = document.querySelector('[data-roll-canvas]')
+      const canvasBox = canvas.getBoundingClientRect()
+      return {
+        hasLowKey: Boolean(key),
+        lowestKeyBottom: keys.length ? keys[keys.length - 1].getBoundingClientRect().bottom : 0,
+        keys: keys.length,
+        canvasBottom: canvasBox.bottom,
+        canvasHeight: canvasBox.height,
+        attrHeight: canvas.height,
+      }
+    })
+    assert.equal(metrics.hasLowKey, true, 'F3 has a key even though it is near the bottom')
+    assert.ok(metrics.keys >= 15)
+    assert.ok(metrics.lowestKeyBottom >= metrics.canvasBottom - 8 && metrics.lowestKeyBottom <= metrics.canvasBottom + 1,
+      `the lowest key reaches the grid bottom (${metrics.lowestKeyBottom} vs ${metrics.canvasBottom})`)
+    assert.ok(Math.abs(metrics.attrHeight - metrics.canvasHeight * (await low.evaluate(() => devicePixelRatio))) <= 1)
+    await low.locator('[data-roll-overlay]').screenshot({ path: join(root, 'test', 'out', 'roll-low.png') })
+    await low.close()
+  })
+
+  await test('a short panel still shows every key and keeps them aligned', async () => {
+    const compact = await browser.newPage({ viewport: { width: 1200, height: 640 } })
+    compact.setDefaultTimeout(8000)
+    await compact.route('**/api/dsh-any-audio/**', handleApi)
+    await compact.setContent('<!doctype html><base href="http://roll.test/"><meta charset="utf-8"><style>html,body{margin:0;height:100%;background:#15181e;color:#ecedf2} #root{position:relative;width:100%;height:460px;background:#15181e;color:#ecedf2;overflow:hidden}</style><div id="root"></div>')
+    await compact.addScriptTag({ content: script })
+    await compact.getByText('3 个音').waitFor({ timeout: 5000 })
+    const metrics = await compact.evaluate(() => {
+      const keys = [...document.querySelectorAll('[data-roll-key]')]
+      const canvas = document.querySelector('[data-roll-canvas]')
+      const canvasBox = canvas.getBoundingClientRect()
+      const keyBox = keys[0].parentElement.getBoundingClientRect()
+      return {
+        keys: keys.length,
+        keyHeight: keyBox.height,
+        canvasHeight: canvasBox.height,
+        canvasBottom: canvasBox.bottom,
+        lastKeyBottom: keys[keys.length - 1].getBoundingClientRect().bottom,
+      }
+    })
+    assert.equal(metrics.keys, 15)
+    assert.ok(Math.abs(metrics.keyHeight - metrics.canvasHeight) <= 1, 'keys and grid share the short height')
+    assert.ok(metrics.lastKeyBottom >= metrics.canvasBottom - 8 && metrics.lastKeyBottom <= metrics.canvasBottom + 1)
+    await compact.locator('[data-roll-overlay]').screenshot({ path: join(root, 'test', 'out', 'roll-compact.png') })
+    await compact.close()
+  })
+
+  await test('English mode shows English labels, not Chinese fallbacks', async () => {
+    const english = await browser.newPage({ viewport: { width: 1550, height: 805 } })
+    english.setDefaultTimeout(8000)
+    const englishErrors = []
+    english.on('pageerror', (error) => englishErrors.push(error.message))
+    await english.route('**/api/dsh-any-audio/**', handleApi)
+    await english.setContent('<!doctype html><base href="http://roll.test/"><meta charset="utf-8"><style>html,body{margin:0;height:100%;background:#15181e;color:#ecedf2} #root{position:relative;width:100%;height:675px;background:#15181e;color:#ecedf2;overflow:hidden}</style><div id="root"></div>')
+    await english.addScriptTag({ content: "window.__ROLL_LANG = 'en'" })
+    await english.addScriptTag({ content: script })
+    await english.getByText('3 notes').waitFor({ timeout: 5000 })
+    for (const label of ['Current take', 'Piano', 'Modified take', 'Apply changes', 'Undo', 'Redo']) {
+      assert.ok(await english.getByRole('button', { name: label, exact: true }).count(), `missing English button: ${label}`)
+    }
+    assert.ok(await english.getByText('With accompaniment', { exact: true }).count(), 'missing English accompaniment label')
+    assert.equal(await english.getByText('当前演唱').count(), 0, 'no Chinese mode label is left behind')
+    assert.equal(englishErrors.length, 0, englishErrors.join('\n'))
+    await english.locator('[data-roll-overlay]').screenshot({ path: join(root, 'test', 'out', 'roll-en.png') })
+    await english.close()
   })
 } finally {
   await browser.close()

@@ -153,7 +153,7 @@ export function drawRoll(ctx, { layout, editor, selection, hover, playheadSec, l
       const room = Math.max(1, Math.floor((rect.width - 6) / 7))
       const text = note.lyric.length > room ? `${note.lyric.slice(0, Math.max(1, room - 1))}…` : note.lyric
       ctx.fillStyle = selected ? c.noteSelectedText : c.noteText
-      ctx.font = `${Math.min(12, Math.max(9, layout.rowHeight - 5))}px "Segoe UI","Microsoft YaHei",sans-serif`
+      ctx.font = `${Math.min(13, Math.max(10, layout.rowHeight - 4))}px "Segoe UI","Microsoft YaHei",sans-serif`
       ctx.fillText(text, rect.x + 4, rect.y + rect.height / 2)
     }
   }

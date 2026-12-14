@@ -215,6 +215,7 @@ function publicScoreStatus(status) {
     durationSec: status.score?.durationSec ?? status.durationSec,
     editable: status.editable,
     origin: status.origin,
+    reasonCode: status.reasonCode ?? 'none',
     reason: status.reason || '',
     notes: status.score?.notes ?? [],
     phrases: status.score?.phrases ?? [],

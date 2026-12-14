@@ -25,6 +25,7 @@
 import { h } from '../../ui.js'
 import * as rollApi from './api.js'
 import { scoreToProject } from './model.js'
+import { tr } from '../copy.js'
 
 export { SingRoll } from './roll.js'
 export {
@@ -50,7 +51,7 @@ export function rollTargetFor(project, selection) {
  * 轨头上的「改谱」按钮。普通 TTS 和没有演唱谱的素材不显示；旧演唱素材
  * （只有歌词记录）仍显示，点开后给出导入或耳朵恢复入口。
  */
-export function SingRollEntryButton({ material, onOpen, label = '改谱', style }) {
+export function SingRollEntryButton({ material, onOpen, label = tr('改谱', 'Notes'), style }) {
   if (!canEditSingMaterial(material)) return null
   return h('button', {
     type: 'button',
@@ -58,7 +59,7 @@ export function SingRollEntryButton({ material, onOpen, label = '改谱', style 
       event.stopPropagation()
       onOpen?.()
     },
-    title: '打开轨内卷帘窗，改这段演唱的谱',
+    title: tr('打开轨内卷帘窗，改这段演唱的谱', 'Open the note editor for this take'),
     style: {
       border: '1px solid rgba(128,128,128,0.35)',
       background: 'transparent',

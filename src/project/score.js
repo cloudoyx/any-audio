@@ -433,6 +433,7 @@ export async function resolveMaterialScore(projectDirPath, material) {
     origin: 'none',
     score: null,
     legacy: null,
+    reasonCode: 'none',
     reason: '',
   }
   const scoreRel = typeof source.score === 'string' ? source.score : null
@@ -443,7 +444,13 @@ export async function resolveMaterialScore(projectDirPath, material) {
       const score = normalizeScore(raw, { materialId: material.id })
       return { ...base, editable: true, origin: 'score', score, reason: '' }
     } catch (error) {
-      return { ...base, editable: false, origin: 'broken-score', reason: `谱文件读不出来：${error.message}` }
+      return {
+        ...base,
+        editable: false,
+        origin: 'broken-score',
+        reasonCode: 'score-unreadable',
+        reason: `谱文件读不出来：${error.message}`,
+      }
     }
   }
 
@@ -463,7 +470,14 @@ export async function resolveMaterialScore(projectDirPath, material) {
       const score = normalizeScore({ ...snapshot, source: snapshot.source ?? 'sing-snapshot' }, { materialId: material.id })
       return { ...base, editable: true, origin: 'snapshot', score, reason: '' }
     } catch (error) {
-      return { ...base, editable: false, origin: 'legacy', reason: `旧快照里的谱不完整：${error.message}`, legacy: legacyInfo(snapshot, snapshotRel) }
+      return {
+        ...base,
+        editable: false,
+        origin: 'legacy',
+        reasonCode: 'snapshot-incomplete',
+        reason: `旧快照里的谱不完整：${error.message}`,
+        legacy: legacyInfo(snapshot, snapshotRel),
+      }
     }
   }
 
@@ -472,6 +486,7 @@ export async function resolveMaterialScore(projectDirPath, material) {
       ...base,
       editable: false,
       origin: 'legacy',
+      reasonCode: 'legacy-no-score',
       reason: '旧演唱素材只保存了歌词和渲染设备，没有音高与时值；可以导入已有谱，或恢复成估算谱后再改。',
       legacy: legacyInfo(snapshot, snapshotRel),
     }
@@ -481,6 +496,7 @@ export async function resolveMaterialScore(projectDirPath, material) {
     ...base,
     editable: false,
     origin: 'none',
+    reasonCode: 'no-score',
     reason: kind === 'imported' || kind === 'tts'
       ? '这段声音没有谱。可以导入已有谱，或等耳朵安装后从人声恢复。'
       : '这个素材没有可编辑的演唱谱。',
