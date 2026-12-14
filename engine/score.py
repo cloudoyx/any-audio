@@ -291,8 +291,13 @@ class ScoreConverter:
         return at
 
     @staticmethod
-    def _rest(dur):
-        return {"notes": [(None, round(dur, 4))], "onset": [], "final": [], "rest": True}
+    def _rest(dur, diagnostic=None, at=None):
+        rest = {"notes": [(None, round(dur, 4))], "onset": [], "final": [], "rest": True}
+        if diagnostic:
+            rest["diagnostic"] = diagnostic
+        if at is not None:
+            rest["at"] = round(float(at), 4)
+        return rest
 
     @staticmethod
     def _has_sung(syllables):
@@ -315,9 +320,13 @@ class ScoreConverter:
                 cursor = start + dur
                 continue
             if not lyric:
-                # 拖腔：并入上一个音节的音符，不新增词
+                # 拖腔：并入上一个音节的音符，不新增词。若它前面刚插了休止，
+                # 这个空词就没有归属：不能静默吞掉它的时长，否则后面的音符
+                # 会整体前移；保留等长静音并标记，便于定位和测试。
                 if syllables and not syllables[-1]["rest"]:
                     syllables[-1]["notes"].append((int(midi), round(dur, 4)))
+                else:
+                    syllables.append(self._rest(dur, "orphan-sustain", start))
                 cursor = start + dur
                 continue
             units = []
@@ -396,13 +405,17 @@ class ScoreConverter:
         notes = []
         for syl in syllables:
             for k, (midi, dur) in enumerate(syl["notes"]):
-                notes.append({
+                note = {
                     "phones": syl["word"] if k == 0 else [],
                     "midi": midi,
                     "dur": dur,
                     "rest": midi is None,
                     "slur": 0 if k == 0 else 1,
-                })
+                }
+                if syl.get("diagnostic"):
+                    note["diagnostic"] = syl["diagnostic"]
+                    note["at"] = syl.get("at")
+                notes.append(note)
 
         # 超长按音符边界截断，并去掉结尾休止
         total, kept = 0.0, []
@@ -411,7 +424,7 @@ class ScoreConverter:
                 break
             kept.append(note)
             total += note["dur"]
-        while kept and kept[-1]["rest"]:
+        while kept and kept[-1]["rest"] and not kept[-1].get("diagnostic"):
             kept.pop()
         lang = "en" if has_latin else "zh"
         return kept, " ".join(text) if has_latin else "".join(text), lang
