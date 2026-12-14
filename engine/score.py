@@ -25,6 +25,10 @@ SONORANTS = {"m", "n", "l", "r", "y", "w"}
 MIDI_NAMES = ("C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B")
 LEADING_REST_SEC = 0.15
 GAP_EPS = 1e-3
+# 复合词拆分的最小粒度：两段都要是成词的分量，三个字母起。
+MIN_SPLIT_PART = 3
+MAX_SPLIT_PARTS = 4
+MIN_SPLIT_WORD = 4
 
 
 def midi_to_name(midi):
@@ -44,7 +48,8 @@ class ScoreConverter:
     """把外部音符转换为 DS 段落。音素表/拼音词典/拼音函数都可注入。"""
 
     def __init__(self, phoneme_set, pinyin_dict, pinyin_fn=None, word_dict=None):
-        self.phoneme_set = set(phoneme_set)
+        # None 表示"不按音素表校验"（map_phonemes 已支持），测试与只查读音的场景用。
+        self.phoneme_set = set(phoneme_set) if phoneme_set is not None else None
         self.pinyin_dict = pinyin_dict
         # 英文词 → 音素（dsdict-en.yaml，26.8 万行，去重后约 9.9 万条可用）。
         # 空字典表示声库不支持英文。
@@ -161,13 +166,89 @@ class ScoreConverter:
         return self.map_phonemes(phones, "zh")
 
     def phonemes_from_word(self, word):
-        """英文词 → 音素。整词查 dsdict-en；查不到返回空列表，由调用方报错。"""
+        """英文词 → 音素。
+
+        先整词查 dsdict-en（声库自带的词典，约 12 万条，权威）；
+        整词没有时，再看能不能拆成几个词典里确实存在的子词——`heartbreaker`
+        不在词典里，但 `heart` + `breaker` 都在，拼起来就是这个词该有的音，
+        不是拟音、也不是歌曲特判。拆不动就返回空列表，由调用方报出词和位置。
+        """
         if not word:
             return []
-        raw = self.word_dict.get(word.lower())
+        key = str(word).strip().lower().replace("\u2019", "'")
+        raw = self.word_dict.get(key)
+        if raw:
+            mapped = self.map_phonemes(raw, "en")
+            if mapped:
+                return mapped
+        gerund = self.phonemes_from_dropped_g(key)
+        if gerund:
+            return gerund
+        parts = self.split_known_subwords(word)
+        if not parts:
+            return []
+        phones = []
+        for part in parts:
+            mapped = self.map_phonemes(self.word_dict.get(part) or [], "en")
+            if not mapped:
+                return []
+            phones.extend(mapped)
+        return phones
+
+    def phonemes_from_dropped_g(self, word):
+        """把 `waitin` / `waitin'` 这类吞掉 g 的写法接回 -ing 读音。
+
+        歌词里的 g 音脱落很常见（waitin'、nothin'、mornin'），它不是复合词，
+        拆子词会拆错（wai + tin）。这里只做一条可验证的规则：去掉尾部
+        in / in' 后补回 ing，并且补出来的词必须在词典里。
+        """
+        key = str(word or "").strip().lower().replace("\u2019", "'")
+        if key.endswith("'"):
+            key = key.rstrip("'")
+        if not key.endswith("in") or len(key) < 5 or not re.fullmatch(r"[a-z]+", key):
+            return []
+        raw = self.word_dict.get(key[:-2] + "ing")
         if not raw:
             return []
         return self.map_phonemes(raw, "en")
+
+    def split_known_subwords(self, word):
+        """把词典里没有的词拆成若干词典里有的子词；拆不动返回 None。
+
+        规则保守到不会造音：
+          * 只拆纯字母词（撇号、连字符、数字不拆，避免把 don't 拆成 don + t）；
+          * 每段至少 MIN_SPLIT_PART 个字母，段数不超过 MAX_SPLIT_PARTS；
+          * 必须完整覆盖整个词，每段都要在英文词典里；
+          * 段数最少优先；同段数时让最短的段尽量长（heart+breaker 而不是
+            heartbreak+er：两段都两段，后者把一个单词切成 9+2，音会断在错的地方）。
+        """
+        key = str(word or "").strip().lower()
+        if len(key) < MIN_SPLIT_WORD or not re.fullmatch(r"[a-z]+", key):
+            return None
+        n = len(key)
+        best = [None] * (n + 1)
+        best[n] = ()
+
+        def rank(parts):
+            return (len(parts), -min(len(part) for part in parts))
+
+        for i in range(n - 1, -1, -1):
+            choice = None
+            for j in range(n, i + MIN_SPLIT_PART - 1, -1):
+                part = key[i:j]
+                if len(part) < MIN_SPLIT_PART or part not in self.word_dict:
+                    continue
+                rest = best[j]
+                if rest is None:
+                    continue
+                candidate = (part,) + rest
+                if len(candidate) > MAX_SPLIT_PARTS:
+                    continue
+                if choice is None or rank(candidate) < rank(choice):
+                    choice = candidate
+            best[i] = choice
+        parts = best[0]
+        return parts if parts and len(parts) > 1 else None
 
     @staticmethod
     def split_onset(phones):
@@ -240,6 +321,7 @@ class ScoreConverter:
                 cursor = start + dur
                 continue
             units = []
+            unreadable = []
             readings = list(reading_at.get(index, []))
             han_seen = 0
             for match in TOKEN.finditer(lyric):
@@ -254,6 +336,15 @@ class ScoreConverter:
                     phones = self.phonemes_from_reading(reading)
                 if phones:
                     units.append((tok, phones, latin))
+                else:
+                    # 不许静默删词：唱不出来的词连同它的位置一起报出去。
+                    unreadable.append(tok)
+            if unreadable:
+                where = "、".join(f"「{tok}」（{start:.2f} 秒）" for tok in unreadable)
+                raise ValueError(
+                    f"{where} 没有可唱的音素：声库词典查不到，也无法可靠拆成已知子词。"
+                    "请改写这个词，或换一个有相应读音的声库"
+                )
             if not units:
                 raise ValueError(f"「{lyric}」没有可唱的音素（声库音素表里查不到读音）")
             step = dur / len(units)

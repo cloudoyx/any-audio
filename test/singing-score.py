@@ -90,6 +90,51 @@ with tempfile.TemporaryDirectory() as tmp:
     no_en = ScoreConverter(set(mixed_phones.keys()), {"yan": "y ian"}, word_dict={})
     check("声库无英文词典时英文词返回空", no_en.phonemes_from_word("hush") == [], "")
 
+    # ---- 复合词与 g 音脱落（第三轮：整句失败修复）----
+    # phoneme_set=None 时 map_phonemes 原样返回，正好单独考察「怎么取读音」。
+    parts_dict = {
+        "heart": ["en/hh", "en/aa", "en/r", "en/t"],
+        "breaker": ["en/b", "en/r", "en/ey", "en/k", "en/er"],
+        "heartbreak": ["en/hh", "en/aa", "en/r", "en/t", "en/b", "en/r", "en/ey", "en/k"],
+        "er": ["en/er"],
+        "wait": ["en/w", "en/ey", "en/t"],
+        "in": ["en/ih", "en/n"],
+        "wai": ["en/w", "en/ay"],
+        "tin": ["en/t", "en/ih", "en/n"],
+        "waiting": ["en/w", "en/ey", "en/dx", "en/ih", "en/ng"],
+        "hush": ["en/hh", "en/ah", "en/sh"],
+    }
+    parts = ScoreConverter(None, {}, word_dict=parts_dict)
+    check("复合词 heartbreaker 拆成 heart+breaker", parts.split_known_subwords("heartbreaker") == ("heart", "breaker"),
+          str(parts.split_known_subwords("heartbreaker")))
+    check(
+        "heartbreaker 音素 = heart + breaker（不是 heartbreak + er）",
+        parts.phonemes_from_word("heartbreaker") == parts_dict["heart"] + parts_dict["breaker"],
+        str(parts.phonemes_from_word("heartbreaker")),
+    )
+    check("已知整词仍然整词查（heart 不被拆）", parts.phonemes_from_word("heart") == parts_dict["heart"], "")
+    check("g 音脱落 waitin → waiting 读音", parts.phonemes_from_word("waitin") == parts_dict["waiting"],
+          str(parts.phonemes_from_word("waitin")))
+    check("带撇号的 waitin' 同样接回 waiting", parts.phonemes_from_word("waitin'") == parts_dict["waiting"],
+          str(parts.phonemes_from_word("waitin'")))
+    check("拆不动的词返回空（由调用方报错）", parts.phonemes_from_word("zzzznotaword") == [], "")
+    check("撇号词不参与复合词拆分", parts.split_known_subwords("don't") is None, "")
+    check("太短的词不拆分", parts.split_known_subwords("abc") is None, "")
+
+    # 唱不出来的词必须连词带位置报出来，不能静默删掉。
+    try:
+        parts.convert([[3.5, 1.0, 60, "zqxjv"]])
+        check("不可发音的词明确报错", False, "no error raised")
+    except ValueError as exc:
+        message = str(exc)
+        check("不可发音的词明确报错并带位置", "zqxjv" in message and "3.50" in message, message)
+    try:
+        parts.convert([[1.0, 1.0, 60, "heartbreaker zqxjv"]])
+        check("多词歌词里的坏词不被静默丢弃", False, "no error raised")
+    except ValueError as exc:
+        message = str(exc)
+        check("多词歌词里的坏词被点名", "zqxjv" in message and "heartbreaker" not in message, message)
+
 # 全量扫描（正式环境存在时）
 FORMAL_BANK = Path.home() / ".dsh" / "anyaudio" / "singing" / "voicebank" / "Qixuan_v2.7.0_DiffSinger_OpenUtau"
 if (FORMAL_BANK / "dsconfig.yaml").is_file():
@@ -117,6 +162,14 @@ if (FORMAL_BANK / "dsdur" / "dsdict-en.yaml").is_file():
         check("正式声库英文词 hush 有音素", got == ["en/hh", "en/ah", "en/sh"], str(got))
         check("正式声库英文词大小写不敏感", conv.phonemes_from_word("Hush") == got, "")
         check("正式声库英文词查不到时返回空", conv.phonemes_from_word("zzzznotaword") == [], "")
+        # 第三轮：Moon River 第 4 句整句失败的正是这个词。
+        heart = conv.phonemes_from_word("heart")
+        breaker = conv.phonemes_from_word("breaker")
+        check("正式声库 heartbreaker 拆成 heart+breaker 并拼出音素",
+              conv.split_known_subwords("heartbreaker") == ("heart", "breaker")
+              and conv.phonemes_from_word("heartbreaker") == heart + breaker,
+              str(conv.split_known_subwords("heartbreaker")))
+        check("正式声库整词仍然优先（heart 不被拆）", conv.split_known_subwords("heart") is None, "")
     except Exception as exc:  # noqa: BLE001
         print(f"SKIP 英文实库（依赖不可用）：{exc}")
 
