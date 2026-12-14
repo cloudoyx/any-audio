@@ -15,23 +15,34 @@
 | `roll.js` | 覆盖式界面与试听运输（三种模式、含伴奏、撤销、歌词、应用） |
 | `index.js` | 面板挂载入口：`canEditSingMaterial` / `rollTargetFor` / `SingRollEntryButton` / `SingRoll` |
 
-## 面板接线（剪辑台已有 `roll-hook.js` 挂点）
+## 面板接线（一行注册，剪辑台已有挂点）
+
+在 `src/client/index.js` 里加一行：
+
+```js
+import './clipbay/roll/register.js'
+```
+
+`register.js` 会向 `roll-hook.js` 注册实现：剪辑台因此画出轨头的「改谱」，
+面板的 `openScore` 把上下文交给 `Render`，由剪辑台容器以 `embedded: true`
+挂载卷帘窗。没有这一行时挂点保持未实现，界面上不会出现假按钮。
+
+手动接线（需要自定义挂载方式时）：
 
 ```js
 import { SingRoll } from './roll/index.js'
 import { rollPropsFromOpen } from './roll/hook-props.js'
 import { registerPianoRoll } from './roll-hook.js'
 
-// 插件加载时注册；没有实现时轨头不会出现「改谱」。
 registerPianoRoll({
+  Render({ context, onClose }) {
+    const props = rollPropsFromOpen(context, { onClose })
+    return props ? h(SingRoll, { ...props, embedded: true }) : null
+  },
   open(context) {
-    const props = rollPropsFromOpen(context, { onClose: () => setRolling(null) })
-    if (props) setRolling(props)
+    // 剪辑台负责挂载 Render；这里可以留空。
   },
 })
-
-// 面板容器内（需 position: relative）：
-rolling && h(SingRoll, { ...rolling, embedded: true, onClose: () => setRolling(null) })
 ```
 
 `rollPropsFromOpen` 已经处理「优先选中片段，其次播放线下的片段」并把上下文转成
