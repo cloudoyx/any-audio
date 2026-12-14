@@ -7,6 +7,7 @@
   * 尾部孤立空词（尾静音必须保留，不能靠整体拉伸或末尾补静音掩盖）；
   * 同一音节连续延音（无停顿）仍然并入上一个音节；
   * 英文歌词的延音与孤立空词；
+  * 词表查不到的字只丢那个字、按延音唱，时间一秒不吞；
   * 已保存的失败谱（ANYAUDIO_FAILING_SCORE 指向时）逐音起点与总时长。
 
 不联网，不依赖声库。运行：
@@ -154,7 +155,37 @@ check("英文空词：第一处延音仍并入 hush（slur=1）",
       any(abs(at - 0.5) < 0.002 and n["slur"] == 1 and not n["rest"] for at, n in built), "")
 check("英文歌词仍然可发音", text == "hush hush", repr(text))
 
-# ---- 6. 已保存失败谱：逐音起点与总时长 ----
+# ---- 6. 词表查不到的字：只丢那个字，时间保全 ----
+conv = converter(word_dict)
+dropped = []
+score = [
+    [0.0, 0.5, 60, "hush"],
+    [0.5, 0.4, 62, "zzzznotaword"],
+    [0.9, 0.4, 63, ""],
+    [1.4, 0.5, 64, "hush"],
+]
+ds, notes, text, lang = conv.convert(score, max_seconds=100000, strict=False, dropped=dropped)
+built = assert_onsets("查不到的字", score, notes)
+check("查不到的字被点名记录", dropped == [{"word": "zzzznotaword", "at": 0.5}], str(dropped))
+check("查不到的字也写进转换结果", ds.get("dropped_words") == dropped, str(ds.get("dropped_words")))
+check("查不到的字按延音接上（时间不吞）", abs(sum(n["dur"] for n in notes) - 1.9) < 1e-3,
+      str(sum(n["dur"] for n in notes)))
+check("查不到的字不连累整句", text == "hush hush", repr(text))
+
+conv = converter(word_dict)
+dropped = []
+score = [
+    [0.0, 0.5, 60, "hush"],
+    [1.2, 0.4, 62, "zzzznotaword"],
+    [2.0, 0.4, 63, "hush"],
+]
+ds, notes, text, lang = conv.convert(score, max_seconds=100000, strict=False, dropped=dropped)
+built = assert_onsets("停顿后的查不到的字", score, notes)
+check("停顿后的查不到的字留等长静音", any(at == 1.2 and n["rest"] for at, n in built), str(built))
+check("停顿后的查不到的字总时长不变", abs(sum(n["dur"] for n in notes) - 2.4) < 1e-3,
+      str(sum(n["dur"] for n in notes)))
+
+# ---- 7. 已保存失败谱：逐音起点与总时长 ----
 FAILING = os.environ.get("ANYAUDIO_FAILING_SCORE", "").strip()
 if FAILING and Path(FAILING).is_file():
     data = json.loads(Path(FAILING).read_text(encoding="utf-8"))
