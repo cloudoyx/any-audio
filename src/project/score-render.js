@@ -56,6 +56,7 @@ export async function renderRegions({
   voicebank = null,
   device = 'auto',
   maxSeconds = 300,
+  method = 'direct',
 } = {}) {
   if (!Array.isArray(regions)) throw new ScoreError('渲染需要区域数组')
   const todo = regions.filter((region) => Array.isArray(region.notes) && region.notes.length > 0)
@@ -74,7 +75,10 @@ export async function renderRegions({
       const out = join(scratch, `region-${index + 1}.wav`)
       let result
       try {
-        result = await manager.sing({ notes, out, maxSeconds })
+        result = await manager.sing({
+          notes, out, maxSeconds,
+          ...(method === 'ears' ? { method: 'ears' } : {}),
+        })
       } catch (error) {
         throw new ScoreError(`第 ${region.index + 1} 个改动片段重唱失败：${error.message}`)
       }
