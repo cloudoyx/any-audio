@@ -12,7 +12,7 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
-const script = join(root, 'test', 'ears_engine.py')
+const suites = [join(root, 'test', 'ears_engine.py'), join(root, 'test', 'ears_worker.py')]
 const candidates = [
   process.env.EARS_TEST_PYTHON,
   process.env.ANYAUDIO_EARS_PYTHON,
@@ -21,7 +21,7 @@ const candidates = [
   'python3',
 ].filter(Boolean)
 
-async function runPython(command) {
+async function runPython(command, script) {
   const scratch = await mkdtemp(join(tmpdir(), 'anyaudio-ears-test-'))
   const outPath = join(scratch, 'stdout')
   const errPath = join(scratch, 'stderr')
@@ -48,17 +48,15 @@ async function runPython(command) {
 }
 
 let chosen = null
-let imported = false
 for (const candidate of candidates) {
   if (candidate.includes('/') || candidate.includes('\\')) {
     if (!existsSync(candidate)) continue
   }
   try {
-    const probe = await runPython(candidate)
+    const probe = await runPython(candidate, suites[0])
     // A missing import fails with a traceback and no JSON on stdout.
     if (probe.stdout.trim().startsWith('{')) {
       chosen = candidate
-      imported = true
       break
     }
   } catch {
@@ -72,24 +70,29 @@ if (!chosen) {
   process.exit(0)
 }
 
-const result = await runPython(chosen)
-let document = null
-try {
-  document = JSON.parse(result.stdout)
-} catch {
-  console.log(`FAIL the ears algorithm tests produced no JSON\n${result.stdout}\n${result.stderr}`)
-  process.exit(1)
-}
-
 let failed = 0
-for (const check of document.results) {
-  if (check.ok) {
-    console.log(`ok   ${check.name}`)
-  } else {
+let checks = 0
+for (const script of suites) {
+  const result = await runPython(chosen, script)
+  let document = null
+  try {
+    document = JSON.parse(result.stdout)
+  } catch {
     failed++
-    console.log(`FAIL ${check.name}\n     ${check.error}`)
-    if (check.trace) console.log(check.trace.split('\n').slice(-4).join('\n'))
+    console.log(`FAIL ${script} produced no JSON\n${result.stdout}\n${result.stderr}`)
+    continue
+  }
+  checks += document.checks
+  for (const check of document.results) {
+    if (check.ok) {
+      console.log(`ok   ${check.name}`)
+    } else {
+      failed++
+      console.log(`FAIL ${check.name}\n     ${check.error}`)
+      if (check.trace) console.log(check.trace.split('\n').slice(-4).join('\n'))
+    }
   }
 }
-console.log(`\n${document.checks - document.failed} passed, ${failed} failed (${chosen})`)
-if (failed > 0) process.exit(1)
+
+console.log(`\n${checks - failed} passed, ${failed} failed (${chosen})`)
+if (failed > 0 || checks === 0) process.exit(1)
