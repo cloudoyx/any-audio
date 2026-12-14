@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { EARS_TASKS } from '../src/audio/ears-process.js'
 import { EarsError } from '../src/audio/ears-process.js'
-import { earsToolDefinition, setEarsJobRunner } from '../src/tools/ears.js'
+import { __earsToolTest, earsToolDefinition, setEarsJobRunner } from '../src/tools/ears.js'
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
 const testDir = join(root, '.anyaudio', 'test-ears-tool')
@@ -27,6 +27,10 @@ async function step(name, fn) {
 const exec = { agent: { workspaceRoot: root } }
 const definition = earsToolDefinition
 const schema = definition.parameters
+
+function renderText(value) {
+  return definition.output.render({}, value).map((block) => block.text).join('\n')
+}
 
 await rm(testDir, { recursive: true, force: true })
 await mkdir(testDir, { recursive: true })
@@ -129,8 +133,8 @@ await step('a missing capability is reported with the page to install it', async
     error = caught
   }
   assert(error, 'the failure surfaces')
-  assert(/Settings → AnyAudio → Ears/.test(error.message), `the hint survives: ${error.message}`)
-  assert(/耳朵/.test(error.message), 'the Chinese settings path is in the message')
+  assert(/耳朵缺少识谱/.test(error.message), `the missing item is named: ${error.message}`)
+  assert(/设置页：AnyAudio → 耳朵/.test(error.message), 'the Chinese settings path is in the message')
 })
 
 await step('the default language comes from the config', async () => {
@@ -160,6 +164,158 @@ await step('the returned notes are omitted, not faked, when no score was produce
   const value = await definition.execute({ input, tasks: ['transcribe'] }, exec)
   assert.deepEqual(value.notes, [], 'no notes without a score')
   assert.equal(value.notesNote, undefined, 'and no promise of a score file')
+})
+
+await step('the job folder is chosen by the tool, so a failure and a retry can name it', async () => {
+  let seen = null
+  setEarsJobRunner(async (options) => {
+    seen = options
+    return fakeResult({ outDir: options.outDir })
+  })
+  const value = await definition.execute({ input: '.anyaudio/test-ears-tool/song.wav' }, exec)
+  const folder = String(seen.outDir).replace(/\\/g, '/')
+  assert.match(folder, /\.anyaudio\/ears\/song-\d+$/, `the default folder is under .anyaudio/ears: ${folder}`)
+  assert.equal(value.retry.outDir, value.outDir, 'the retry folder is the folder that was written')
+  assert(value.outDir.startsWith('.anyaudio/ears/'), `the folder is relative in the answer: ${value.outDir}`)
+})
+
+await step('a named job folder is kept, so a retry stays on the same task', async () => {
+  let seen = null
+  setEarsJobRunner(async (options) => {
+    seen = options
+    return fakeResult({ outDir: options.outDir })
+  })
+  const value = await definition.execute({ input, outDir: '.anyaudio/test-ears-tool/kept-job' }, exec)
+  assert.equal(seen.outDir.replace(/\\/g, '/'), join(root, '.anyaudio', 'test-ears-tool', 'kept-job').replace(/\\/g, '/'))
+  assert.equal(value.retry.outDir, '.anyaudio/test-ears-tool/kept-job')
+})
+
+await step('the answer says which signal was analysed, what was reused and how long each step took', async () => {
+  const job = join(testDir, 'job-analysis')
+  setEarsJobRunner(async () => fakeResult({
+    outDir: job,
+    analysis: {
+      kind: 'vocal',
+      path: join(job, 'stems', 'vocal.wav'),
+      reused: true,
+      origin: 'manifest',
+      modelChanged: false,
+    },
+    timings: { fingerprint: 0.1, separate: 0, decode: 0, transcribe: 5.4, score: 5.5, total: 13.3 },
+    reuse: { separation: 'reused-separation', words: 'fresh' },
+  }))
+  const value = await definition.execute({ input, tasks: ['transcribe', 'score'] }, exec)
+  assert.equal(value.analysis.kind, 'vocal', 'the vocal is the analysed signal')
+  assert.equal(value.analysis.label, '已分离人声', 'it is labelled in words')
+  assert.equal(value.analysis.reused, true, 'the reuse is stated')
+  assert.match(String(value.analysis.source).replace(/\\/g, '/'), /stems\/vocal\.wav$/, 'the source path is named')
+  assert.equal(value.timings.total, 13.3, 'the stage times are handed through')
+  assert.equal(value.reuse.separation, 'reused-separation', 'the reuse record is handed through')
+  assert.equal(value.retry.separated, true, 'the retry folder is marked as already separated')
+  const text = renderText(value)
+  assert(/分析来源：已分离人声（复用已有分轨）/.test(text), `the analysis source is rendered: ${text}`)
+  assert(/分步耗时：听写 5\.4s · 识谱 5\.5s · 合计 13\.3s/.test(text), `the stage times are rendered: ${text}`)
+  assert(/重试：传 outDir="/.test(text), `the retry folder is rendered: ${text}`)
+})
+
+await step('a failure after separation hands back the folder to retry in, in Chinese', async () => {
+  setEarsJobRunner(async (options) => {
+    await mkdir(join(options.outDir, 'stems'), { recursive: true })
+    await writeFile(join(options.outDir, 'stems', 'vocal.wav'), Buffer.from('RIFF'))
+    await writeFile(join(options.outDir, 'result.json'), JSON.stringify({
+      ok: false, code: 'TASK_FAILED', error: 'RuntimeError: transcription crashed',
+      timings: { separate: 12.4, transcribe: 0.4, total: 12.8 },
+    }), 'utf8')
+    throw new EarsError('RuntimeError: transcription crashed', { code: 'TASK_FAILED' })
+  })
+  let error = null
+  try {
+    await definition.execute({ input, tasks: ['separate', 'transcribe'] }, exec)
+  } catch (caught) {
+    error = caught
+  }
+  assert(error, 'the failure surfaces')
+  const message = error.message
+  assert(/分轨已完成/.test(message), `the finished separation is stated: ${message}`)
+  assert(/outDir="\.anyaudio[\\/]ears[\\/]song-\d+"/.test(message), `the retry folder is named: ${message}`)
+  assert(/不会重新分轨/.test(message), `the retry reuses the separation: ${message}`)
+  assert(/分轨 12\.4s/.test(message), `the time already spent is reported: ${message}`)
+})
+
+await step('a job without separation says it listened to the original mix', async () => {
+  const job = join(testDir, 'job-mix')
+  setEarsJobRunner(async () => fakeResult({
+    outDir: job,
+    products: { words: join(job, 'words.json') },
+    analysis: { kind: 'mix', path: join(job, 'analysis.wav'), reused: false, origin: 'none', modelChanged: null },
+    timings: { fingerprint: 0, decode: 0.1, transcribe: 5.6, total: 5.7 },
+    reuse: { separation: 'none', words: 'fresh' },
+    score: undefined,
+  }))
+  const value = await definition.execute({ input, tasks: ['transcribe'] }, exec)
+  assert.equal(value.analysis.kind, 'mix', 'the mix is the analysed signal')
+  assert.equal(value.analysis.label, '原曲', 'it is labelled in words')
+  assert.match(value.analysis.note, /没有分轨/, 'the note says why')
+  assert(value.warnings.some((line) => /原曲/.test(line)), `the mix is called out: ${value.warnings}`)
+  assert.match(renderText(value), /分析来源：原曲/, 'the render names the mix')
+})
+
+await step('a stale separation is refused in Chinese with the right retry', async () => {
+  setEarsJobRunner(async (options) => {
+    await mkdir(options.outDir, { recursive: true })
+    await writeFile(join(options.outDir, 'result.json'), JSON.stringify({
+      ok: false, code: 'SEPARATION_STALE', reason: 'input-changed',
+      error: 'the audio in this job folder is not the file that was separated',
+    }), 'utf8')
+    throw new EarsError('the audio in this job folder is not the file that was separated', { code: 'SEPARATION_STALE' })
+  })
+  let error = null
+  try {
+    await definition.execute({ input, tasks: ['transcribe', 'score'] }, exec)
+  } catch (caught) {
+    error = caught
+  }
+  assert(error, 'the refusal surfaces')
+  const message = error.message
+  assert(/源文件被换过或改过/.test(message), `the reason is said in words: ${message}`)
+  assert(/重跑分轨/.test(message), `the correct retry is named: ${message}`)
+  assert(/没有偷偷改听原曲/.test(message), 'the mix fallback is explicitly refused')
+  assert(!/分轨已完成/.test(message), 'a rejected separation is not offered as usable')
+})
+
+await step('a stale transcript says to rerun transcription on this folder', async () => {
+  setEarsJobRunner(async (options) => {
+    await mkdir(options.outDir, { recursive: true })
+    await writeFile(join(options.outDir, 'result.json'), JSON.stringify({
+      ok: false, code: 'STALE_WORDS', reason: 'words-for-another-signal',
+      error: 'the transcript describes a different signal',
+    }), 'utf8')
+    throw new EarsError('the transcript describes a different signal', { code: 'STALE_WORDS' })
+  })
+  let error = null
+  try {
+    await definition.execute({ input, tasks: ['score'] }, exec)
+  } catch (caught) {
+    error = caught
+  }
+  assert(error, 'the refusal surfaces')
+  const message = error.message
+  assert(/另一段音频/.test(message), `the stale words are explained: ${message}`)
+  assert(/重跑听写/.test(message), `the correct retry is named: ${message}`)
+  assert(/outDir="\.anyaudio[\\/]ears[\\/]song-\d+"/.test(message), 'the folder is named')
+})
+
+await step('the base environment is called 耳朵基础环境', () => {
+  assert.deepEqual(
+    __earsToolTest.describeInstall({ base: { installed: false }, components: [{ id: 'separate', installed: false }] }),
+    ['耳朵基础环境', '分轨'],
+    'the base and the stems are named in the product words',
+  )
+  assert.deepEqual(
+    __earsToolTest.describeInstall({ base: { installed: true }, components: [{ id: 'score', installed: true }] }),
+    [],
+    'nothing is listed when everything is installed',
+  )
 })
 
 await rm(testDir, { recursive: true, force: true })
