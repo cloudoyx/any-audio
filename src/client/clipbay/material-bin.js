@@ -137,7 +137,46 @@ export function MaterialBin({ root, projectId, materials, project, onDeleted, do
         error ? h('p', { style: { ...S.desc, color: C.bad, margin: 0 } }, error) : null,
         rows.length === 0
           ? h('p', { style: { ...S.desc, margin: 0 } }, t('这个工程还没有素材。'))
-          : h('table', { style: { width: '100%', borderCollapse: 'collapse', fontSize: 11 } },
+          // In the dock the column is ~330px wide: six table columns do not fit, and
+          // the header cells wrapped one character per line (measured in the browser
+          // at 1536×760 — 「实测电平」 stacked into a vertical strip). The docked view
+          // is the list the 交互稿 draws instead: one row per material, the numbers on
+          // a quiet second line.
+          : docked
+            ? h('div', { style: { display: 'flex', flexDirection: 'column' } },
+              rows.map(({ material, count, label }) => h('div', {
+                key: material.id,
+                style: {
+                  display: 'flex', alignItems: 'center', gap: 6, padding: '5px 0',
+                  borderBottom: `1px solid ${C.border}`, minWidth: 0,
+                },
+              },
+                h('div', { style: { flex: 1, minWidth: 0 } },
+                  h('div', {
+                    title: material.source?.label || label || material.id,
+                    style: { fontSize: 11.5, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
+                  }, material.source?.label || label || material.id),
+                  h('div', {
+                    style: {
+                      fontSize: 10, color: C.muted, fontVariantNumeric: 'tabular-nums',
+                      overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+                    },
+                  }, `${material.kind} · ${Number(material.durationSec || 0).toFixed(2)}s · `
+                    + `${typeof material.rmsDb === 'number' ? dbLabel(material.rmsDb) : t('未知')} · `
+                    + (count ? `${count} ${t('个片段')}` : t('未引用'))),
+                ),
+                h(Btn, { onClick: () => preview(material.id), style: tinyBtn, title: t('试听这段素材') }, playing === material.id ? '⏸' : '▶'),
+                count === 0
+                  ? h(Btn, {
+                    onClick: () => remove(material.id),
+                    disabled: busy === material.id,
+                    style: { ...tinyBtn, borderColor: C.bad, color: C.bad },
+                    title: t('删除这个没有被引用的素材（不可撤销）'),
+                  }, busy === material.id ? '…' : '✕')
+                  : null,
+              )),
+            )
+            : h('table', { style: { width: '100%', borderCollapse: 'collapse', fontSize: 11 } },
             h('thead', null,
               h('tr', null,
                 h('th', { style: { ...cell, textAlign: 'left', color: C.muted, fontWeight: 500 } }, t('素材')),

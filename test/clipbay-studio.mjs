@@ -161,6 +161,20 @@ test('the enlarged preview floats over the panel and does not stop playback', ()
   assert.match(overlay, /setPreviewBig\(false\)/, 'and it closes')
 })
 
+test('only one <video> is mounted at a time', () => {
+  // Measured in Chrome: with the enlarged preview open there were two elements on
+  // the same mp4, and afterwards every later element in that tab sat at
+  // readyState 0 — including one created fresh. The dock yields the picture while
+  // the overlay owns it, so the playhead keeps moving and the decoder does not
+  // fight itself.
+  const start = panel.indexOf("title: tr('点一下放大', 'Click to enlarge')")
+  assert.ok(start > 0, 'the dock picture exists')
+  const block = panel.slice(start, panel.indexOf('h(Preview', start) + 60)
+  assert.match(block, /previewBig\s*\n?\s*\? h\('div'/, 'the dock replaces the element while the overlay is up')
+  assert.match(block, /tr\('正在大图预览', 'Showing the enlarged preview'\)/, 'and says why it is empty')
+  assert.match(block, /: h\(Preview, \{ root, projectId, project, transport \}\)/, 'otherwise it draws it')
+})
+
 test('a long chain scrolls inside the column instead of squeezing the tracks', () => {
   assert.match(dock, /flex: 1, minHeight: 0, overflow: 'auto'/, 'the editor area is the scroller')
   // The column itself must be able to shrink, or the scroller never gets a height.

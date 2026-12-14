@@ -995,7 +995,22 @@ function ProjectShell({ root, projectId, onBack, inputActions, useInput, setting
                   onClick: () => setPreviewBig(true),
                   title: tr('点一下放大', 'Click to enlarge'),
                   style: { position: 'relative', aspectRatio: '16 / 9', background: '#000', borderRadius: 6, overflow: 'hidden', cursor: 'zoom-in' },
-                }, h(Preview, { root, projectId, project, transport })),
+                },
+                  // One <video> at a time. Two elements on the same source made
+                  // Chrome's media stack stall at readyState 0 for every later
+                  // element in the tab (measured: colour bars, then black, and a
+                  // freshly created element could not load either). While the big
+                  // preview is up it owns the picture; the dock says so and keeps
+                  // the space so the column does not jump.
+                  previewBig
+                    ? h('div', {
+                      style: {
+                        position: 'absolute', inset: 0, display: 'flex', alignItems: 'center',
+                        justifyContent: 'center', color: C.muted, fontSize: 11, textAlign: 'center', padding: 8,
+                      },
+                    }, tr('正在大图预览', 'Showing the enlarged preview'))
+                    : h(Preview, { root, projectId, project, transport }),
+                ),
             )
             : null,
           h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, padding: '7px 10px 3px', flex: '0 0 auto' } },
