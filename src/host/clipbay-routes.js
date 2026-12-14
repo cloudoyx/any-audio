@@ -618,15 +618,22 @@ async function handle(req, res, { url, method, path, ctx }) {
 
     let result
     try {
-      result = await withRenderQueue(`ears:${materialId}`, () => earsScoreRunner({
-        workspaceRoot: root,
-        projectId,
-        materialId,
-        input,
-        lyrics,
-        language,
-      }))
+      result = await withRenderQueue(`ears:${materialId}`, async () => {
+        // A second click may have queued while the first pass was running; it
+        // must not overwrite the score the first one just wrote.
+        const fresh = await resolveMaterialScore(dir, material)
+        if (fresh.editable) throw new RouteError(409, '这段演唱已经有谱，不需要恢复')
+        return earsScoreRunner({
+          workspaceRoot: root,
+          projectId,
+          materialId,
+          input,
+          lyrics,
+          language,
+        })
+      })
     } catch (error) {
+      if (error instanceof RouteError) throw error
       throw new RouteError(502, `耳朵恢复谱失败：${error.message}`)
     }
     const notes = Array.isArray(result?.notes) ? result.notes : []
