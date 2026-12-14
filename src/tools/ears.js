@@ -193,6 +193,8 @@ export const earsToolDefinition = finalizeTool({
     'transcribe + score (skip separate, which would only hurt an already-clean voice); dialogue, an audiobook or a word check → transcribe only. ' +
     'Default to all three only for a mixed song. ' +
     'Pass language:"zh" for Chinese and "en" for English; use "auto" only when the language is genuinely unknown, because a short clip is where detection guesses wrong. ' +
+    'Chinese is read by FunASR and English by Whisper Medium — the accepted engines; a leftover Whisper small can still produce words but is only a compatibility fallback, ' +
+    'so say it is not the accepted setup and point to Settings → AnyAudio → 耳朵 to install the language needed. ' +
     'Pass "lyrics" when the person already knows the words: it is the fallback when no transcript can be produced (timing is then estimated and the report says so). ' +
     'With a transcript the transcript wins because it is what was actually sung, and a difference from the supplied lyrics is a doubt to report — ' +
     'the lyrics string is not automatically the correction. ' +
@@ -229,7 +231,8 @@ export const earsToolDefinition = finalizeTool({
         description:
           'What to do, in the fixed order separate → transcribe → score. ' +
           'A mixed song: all three. A dry vocal or the person\'s own recording: transcribe + score, no separate. ' +
-          'Dialogue, audiobook or words only: transcribe. separate: vocal/backing stems. transcribe: timed words. ' +
+          'Dialogue, audiobook or words only: transcribe. separate: vocal/backing stems. ' +
+          'transcribe: timed words (Chinese FunASR, English Whisper Medium; old Whisper small is a compatibility fallback). ' +
           'score: notes with lyrics attached (needs transcribe output; it runs transcription itself when tasks only lists score). ' +
           'Default: all three.',
       },
@@ -237,7 +240,8 @@ export const earsToolDefinition = finalizeTool({
         type: 'string',
         enum: ['auto', 'zh', 'en'],
         description:
-          'Spoken language for transcription: "zh" for Chinese, "en" for English. "auto" detects it and is the fallback; ' +
+          'Spoken language for transcription: "zh" (FunASR) for Chinese, "en" (Whisper Medium) for English. ' +
+          '"auto" decides from the lyrics or the first half-minute and routes to that language\'s engine; ' +
           'pin it whenever the words are Chinese or English, because short clips are where detection errs.',
       },
       lyrics: {

@@ -1,6 +1,6 @@
-// Pending with the anyaudio_sing description: this file is held back while the
-// same file carries another session's execution changes. Commit it together
-// with the sing.js description, not before.
+// Agent-facing guidance for anyaudio_sing: the description must keep the
+// supplied recording ahead of a web score, the real-score lookup for a named
+// song, and the lyric-only review rules.
 import assert from 'node:assert/strict'
 import { singToolDefinition } from '../src/tools/sing.js'
 

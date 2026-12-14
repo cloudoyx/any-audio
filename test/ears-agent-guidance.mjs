@@ -87,6 +87,17 @@ await test('ears description makes the wish enough and picks tasks by input', ()
   assert.match(earsText, /language:"zh"[^.]*"en"/i, 'Chinese and English are named explicitly')
 })
 
+await test('ears description names the accepted engine per language', () => {
+  assert.match(earsText, /Chinese is read by FunASR/i, 'Chinese runs on FunASR')
+  assert.match(earsText, /English by Whisper Medium/i, 'English runs on Whisper Medium')
+  assert.match(earsText, /leftover Whisper small[^.]*compatibility fallback/i, 'old small is only a fallback')
+  assert.match(earsText, /Settings → AnyAudio → 耳朵/i, 'the settings page is named in the person\'s words')
+  const language = earsToolDefinition.parameters.properties.language.description
+  assert.match(language, /"zh" \(FunASR\)/i)
+  assert.match(language, /"en" \(Whisper Medium\)/i)
+  assert.match(language, /first half-minute/i, 'auto explains how the language is decided')
+})
+
 await test('ears description carries the review handoff contract', () => {
   assert.match(earsText, /earsJob/i, 'the job is referenced, not copied')
   assert.match(earsText, /review evidence/i, 'the handoff is evidence, not a certificate')
@@ -105,8 +116,8 @@ await test('ears parameter descriptions say how to choose and retry', () => {
   assert.match(tasks, /transcribe \+ score/i)
   assert.match(tasks, /dialogue/i)
   const language = earsToolDefinition.parameters.properties.language.description
-  assert.match(language, /"zh" for Chinese/i)
-  assert.match(language, /"en" for English/i)
+  assert.match(language, /"zh" \(FunASR\) for Chinese/i)
+  assert.match(language, /"en" \(Whisper Medium\) for English/i)
   const lyrics = earsToolDefinition.parameters.properties.lyrics.description
   assert.match(lyrics, /not proof that the supplied text is the correction/i)
   const outDir = earsToolDefinition.parameters.properties.outDir.description
@@ -139,6 +150,14 @@ await test('both skills keep the same review and cover rules', async () => {
   assert.match(ears, /第一次 `render`[\s\S]*−1\.5 dBFS/)
   assert.match(ears, /fadeOutSec` 留 0/)
   assert.match(ears, /修改成本/)
+  assert.match(ears, /中文由 FunASR 逐字听写/)
+  assert.match(ears, /英文由 Whisper Medium 听写/)
+  assert.match(ears, /旧的 Whisper small/, 'the compatibility model is described')
+  assert.match(ears, /补装「中文听写（FunASR）」或「英文听写（Whisper Medium）」/, 'the fix is in product words')
+  assert.doesNotMatch(ears, /中文用同一个多语 Whisper/, 'the old one-model claim is gone')
+  assert.doesNotMatch(ears, /boundary_kept` 非空/, 'the moved-boundary doubt is gone')
+  assert.match(ears, /分句在认词之前就按音符网格定好/)
+  assert.match(ears, /分句按音符网格里的休止/)
 
   const scoring = await readFile(join(root, 'src', 'skills', 'anyaudio-scoring.md'), 'utf8')
   assert.match(scoring, /以录音的实际唱法为准/)
@@ -154,6 +173,9 @@ await test('the prompt section points at the same rules', async () => {
   assert.match(index, /never hand-copy the notes/)
   assert.match(index, /lyrics string is not automatically the correction/)
   assert.match(index, /recording is the performance/)
+  assert.match(index, /Chinese FunASR, English Whisper Medium/)
+  assert.match(index, /old Whisper small is only a compatibility fallback/)
+  assert.match(index, /never pass internal status codes or field names/i)
 })
 
 await rm(workspace, { recursive: true, force: true })

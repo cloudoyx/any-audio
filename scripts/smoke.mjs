@@ -55,7 +55,8 @@ const step = async (label, run) => {
   }
 }
 
-const EXPECTED_TOOLS = ['anyaudio_sources', 'anyaudio_music', 'anyaudio_sing', 'anyaudio_tts', 'anyaudio_sfx', 'anyaudio_project']
+const EXPECTED_TOOLS = ['anyaudio_sources', 'anyaudio_music', 'anyaudio_sing', 'anyaudio_tts', 'anyaudio_sfx', 'anyaudio_ears', 'anyaudio_project']
+const EXPECTED_SKILLS = ['anyaudio-scoring', 'anyaudio-clipbay', 'anyaudio-ears']
 
 console.log(`plugin: ${name}, inject: ${JSON.stringify(inject)}`)
 apply(ctx, {})
@@ -64,7 +65,13 @@ await new Promise((resolveWait) => setTimeout(resolveWait, 120))
 check('every tool registered', EXPECTED_TOOLS.every((tool) => tools.has(tool)) && tools.size === EXPECTED_TOOLS.length, [...tools.keys()].join(', '))
 check('tool output.render present', [...tools.values()].every((tool) => typeof tool.output?.render === 'function'))
 check('tool parameters are JSON Schema objects', [...tools.values()].every((tool) => tool.parameters?.type === 'object'))
-check('both skills registered', skills.length === 2 && skills.every((skill) => typeof skill.name === 'string' && skill.content.length > 3000), skills.map((skill) => `${skill.name} (${skill.content.length} chars)`).join(', '))
+check(
+  'every skill registered',
+  skills.length === EXPECTED_SKILLS.length
+    && EXPECTED_SKILLS.every((name) => skills.some((skill) => skill.name === name))
+    && skills.every((skill) => typeof skill.name === 'string' && skill.content.length > 3000),
+  skills.map((skill) => `${skill.name} (${skill.content.length} chars)`).join(', '),
+)
 check('system prompt hint registered', sections.length === 1 && sections[0].name === 'any-audio', `order ${sections[0]?.order}`)
 // The harness reads `section.text(context)` synchronously during request
 // assembly and never awaits it, so the smoke run has to call it the same way —
