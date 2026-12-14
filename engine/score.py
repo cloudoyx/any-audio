@@ -384,10 +384,16 @@ class ScoreConverter:
         # 首字的清声母前面补一个短休止，否则它会挤占第一个音符的时长；
         # 浊响音本身带音高，留在本音符开头即可。
         first = next((i for i, s in enumerate(syllables) if not s["rest"]), None)
-        if first is not None and syllables[first]["onset"] and not all(
+        # 前面已经有休止（包括调用方给的）时不需要再补：那段空隙已经够清声母用，
+        # 再补一段只会把这一句整体推晚。
+        if first == 0 and syllables[first]["onset"] and not all(
             self.is_sonorant(p) for p in syllables[first]["onset"]
         ):
-            syllables.insert(first, self._rest(LEADING_REST_SEC))
+            leading = self._rest(LEADING_REST_SEC)
+            # 这段休止不是谱面内容，是引擎为了让清声母不占音符时长额外加的；
+            # 标记出来，转换结果与调用方才能只把这段前移/裁掉。
+            leading["leading"] = True
+            syllables.insert(first, leading)
 
         # 第二遍：每个词 = 自己的韵母 + 下一个字的清声母（浊响音留在下一个字开头）
         for i, syl in enumerate(syllables):
@@ -415,6 +421,8 @@ class ScoreConverter:
                 if syl.get("diagnostic"):
                     note["diagnostic"] = syl["diagnostic"]
                     note["at"] = syl.get("at")
+                if syl.get("leading"):
+                    note["leading"] = True
                 notes.append(note)
 
         # 超长按音符边界截断，并去掉结尾休止
@@ -453,7 +461,17 @@ class ScoreConverter:
 
     def convert(self, score, max_seconds=300):
         notes, text, lang = self.build_from_score(score, max_seconds)
-        return self.build_ds(notes, text, lang), notes, text, lang
+        ds = self.build_ds(notes, text, lang)
+        # 句首清声母前补的真实额外时长：调用方按它把整段前移（或由引擎裁掉），
+        # 不能当成谱面里的休止；没有补时是 0。
+        ds["leading_rest_sec"] = round(self.leading_rest_sec(notes), 4)
+        return ds, notes, text, lang
+
+    @staticmethod
+    def leading_rest_sec(notes):
+        if notes and notes[0].get("leading"):
+            return float(notes[0]["dur"])
+        return 0.0
 
 
 def split_phrases(score):

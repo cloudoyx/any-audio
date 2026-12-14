@@ -13,7 +13,9 @@ shutdown。stderr 由调用方继承（不接管道），库的进度日志都�
     worker → 调用方  {"type":"ready","device":"cpu","sampleRate":44100,...}
     调用方 → worker  {"op":"sing","id":1,"notes":[[秒,时长,MIDI|null,歌词],...],
                       "out":"...","maxSeconds":300,"speaker":"..."}
-    worker → 调用方  {"type":"result","id":1,"ok":true,"seconds":...,"notes":...,...}
+    worker → 调用方  {"type":"result","id":1,"ok":true,"seconds":...,"notes":...,"leadingRestSec":...}
+                      音频与 seconds 已经扣掉句首为清声母额外补的休止（leadingRestSec），
+                      调用方按谱面时间把这一块放回即可，不要再前移一次。
     worker → 调用方  {"type":"result","id":1,"ok":false,"kind":"param|infer","error":"..."}
     调用方 → worker  {"op":"shutdown"}
 """
@@ -39,6 +41,33 @@ sys.stdout = sys.stderr
 from score import ScoreConverter  # noqa: E402
 
 MIDI_NAMES = ("C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B")
+
+
+def trim_leading_rest(path, sample_rate, seconds):
+    """裁掉引擎在句首额外插入的休止，只删这一段静音，后面的音不动。
+
+    返回 (裁掉的帧数, 裁后时长)。没有要裁的返回 (0, None)。
+    """
+    drop = int(round(max(0.0, float(seconds or 0.0)) * sample_rate))
+    if drop <= 0:
+        return 0, None
+    import wave
+
+    with wave.open(str(path), "rb") as reader:
+        channels = reader.getnchannels()
+        width = reader.getsampwidth()
+        rate = reader.getframerate()
+        total = reader.getnframes()
+        if total <= drop:
+            return 0, None
+        reader.setpos(drop)
+        data = reader.readframes(total - drop)
+    with wave.open(str(path), "wb") as writer:
+        writer.setnchannels(channels)
+        writer.setsampwidth(width)
+        writer.setframerate(rate)
+        writer.writeframes(data)
+    return drop, (total - drop) / float(rate)
 
 
 def send(payload):
@@ -190,6 +219,7 @@ class Singer:
             raise ValueError("缺少 notes：本引擎只接受外部音符，按指定旋律演唱")
         max_seconds = float(task.get("maxSeconds") or 60)
         ds, notes, text, lang = self.converter.convert(score, max_seconds)
+        leading = float(ds.get("leading_rest_sec") or 0.0)
         if not notes:
             raise ValueError("没有可唱的音符：歌词需为声库音素表里查得到读音的汉字")
         section = DSReader.DSSection(ds)
@@ -215,13 +245,16 @@ class Singer:
             raise RuntimeError(f"声码器没有写出音频：{produced}")
         import os
         os.replace(produced, out)
+        trimmed, trimmed_seconds = trim_leading_rest(out, self.sample_rate, leading)
+        if leading > 0:
+            print(f"句首额外休止 {leading:.3f}s，裁掉 {trimmed} 帧", file=sys.stderr)
         for leftover in work.glob("*.ds"):
             leftover.unlink(missing_ok=True)
         try:
             work.rmdir()
         except OSError:
             pass
-        seconds = len(results["wav"]) / float(self.sample_rate)
+        seconds = trimmed_seconds if trimmed_seconds is not None else len(results["wav"]) / float(self.sample_rate)
         return {
             "seconds": round(seconds, 3),
             "notes": len(notes),
@@ -229,6 +262,7 @@ class Singer:
             "lang": lang,
             "sampleRate": self.sample_rate,
             "text": text,
+            "leadingRestSec": round(leading, 4),
         }
 
 
