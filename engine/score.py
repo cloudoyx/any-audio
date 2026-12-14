@@ -303,11 +303,15 @@ class ScoreConverter:
     def _has_sung(syllables):
         return any(not s["rest"] for s in syllables)
 
-    def _syllables(self, items, reading_at):
+    def _syllables(self, items, reading_at, dropped=None, strict=True):
         """第一遍：拆音节。一个音节 = 一个词，可能跨多个音符（拖腔）。
 
         中英混排时按歌词里的原始顺序取词：汉字走拼音读音，英文词走整词查表。
+        `strict=False` 时，词表查不到读音的字只丢这个字、音的时间照旧，并把
+        丢掉的字记进 `dropped`（不连累整句，也不静默）。
         """
+        if dropped is None:
+            dropped = []
         syllables, text = [], []
         has_latin = False
         cursor = 0.0
@@ -350,12 +354,24 @@ class ScoreConverter:
                     unreadable.append(tok)
             if unreadable:
                 where = "、".join(f"「{tok}」（{start:.2f} 秒）" for tok in unreadable)
-                raise ValueError(
-                    f"{where} 没有可唱的音素：声库词典查不到，也无法可靠拆成已知子词。"
-                    "请改写这个词，或换一个有相应读音的声库"
-                )
+                if strict:
+                    raise ValueError(
+                        f"{where} 没有可唱的音素：声库词典查不到，也无法可靠拆成已知子词。"
+                        "请改写这个词，或换一个有相应读音的声库"
+                    )
+                for tok in unreadable:
+                    dropped.append({"word": tok, "at": round(start, 4)})
             if not units:
-                raise ValueError(f"「{lyric}」没有可唱的音素（声库音素表里查不到读音）")
+                if strict:
+                    raise ValueError(f"「{lyric}」没有可唱的音素（声库音素表里查不到读音）")
+                # 这个音一个字也唱不出来：它仍占原来的时间，前面的字按延音接上，
+                # 前面没有字就留等长静音（时间一秒不吞）。
+                if syllables and not syllables[-1]["rest"]:
+                    syllables[-1]["notes"].append((int(midi), round(dur, 4)))
+                else:
+                    syllables.append(self._rest(dur, "orphan-sustain", start))
+                cursor = start + dur
+                continue
             step = dur / len(units)
             for grapheme, phones, latin in units:
                 if latin:
@@ -373,13 +389,13 @@ class ScoreConverter:
             cursor = start + dur
         return syllables, text, has_latin
 
-    def build_from_score(self, score, max_seconds=300):
+    def build_from_score(self, score, max_seconds=300, strict=True, dropped=None):
         """外部音符 → (notes, text, lang)。"""
         items = self._parse_items(score)
         if not items:
             return [], "", "zh"
         reading_at = self._readings_by_index(items)
-        syllables, text, has_latin = self._syllables(items, reading_at)
+        syllables, text, has_latin = self._syllables(items, reading_at, dropped, strict)
 
         # 首字的清声母前面补一个短休止，否则它会挤占第一个音符的时长；
         # 浊响音本身带音高，留在本音符开头即可。
@@ -459,12 +475,19 @@ class ScoreConverter:
             "note_dur": " ".join(str(d) for d in note_dur),
         }
 
-    def convert(self, score, max_seconds=300):
-        notes, text, lang = self.build_from_score(score, max_seconds)
+    def convert(self, score, max_seconds=300, strict=True, dropped=None):
+        """外部音符 → (DS 段落, 内部音符, 文本, 语言)。
+
+        `strict=False` 时词表查不到的字只丢那个字、不丢整句；丢掉的字连同
+        时间进 `ds["dropped_words"]`，调用方据此提示，唱不了的字不会悄悄消失。
+        """
+        notes, text, lang = self.build_from_score(score, max_seconds, strict, dropped)
         ds = self.build_ds(notes, text, lang)
         # 句首清声母前补的真实额外时长：调用方按它把整段前移（或由引擎裁掉），
         # 不能当成谱面里的休止；没有补时是 0。
         ds["leading_rest_sec"] = round(self.leading_rest_sec(notes), 4)
+        if dropped:
+            ds["dropped_words"] = [dict(item) for item in dropped]
         return ds, notes, text, lang
 
     @staticmethod
