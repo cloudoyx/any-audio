@@ -171,7 +171,7 @@ def run(job):
         if curve:
             common.dump_json(os.path.join(out_dir, "pitch.json"), curve)
 
-        four, review, report = ears_score.build(notes, units, curve, duration, lang)
+        four, review, report = ears_score.build(notes, units, curve, duration, lang, rms=rms, t=times)
         score_path = os.path.join(out_dir, "score.json")
         common.dump_json(score_path, {
             "kind": "anyaudio-roll-score",

@@ -24,6 +24,12 @@ import math
 
 import numpy as np
 
+try:  # the worker puts engine/ on sys.path; a standalone import keeps working too
+    from ears_common import span_median as _span_median, span_voiced as _span_voiced
+except Exception:  # noqa: BLE001 - without the audio helpers, callers pass them in
+    _span_median = None
+    _span_voiced = None
+
 SR = 44100
 HOP = 0.01
 WIN = 0.025
@@ -41,38 +47,16 @@ MIN_NOTE = 0.12
 MIN_SPLIT = 0.30
 MIN_PART = 0.12
 YUE = 0.40
+# A whole-phrase reflow may move a word at most this far from where it was sung;
+# beyond it the word is reported as unplaced instead of quietly relocated.
+# Measured on a real 38 s window: the old rule moved a word 3 s and still said
+# "all words placed".
+REFLOW_TOLERANCE_SEC = 1.5
 
 
 # --------------------------------------------------------------------------- #
 # Phrase boundaries
 # --------------------------------------------------------------------------- #
-
-def group(notes):
-    """Blocks separated by a rest of 0.5 s or more, then split blocks at 14 s."""
-    blocks = []
-    for note in notes:
-        if not blocks or note["start"] - blocks[-1][-1]["start"] - blocks[-1][-1]["dur"] >= 0.5 - 1e-6:
-            blocks.append([])
-        blocks[-1].append(note)
-
-    def cut(items):
-        a = items[0]["start"]
-        b = items[-1]["start"] + items[-1]["dur"]
-        if b - a <= MAX_PHRASE or len(items) < 2:
-            yield items
-            return
-
-        def rank(index):
-            t = items[index]["start"]
-            pause = t - items[index - 1]["start"] - items[index - 1]["dur"]
-            return (min(t - a, b - t) >= 3, min(pause, 0.6) - 0.025 * abs(t - (a + b) / 2))
-
-        k = max(range(1, len(items)), key=rank)
-        yield from cut(items[:k])
-        yield from cut(items[k:])
-
-    return [phrase for block in blocks for phrase in cut(block)]
-
 
 def note_gaps(notes):
     return [
@@ -88,8 +72,12 @@ def straddles(gap, units):
             if unit["start"] < gap["start"] - STRADDLE_EPS and unit["end"] > gap["end"] + STRADDLE_EPS]
 
 
-def segment(notes, units, rms, t, span_median, span_voiced):
+def segment(notes, units, rms, t, span_median=None, span_voiced=None):
     """-> (phrases with note_from/note_to, gaps, boundary moves)."""
+    span_median = span_median or _span_median
+    span_voiced = span_voiced or _span_voiced
+    if span_median is None or span_voiced is None:
+        raise ValueError("segment needs span_median/span_voiced (ears_common is not importable)")
     gaps = note_gaps(notes)
     note_db = [span_median(rms, t, note["start"], note["start"] + note["dur"]) for note in notes]
     for gap in gaps:
@@ -382,13 +370,21 @@ def repair(phrase, curve):
                 continue
         eligible = [k for k in range(len(notes)) if notes[k]["dur"] >= MIN_NOTE]
         if len(eligible) == len(words):
-            four = [[notes[k]["start"], notes[k]["dur"], notes[k]["midi"], words[t]["text"]]
-                    for t, k in enumerate(eligible)]
-            fitted = {"four": four, "word_to_note": list(range(len(words))),
-                      "tail": 0.0, "unmatched": []}
-            ops.append({"word": word["text"], "how": "reflow_notes",
-                        "at": round(notes[eligible[0]]["start"], 3) if eligible else 0.0})
-            break
+            # Assigning the words in order is the last resort. It is only honest
+            # when no word lands far from where it was actually sung: a word
+            # moved seconds away is worse than a word reported as unplaced.
+            drift = max((abs(notes[k]["start"] - words[t]["start"]) for t, k in enumerate(eligible)),
+                        default=0.0)
+            if drift <= REFLOW_TOLERANCE_SEC:
+                four = [[notes[k]["start"], notes[k]["dur"], notes[k]["midi"], words[t]["text"]]
+                        for t, k in enumerate(eligible)]
+                fitted = {"four": four, "word_to_note": list(range(len(words))),
+                          "tail": 0.0, "unmatched": []}
+                ops.append({"word": word["text"], "how": "reflow_notes",
+                            "at": round(notes[eligible[0]]["start"], 3) if eligible else 0.0})
+                break
+            ops.append({"word": word["text"], "how": "reflow_refused",
+                        "at": round(word["start"], 3), "drift": round(drift, 3)})
         ops.append({"word": word["text"], "how": "unresolved", "at": round(word["start"], 3)})
         break
     return fitted["four"], fitted["unmatched"], float(fitted["tail"]), ops
@@ -398,11 +394,25 @@ def repair(phrase, curve):
 # Whole score
 # --------------------------------------------------------------------------- #
 
-def build(notes, units, curve, song_dur, lang=None):
-    """-> (score notes, review, report)."""
-    phrases = [dict(start=phrase[0]["start"],
-                    end=round(phrase[-1]["start"] + phrase[-1]["dur"], 5),
-                    notes=phrase) for phrase in group(notes)]
+def build(notes, units, curve, song_dur, lang=None, rms=None, t=None):
+    """-> (score notes, review, report).
+
+    Phrase boundaries come from `segment`, not from "every 0.5 s rest is a
+    phrase": the three-to-fourteen-second rule is the product's, and without it a
+    short note block becomes its own phrase (measured on Moon River: 10 phrases
+    in 38 s, five of them under 3 s, where the same notes yield 5 musical
+    phrases). The envelope is what the acoustic boundary test reads, so it is
+    required rather than silently skipped.
+    """
+    if not notes:
+        return [], [], {"phrases": 0, "notes": 0, "words": len(units), "flags": []}
+    if rms is None or t is None:
+        raise ValueError("build needs the audio envelope to place phrase boundaries")
+
+    found, _gaps, snaps = segment(notes, units, rms, t)
+    phrases = [dict(start=phrase["start"], end=phrase["end"],
+                    notes=notes[phrase["note_from"]:phrase["note_to"] + 1])
+               for phrase in found]
     if not phrases:
         return [], [], {"phrases": 0, "notes": 0, "words": len(units), "flags": []}
 
@@ -463,6 +473,11 @@ def build(notes, units, curve, song_dur, lang=None):
         "missing": missing,
         "missing_count": len(missing),
         "flags": flags,
+        # A boundary that had to move because a word straddled it, and one that
+        # could not move, are different facts: the first is a fix, the second is
+        # a question for the person listening.
+        "boundary_moves": [snap for snap in snaps if snap.get("moved")],
+        "boundary_kept": [snap for snap in snaps if not snap.get("moved")],
         "phrases_detail": review,
     }
     return four_all, review, report

@@ -170,9 +170,11 @@ def test_build_reports_missing_words():
         {"text": "two", "start": 3.0, "end": 3.5},
     ]
     rms, t = envelope_from([(1.0, 1.6), (6.0, 6.6)])
-    four, review, report = ears_score.build(notes, words, None, 20.0, "en")
-    if report["phrases"] != 2:
-        raise AssertionError(f"expected 2 phrases, got {report['phrases']}")
+    four, review, report = ears_score.build(notes, words, None, 20.0, "en", rms=rms, t=t)
+    # Two 0.5 s blocks would each be a stub, so the 3 s rule merges them into one
+    # phrase; the word between them still has no note of its own.
+    if report["phrases"] != 1:
+        raise AssertionError(f"expected the two short blocks to merge, got {report['phrases']} phrase(s)")
     placed = [lyric for _s, _d, _m, lyric in four if lyric]
     if "one" not in placed:
         raise AssertionError(f"the first word must be placed: {placed}")
@@ -180,6 +182,44 @@ def test_build_reports_missing_words():
         raise AssertionError(f"the word with no room must be reported: {report['missing']}")
     if not any(review):
         raise AssertionError("review entries are part of the score")
+
+
+@check("the score's phrase boundaries obey the 3-14 s rule, not every short rest")
+def test_build_merges_short_blocks():
+    # Three note blocks separated by ordinary breaths: as blocks they are 1.4 s,
+    # 1.4 s and 1.3 s, i.e. three phrases under the 3 s minimum. The score must
+    # merge them into musical phrases instead of handing the person three stubs.
+    notes = notes_from([(1.0, 0.6, 60), (1.8, 0.6, 62),
+                        (3.0, 0.6, 64), (3.8, 0.6, 65),
+                        (5.0, 0.6, 67), (5.7, 0.6, 69)])
+    words = [
+        {"text": "a", "start": 1.0, "end": 1.4},
+        {"text": "b", "start": 3.0, "end": 3.4},
+        {"text": "c", "start": 5.0, "end": 5.4},
+    ]
+    rms, t = envelope_from([(1.0, 2.4), (3.0, 4.4), (5.0, 6.3)])
+    four, review, report = ears_score.build(notes, words, None, 20.0, "en", rms=rms, t=t)
+    for phrase in review:
+        span = phrase["end"] - phrase["start"]
+        if span < ears_score.MIN_PHRASE - 0.5:
+            raise AssertionError(f"a {span:.2f}s phrase reached the score: {phrase}")
+    if report["phrases"] != 1:
+        raise AssertionError(f"the three short blocks belong to one phrase, got {report['phrases']}")
+    placed = [lyric for _s, _d, _m, lyric in four if lyric]
+    if placed != ["a", "b", "c"]:
+        raise AssertionError(f"every word must stay on its note: {placed}")
+
+
+@check("a score without the envelope refuses instead of guessing boundaries")
+def test_build_requires_envelope():
+    notes = notes_from([(1.0, 0.5, 60)])
+    try:
+        ears_score.build(notes, [], None, 20.0, "en")
+    except ValueError as error:
+        if "envelope" not in str(error):
+            raise
+        return
+    raise AssertionError("build must not silently fall back to a different segmentation")
 
 
 @check("a word sung entirely on silence is dropped, never sung")
