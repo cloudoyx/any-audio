@@ -214,6 +214,9 @@ export function normalizeScore(raw, { materialId } = {}) {
     version: SCORE_VERSION,
     materialId: materialId ?? (typeof raw.materialId === 'string' ? raw.materialId : null),
     source: typeof raw.source === 'string' && raw.source.trim() ? raw.source.trim() : 'unknown',
+    // 这份谱是怎么唱出来的：耳朵引用来源走达标版，直创与旧工程保持原行为。
+    // 旧谱没有这个字段，一律按直创处理。
+    method: raw.method === 'ears' ? 'ears' : 'direct',
     estimated: raw.estimated === true,
     createdAt: typeof raw.createdAt === 'string' ? raw.createdAt : nowIso(),
     timebase: raw.timebase === 'phrase-relative' ? 'phrase-relative' : 'absolute',
@@ -236,6 +239,7 @@ export function buildScore({
   device = null,
   sampleRate = null,
   source = 'anyaudio_sing',
+  method = 'direct',
   materialDurationSec,
   durationSec,
   createdAt = nowIso(),
@@ -245,6 +249,7 @@ export function buildScore({
     kind: SCORE_KIND,
     version: SCORE_VERSION,
     source,
+    method: method === 'ears' ? 'ears' : 'direct',
     createdAt,
     voicebank,
     device,
@@ -513,7 +518,9 @@ function legacyInfo(snapshot, snapshotRel) {
 }
 
 /** 导入/恢复谱：只接受完整谱，调用方必须标明来源，估算要显式标记。 */
-export function prepareImportedScore(raw, { materialId, materialDurationSec, source = 'imported', estimated = false } = {}) {
+export function prepareImportedScore(raw, {
+  materialId, materialDurationSec, source = 'imported', method = 'direct', estimated = false,
+} = {}) {
   const body = Array.isArray(raw) ? { notes: raw } : raw
   if (!body || typeof body !== 'object' || Array.isArray(body)) fail('导入的谱必须是对象或音符数组')
   const notes = body.notes
@@ -525,6 +532,7 @@ export function prepareImportedScore(raw, { materialId, materialDurationSec, sou
     kind: SCORE_KIND,
     version: SCORE_VERSION,
     source,
+    method: method === 'ears' ? 'ears' : 'direct',
     estimated: estimated === true,
     createdAt: nowIso(),
     notes,
