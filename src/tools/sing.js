@@ -312,12 +312,19 @@ export const singToolDefinition = finalizeTool({
         usedDevice = result.device ?? usedDevice
         chunks.push({ start: plan.start, mono: chunk })
         const range = reference?.phraseRanges?.find((item) => Math.abs(item.start - plan.start) <= 1e-3) ?? null
+        for (const item of Array.isArray(result.droppedWords) ? result.droppedWords : []) {
+          warnings.push(`第 ${index + 1} 句「${item.word}」声库查不到读音，只丢这个字、按延音唱，音的时间不变`)
+        }
         phraseInfo.push({
           index: index + 1,
           startSec: plan.start,
           text: result.text ?? phrase.map((n) => n[3]).filter(Boolean).join(''),
           seconds: result.seconds ?? Number((mono.length / sr).toFixed(3)),
           notes: result.notes ?? phrase.length,
+          ...(Number.isFinite(result.alignSec) ? { alignSec: result.alignSec } : {}),
+          ...(Number.isFinite(result.gainDb) ? { gainDb: result.gainDb } : {}),
+          ...(Number.isFinite(result.bridgedTails) && result.bridgedTails > 0
+            ? { bridgedTails: result.bridgedTails } : {}),
           ...(range ? { noteFrom: range.from, noteTo: range.to } : {}),
         })
       }
@@ -335,6 +342,15 @@ export const singToolDefinition = finalizeTool({
     const merged = new Float32Array(totalFrames)
     for (const chunk of chunks) merged.set(chunk.mono, Math.round(chunk.start * sampleRate))
     const pcm = [merged]
+    // The engine already levels every phrase on its own (-6 dBFS peak). The only
+    // way the sum can leave full scale is phrases overlapping; converge that once
+    // and say so instead of normalising the phrases a second time.
+    const summedPeak = peakOf(pcm)
+    if (summedPeak > 0.99) {
+      const scale = 0.99 / summedPeak
+      for (let i = 0; i < merged.length; i++) merged[i] *= scale
+      warnings.push(`各句原位相加后峰值 ${toDb(summedPeak).toFixed(2)} dBFS，已整体收敛到 0.99（句间有重叠）`)
+    }
     const durationSec = Number((totalFrames / sampleRate).toFixed(3))
     const peakDb = Number(toDb(peakOf(pcm)).toFixed(1))
     const rmsDb = Number(toDb(rmsOf(pcm)).toFixed(1))
