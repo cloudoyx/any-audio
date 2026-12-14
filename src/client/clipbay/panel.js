@@ -551,6 +551,9 @@ function ProjectShell({ root, projectId, onBack, inputActions, useInput, setting
   // Zoom followed the transport out of the timeline, because the tool row owns
   // both now.
   const [scale, setScale] = useState(60)
+  // How much time the timeline currently shows, measured by the timeline itself.
+  // The readout says this instead of a pixels-per-second figure nobody reads.
+  const [visibleSpan, setVisibleSpan] = useState(0)
   // 标准 / 紧凑 (交互稿 二稿 §3). Standard is the default: it is the tier the
   // reference window fits nine of, and compact is there for tall projects.
   const [density, setDensity] = useState('standard')
@@ -1052,7 +1055,15 @@ function ProjectShell({ root, projectId, onBack, inputActions, useInput, setting
         `${clockLabel(transport?.positionSec ?? 0)} / ${clockLabel(contentEnd)}`),
       h('span', { style: { width: 1, height: 18, background: C.border, margin: '0 2px' } }),
       h(Btn, { onClick: () => setScale((value) => Math.max(10, value / 1.5)), title: t('缩小'), style: { padding: '0 7px', fontSize: 12, lineHeight: 1.6 } }, '−'),
-      h('span', { style: { ...S.mono, fontSize: 10, minWidth: 46, textAlign: 'center' } }, `${Math.round(scale)} px/s`),
+      h('span', {
+        role: 'status',
+        'aria-live': 'polite',
+        'aria-label': visibleSpan > 0
+          ? `${tr('时间轴可见时长', 'Visible timeline span')} ${clockLabel(visibleSpan)}`
+          : tr('时间轴可见时长', 'Visible timeline span'),
+        title: tr('当前时间轴能看到的时长；缩放会改变它', 'How much time the timeline shows; zoom changes it'),
+        style: { ...S.mono, fontSize: 10, minWidth: 72, textAlign: 'center' },
+      }, visibleSpan > 0 ? `${tr('可见', 'Visible')} ${clockLabel(visibleSpan)}` : '—'),
       h(Btn, { onClick: () => setScale((value) => Math.min(600, value * 1.5)), title: t('放大'), style: { padding: '0 7px', fontSize: 12, lineHeight: 1.6 } }, '+'),
       h('span', { style: { flex: 1 } }),
       h(Btn, {
@@ -1120,6 +1131,7 @@ function ProjectShell({ root, projectId, onBack, inputActions, useInput, setting
           onClearSelection: clearSelection,
           scale,
           onScale: setScale,
+          onVisibleSpan: setVisibleSpan,
           rowHeight: density === 'compact' ? TRACK_HEIGHT_COMPACT : TRACK_HEIGHT,
         }),
       ),

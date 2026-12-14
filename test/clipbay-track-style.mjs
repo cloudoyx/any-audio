@@ -148,6 +148,7 @@ test('the capacity line is measured, not claimed', () => {
   assert.match(timeline, /new ResizeObserver\(read\)/, 'through a resize observer, because the host resizes the view')
   assert.match(timeline, /Math\.floor\(height \/ rowHeight\)/, 'whole rows, computed from the live height')
   assert.match(timeline, /tr\('完整可见', 'Fully visible'\)/, 'and printed in both languages')
+  assert.equal(/`\$\{rowHeight\} px`/.test(timeline), false, 'no track-height pixel figure at the bottom')
 })
 
 console.log(`\n${passed} passed, ${failed} failed`)

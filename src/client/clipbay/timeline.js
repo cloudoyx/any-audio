@@ -353,7 +353,7 @@ function TrackRow({ track, peaksById, scale, active, headWidth, rowHeight, style
   )
 }
 
-export function Timeline({ root, projectId, project, materials, transport, onEdit, selection, onSelect, onClipOpen, onOpenScore, onMentionPayload, refreshMaterials, onUndo, onRedo, range, onRange, onClearSelection, scale = 60, onScale, rowHeight = TRACK_HEIGHT }) {
+export function Timeline({ root, projectId, project, materials, transport, onEdit, selection, onSelect, onClipOpen, onOpenScore, onMentionPayload, refreshMaterials, onUndo, onRedo, range, onRange, onClearSelection, scale = 60, onScale, rowHeight = TRACK_HEIGHT, onVisibleSpan }) {
   const [activeTrackId, setActiveTrackId] = useState(project.tracks[0]?.id ?? null)
   const [headWidth, setHeadWidth] = useState(HEAD_WIDTH)
   const peaksById = usePeaks(root, projectId, materials)
@@ -640,13 +640,17 @@ export function Timeline({ root, projectId, project, materials, transport, onEdi
     const read = () => {
       const height = node.clientHeight - RULER_HEIGHT
       setVisibleRows(Math.max(0, Math.floor(height / rowHeight)))
+      // The time window the timeline actually shows: the scrolling width minus
+      // the track heads, divided by the current scale. The zoom readout prints
+      // this instead of a pixels-per-second figure only a programmer reads.
+      onVisibleSpan?.(Math.max(0, node.clientWidth - headWidth) / scale)
     }
     read()
     if (typeof ResizeObserver !== 'function') return undefined
     const observer = new ResizeObserver(read)
     observer.observe(node)
     return () => observer.disconnect()
-  }, [rowHeight])
+  }, [rowHeight, headWidth, scale, onVisibleSpan])
 
   return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6, flex: 1, minHeight: 0 } },
     // The transport moved into the panel's tool row (交互稿 二稿 §3: 标题行只放
@@ -741,12 +745,12 @@ export function Timeline({ root, projectId, project, materials, transport, onEdi
         }),
       ),
     ),
-    // The capacity line from 交互稿 二稿 §3: 「完整可见 9 / 13 轨 · 52 px」. It
-    // answers "why is there a compact mode" in place, with a measured number.
+    // The capacity line from 交互稿 二稿 §3: 「完整可见 9 / 13 轨」. It answers
+    // "why is there a compact mode" in place, with a measured number — and no
+    // pixel figure, which says nothing to the person editing the track.
     h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, minHeight: 14, fontSize: 10, color: C.muted } },
       h('span', null, `${tr('完整可见', 'Fully visible')} ${Math.min(visibleRows, project.tracks.length)} / ${project.tracks.length} ${t('轨')}`),
       h('span', { style: { flex: 1 } }),
-      h('span', null, `${rowHeight} px`),
     ),
   )
 }

@@ -115,6 +115,12 @@ test('the tool row owns the transport, the zoom and the three ways into the colu
   assert.match(toolRow, /clockLabel\(contentEnd\)/, 'the clock shows the position against the content end')
   assert.match(toolRow, /setScale\(\(value\) => Math\.max\(10, value \/ 1\.5\)\)/, 'zoom out')
   assert.match(toolRow, /setScale\(\(value\) => Math\.min\(600, value \* 1\.5\)\)/, 'zoom in')
+  // The readout is what the person sees, not a unit only a programmer reads:
+  // "40 px/s" became "可见 0:16.7", measured by the timeline itself.
+  assert.equal(/px\/s/.test(toolRow), false, 'no pixels-per-second figure in the tool row')
+  assert.match(toolRow, /clockLabel\(visibleSpan\)/, 'the zoom readout prints the visible span as time')
+  assert.match(toolRow, /tr\('可见', 'Visible'\)/, 'and names it in plain language')
+  assert.match(panel, /onVisibleSpan: setVisibleSpan/, 'the span comes from the measured timeline')
   assert.match(toolRow, /h\(Slider,/, 'the bus fader still uses the shared slider')
   assert.match(toolRow, /setDockView\('bin'\)/, '素材箱 opens the column')
   assert.match(toolRow, /setDockView\(dockView === 'master'/, '总线 opens the chain')
