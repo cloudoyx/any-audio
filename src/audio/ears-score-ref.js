@@ -135,11 +135,28 @@ function readPhrase(raw, index) {
   if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) {
     throw new Error(`分句 ${index + 1} 的起止时间无效`)
   }
+  // Review evidence, kept compact: what the phrase was heard to say, which
+  // words found no note, and what the score did to fit them.
+  const words = Array.isArray(raw?.words) ? raw.words.map(String) : []
+  const unmatched = Array.isArray(raw?.unmatched) ? raw.unmatched.map(String) : []
+  const repair = Array.isArray(raw?.repair)
+    ? raw.repair
+      .filter((op) => op && typeof op === 'object')
+      .slice(0, 6)
+      .map((op) => {
+        const row = { how: String(op.how ?? ''), word: String(op.word ?? '') }
+        if (Number.isFinite(Number(op.at))) row.at = Number(op.at)
+        if (Number.isFinite(Number(op.from))) row.from = Number(op.from)
+        return row
+      })
+    : []
   return {
     index: Number.isInteger(raw?.index) ? raw.index : index + 1,
     start,
     end,
-    words: Array.isArray(raw?.words) ? raw.words.map(String) : [],
+    words,
+    unmatched,
+    repair,
     leadingEmpty: raw?.no_initial_lyric === true,
   }
 }
@@ -259,6 +276,13 @@ export async function loadEarsScore(workspaceRoot, earsJobValue) {
     },
     warnings,
     strayNotes: stray,
+    // The report keeps the facts a review needs; the handoff exposes them in a
+    // compact form instead of asking the Agent to read a whole JSON file.
+    review: {
+      missing: Array.isArray(report?.missing) ? report.missing : [],
+      flags: Array.isArray(report?.flags) ? report.flags : [],
+      boundaryKept: Array.isArray(report?.boundary_kept) ? report.boundary_kept : [],
+    },
   }
 }
 
@@ -373,8 +397,30 @@ export function assembleSingingNotes(loaded, options = {}) {
   }
 }
 
-/** 回包用的紧凑摘要：每句一行，不含整份音符表。 */
+/** 回包用的紧凑摘要：每句一行，不含整份音符表；附可复核的缺词与疑点。 */
 export function summarizeEarsScore(loaded) {
+  const review = loaded.review ?? {}
+  const missing = Array.isArray(review.missing) ? review.missing.slice(0, 25) : []
+  const flags = Array.isArray(review.flags) ? review.flags.slice(0, 25) : []
+  const boundaryKept = Array.isArray(review.boundaryKept) ? review.boundaryKept.slice(0, 6) : []
+  const detail = loaded.phrases.map((phrase) => {
+    const row = {
+      index: phrase.index,
+      start: phrase.start,
+      end: phrase.end,
+      notes: phrase.notes.length,
+      from: phrase.noteFrom,
+      to: phrase.notes.length ? phrase.noteTo - 1 : -1,
+      text: phrase.text,
+    }
+    // Only facts that are present: an empty list is not evidence, and the
+    // handoff has to stay small enough to hand over whole songs.
+    if (phrase.words?.length) row.words = phrase.words.length
+    if (phrase.unmatched?.length) row.unmatched = phrase.unmatched
+    if (phrase.repair?.length) row.repair = phrase.repair
+    if (phrase.leadingEmpty) row.leadingEmpty = true
+    return row
+  })
   return {
     earsJob: loaded.earsJob,
     scoreFile: loaded.scorePath,
@@ -389,15 +435,10 @@ export function summarizeEarsScore(loaded) {
     leadingEmpty: loaded.phrases
       .filter((phrase) => phrase.notes[0]?.lyric === '')
       .map((phrase) => phrase.index),
-    phrases_detail: loaded.phrases.map((phrase) => ({
-      index: phrase.index,
-      start: phrase.start,
-      end: phrase.end,
-      notes: phrase.notes.length,
-      from: phrase.noteFrom,
-      to: phrase.notes.length ? phrase.noteTo - 1 : -1,
-      text: phrase.text,
-    })),
+    phrases_detail: detail,
+    ...(missing.length ? { missing } : {}),
+    ...(flags.length ? { flags } : {}),
+    ...(boundaryKept.length ? { boundaryKept } : {}),
     warnings: loaded.warnings,
   }
 }

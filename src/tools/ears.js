@@ -166,22 +166,35 @@ export const earsToolDefinition = finalizeTool({
   name: 'anyaudio_ears',
   description:
     'Listen to local audio and return what can be worked with: separated stems, timed words, and a singable score with lyrics. ' +
-    'Use it for 翻唱 (mixed song → vocal + backing, then a score the singing tool can sing), for a vocal-only file that needs a score, ' +
-    'and for an already-aligned recording that only needs timed words. ' +
-    'Tasks are independent: separate / transcribe / score — ask for only what is needed (default: all three). ' +
-    'Pass "lyrics" when the person already knows the words; it is used when no transcript is available. ' +
+    'Use it whenever the person wants to cover a song, pull a vocal and backing out of a mix, get timed words, or turn a recording into a score — ' +
+    'they only need to say the wish; there is no need to name this tool or pick the tasks yourself. ' +
+    'Choose tasks by what the input is: a mixed song → separate + transcribe + score; a dry vocal or a recording the person supplied → ' +
+    'transcribe + score (skip separate, which would only hurt an already-clean voice); dialogue, an audiobook or a word check → transcribe only. ' +
+    'Default to all three only for a mixed song. ' +
+    'Pass language:"zh" for Chinese and "en" for English; use "auto" only when the language is genuinely unknown, because a short clip is where detection guesses wrong. ' +
+    'Pass "lyrics" when the person already knows the words: it is the fallback when no transcript can be produced (timing is then estimated and the report says so). ' +
+    'With a transcript the transcript wins because it is what was actually sung, and a difference from the supplied lyrics is a doubt to report — ' +
+    'the lyrics string is not automatically the correction. ' +
     'Everything is local; audio is never uploaded. Products are written under .anyaudio/ears/<job>/ and returned as paths: ' +
     'vocal.wav, backing.wav, words.json, notes.json, score.json (notes as {start,dur,midi,lyric}), singing_notes.json and report.json. ' +
-    'When the job is written under the workspace\'s .anyaudio/ears/<job> (the default), the answer carries earsJob plus a compact ' +
-    'per-phrase handoff (note index range per phrase) and no note list: pass earsJob straight to anyaudio_sing instead of copying notes, ' +
-    'and keep lyric fixes to lyricEdits. Copying 277 notes by hand is how a phrase-split score ends up sung as one segment. ' +
+    'When the job is written under the workspace\'s .anyaudio/ears/<job> (the default), the answer carries earsJob plus a compact per-phrase review handoff ' +
+    'instead of a note list: note index range and text per phrase, words that found no note, flags, and the engine\'s own review operations. ' +
+    'Pass earsJob straight to anyaudio_sing and keep lyric fixes to lyricEdits; copying 277 notes by hand is how a phrase-split score ends up sung as one segment. ' +
+    'Treat that handoff as review evidence, not as a certificate: you may check homophones, phrase starts and missing words, but change a lyric only when the transcript, ' +
+    'the person\'s lyric line or the report itself supports that exact character at that note. Change only the lyric of notes inside that phrase — never pitch, start, ' +
+    'duration or sustains, never add a note, and never move a word across a phrase. If a missing word has no free note in its phrase, leave it as a doubt and say so. ' +
+    'Do not present a guessed character as a correction, and do not claim the lyrics are all right. ' +
+    'If the person supplied their own recording, treat that recording as the performance and analyse it, rather than a re-synthesised stand-in. ' +
+    'For a named song with no recording, look up its real score before singing instead of inventing the melody. ' +
     'The returned four-field notes (legacy/custom outDir only) are exactly what anyaudio_sing accepts, and the score is what a roll window edits. ' +
     'Every answer says which signal was actually analysed (the separated vocal or the original mix), whether that vocal was reused, and how long each step took. ' +
-    'The job folder comes back as retry.outDir: pass it back as outDir to retry the same task without separating again; a retry that omits it starts a new job. ' +
-    'A retry whose stored vocal no longer matches the audio is refused (SEPARATION_STALE) instead of quietly analysing the mix; the failure names the folder to retry in and what to run. ' +
+    'The job folder comes back as retry.outDir: pass it back as outDir to retry the same task without separating again and to confirm which vocal the score came from; ' +
+    'a retry that omits it starts a new job. A retry whose stored vocal no longer matches the audio is refused (SEPARATION_STALE) instead of quietly analysing the mix; ' +
+    'the failure names the folder to retry in and what to run. ' +
     'This tool never picks a voicebank, never creates tracks and never changes an existing project — that is the caller\'s decision. ' +
-    'If a capability is not installed the error names the item and the settings page; run the tool again after installing it. ' +
-    'Accuracy is honest, not promised: report the missing words and flags it returns instead of claiming the lyrics were all placed.',
+    'If a capability is not installed the error names the item and the settings page; install it there and run the tool again — never download models or install packages yourself. ' +
+    'Accuracy is honest, not promised: report the missing words and flags it returns instead of claiming the lyrics were all placed. ' +
+    'The accepted bar is that each phrase needs only one or two known fixes, not that it is perfect.',
   parameters: {
     type: 'object',
     properties: {
@@ -194,19 +207,24 @@ export const earsToolDefinition = finalizeTool({
         items: { type: 'string', enum: EARS_TASKS },
         description:
           'What to do, in the fixed order separate → transcribe → score. ' +
-          'separate: vocal/backing stems. transcribe: timed words. score: notes with lyrics attached (needs transcribe output; ' +
-          'it runs transcription itself when tasks only lists score). Default: all three.',
+          'A mixed song: all three. A dry vocal or the person\'s own recording: transcribe + score, no separate. ' +
+          'Dialogue, audiobook or words only: transcribe. separate: vocal/backing stems. transcribe: timed words. ' +
+          'score: notes with lyrics attached (needs transcribe output; it runs transcription itself when tasks only lists score). ' +
+          'Default: all three.',
       },
       language: {
         type: 'string',
         enum: ['auto', 'zh', 'en'],
-        description: 'Spoken language for transcription. "auto" detects it; pin it when the words are known to be Chinese or English.',
+        description:
+          'Spoken language for transcription: "zh" for Chinese, "en" for English. "auto" detects it and is the fallback; ' +
+          'pin it whenever the words are Chinese or English, because short clips are where detection errs.',
       },
       lyrics: {
         type: 'string',
         description:
           'Known lyrics, when the person supplied them. Only used if no transcript can be produced; timing is then estimated, ' +
-          'which the report labels. With a transcript available, the transcript wins (that is what was actually sung).',
+          'which the report labels. With a transcript available, the transcript wins (that is what was actually sung); ' +
+          'a difference from the supplied lyrics is a doubt to report, not proof that the supplied text is the correction.',
       },
       triple: {
         type: 'boolean',
@@ -216,7 +234,8 @@ export const earsToolDefinition = finalizeTool({
         type: 'string',
         description:
           'Job folder. Omit to start a new job under .anyaudio/ears/<name>-<timestamp>; pass the previous answer\'s retry.outDir ' +
-          'to retry that same task (finished stages are reused, with no second separation).',
+          'to retry that same task and reuse the already separated vocal (finished stages are reused, with no second separation). ' +
+          'This is also how to confirm which vocal the score came from; a retry that omits it starts a new job.',
       },
     },
     required: ['input'],
@@ -237,8 +256,16 @@ export const earsToolDefinition = finalizeTool({
         seconds: { type: 'number' },
         products: { type: 'object', additionalProperties: true },
         score: { type: 'object', additionalProperties: true },
-        missing: { type: 'array', items: { type: 'object', additionalProperties: true } },
-        flags: { type: 'array', items: { type: 'object', additionalProperties: true } },
+        missing: {
+          type: 'array',
+          items: { type: 'object', additionalProperties: true },
+          description: 'Words the score could not place: phrase, text, time and the reason. Review targets, not errors to hide.',
+        },
+        flags: {
+          type: 'array',
+          items: { type: 'object', additionalProperties: true },
+          description: 'Report flags that need a person\'s ear.',
+        },
         notes: {
           type: 'array',
           description: 'Four-field notes [startSec, durSec, midi, lyric] ready for anyaudio_sing.',
@@ -251,7 +278,9 @@ export const earsToolDefinition = finalizeTool({
         earsJob: { type: 'string', description: 'Job folder name to pass to anyaudio_sing as earsJob (present when the job sits under .anyaudio/ears/).' },
         handoff: {
           type: ['object', 'null'],
-          description: 'Compact score handoff: note/phrase counts, per-phrase note index ranges, empty phrases and warnings. No full note list.',
+          description:
+            'Compact score handoff and review evidence: note/phrase counts, per-phrase note index ranges with text, words that found no note, ' +
+            'flags and the engine\'s own review operations. No full note list; pass earsJob to anyaudio_sing instead of copying notes.',
         },
         warnings: { type: 'array', items: { type: 'string' } },
         analysis: {
