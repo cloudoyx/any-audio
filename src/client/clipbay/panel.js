@@ -30,6 +30,7 @@ import { buildMention, appendToDraft } from './mention.js'
 import { CREATION_ENTRIES, ENTRY_ICONS, draftWithEntry, entryText } from './entries.js'
 import { tr } from './copy.js'
 import { currentPianoRoll } from './roll-hook.js'
+import { setClipMaterial } from './roll/material-edit.js'
 import {
   moveClip, trimClip, splitClip, deleteClip, duplicateClip,
   setClipGain, setClipPan, setClipFades, setClipMuted, assertWithinLimits,
@@ -403,6 +404,17 @@ function applyClipEdit(project, track, item, request, playhead, trackId, itemId)
       return setClipMuted(project, { trackId, itemId, muted: request.muted })
     case 'fx':
       return setClipFx(project, { trackId, itemId, chain: request.chain })
+    // 卷帘窗 applies an edited score by pointing the clip at the new material
+    // (方案 §4: 「应用后只替换对应片段」). It is one clip's material and nothing
+    // else, so it goes through the same history and the same autosave as every
+    // other edit — undo puts the old take back.
+    case 'clip-material':
+      return setClipMaterial(project, {
+        trackId,
+        itemId,
+        materialId: request.materialId,
+        label: request.label,
+      })
     default:
       return null
   }
