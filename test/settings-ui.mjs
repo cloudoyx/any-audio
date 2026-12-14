@@ -633,15 +633,22 @@ step('the diagnostics tab is gone and its actions live under Advanced', () => {
   assert.ok(source.includes('音源搜索目录'), 'the font folders must still be reachable')
 })
 
-step('the advanced tab shows five tool switches that save on their own', () => {
-  const state = { config: { tools: { music: true, sfx: true, tts: false, sing: false, sources: true } } }
+step('the advanced tab shows six tool switches that save on their own, and project has none', () => {
+  const state = { config: { tools: { music: true, sfx: true, tts: false, sing: false, ears: true, sources: true } } }
   const tree = ToolSwitches({ state, reload: () => {}, notify: () => {} })
   const labels = []
   walk(tree, (element) => { if (typeof element.props?.label === 'string') labels.push(element.props.label) })
-  for (const label of ['音乐（anyaudio_music）', '音效（anyaudio_sfx）', '配音（anyaudio_tts）', '唱歌（anyaudio_sing）', '音源（anyaudio_sources）']) {
-    assert.ok(labels.includes(label), `the switch for ${label} is missing`)
-  }
-  assert.ok(!labels.some((label) => label.includes('project')), 'there must be no project switch')
+  // The exact order is the switch list's order: adding the ears must not have
+  // moved or dropped any of the five that were already there.
+  assert.deepEqual(
+    labels.filter((label) => label.startsWith('音乐') || label.startsWith('音效') || label.startsWith('配音')
+      || label.startsWith('唱歌') || label.startsWith('耳朵') || label.startsWith('音源')),
+    ['音乐（anyaudio_music）', '音效（anyaudio_sfx）', '配音（anyaudio_tts）', '唱歌（anyaudio_sing）',
+      '耳朵（anyaudio_ears）', '音源（anyaudio_sources）'],
+    `the switch list changed: ${labels.join(' | ')}`,
+  )
+  assert.ok(!labels.some((label) => label.includes('project')), 'there must be no project switch: the project is always available')
+  assert.ok(!labels.some((label) => label.includes('anyaudio_project')), 'project must not be listed as switchable')
   const checkboxes = []
   const collect = (element) => {
     if (typeof element?.type === 'function') {
@@ -660,9 +667,36 @@ step('the advanced tab shows five tool switches that save on their own', () => {
     }
   }
   walk(tree, collect)
-  assert.equal(checkboxes.length, 5, `expected five switches, got ${checkboxes.length}`)
-  assert.deepEqual(checkboxes.map((box) => box.props.checked), [true, true, false, false, true])
+  assert.equal(checkboxes.length, 6, `expected six switches, got ${checkboxes.length}`)
+  assert.deepEqual(checkboxes.map((box) => box.props.checked), [true, true, false, false, true, true])
   assert.equal(typeof checkboxes[2].props.onChange, 'function', 'a toggle must save immediately')
+  assert.ok(checkboxes.every((box) => typeof box.props.onChange === 'function'), 'every switch saves on its own')
+
+  // Turning the ears off must leave the other switches exactly as they were.
+  const earsOff = ToolSwitches({
+    state: { config: { tools: { music: true, sfx: true, tts: false, sing: false, ears: false, sources: true } } },
+    reload: () => {}, notify: () => {},
+  })
+  const offBoxes = []
+  const collectOff = (element) => {
+    if (typeof element?.type === 'function') {
+      try {
+        const rendered = element.type(element.props)
+        const inputs = []
+        const findInputs = (node) => {
+          if (Array.isArray(node)) { node.forEach(findInputs); return }
+          if (!node || typeof node !== 'object') return
+          if (node.type === 'input' && node.props?.type === 'checkbox') inputs.push(node)
+          if (node.children) findInputs(node.children)
+        }
+        findInputs(rendered)
+        offBoxes.push(...inputs)
+      } catch { /* a component may need hooks */ }
+    }
+  }
+  walk(earsOff, collectOff)
+  assert.deepEqual(offBoxes.map((box) => box.props.checked), [true, true, false, false, false, true],
+    'only the ears switch follows its own setting')
 
   const settingsSource = readFileSync(join(root, 'src', 'client', 'settings.js'), 'utf8')
   assert.ok(/api\('\/config', \{ method: 'POST', body: \{ patch: \{ tools: \{ \[id\]: checked \} \} \} \}\)/.test(settingsSource), 'a toggle must patch only the tools section')
