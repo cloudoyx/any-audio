@@ -354,7 +354,13 @@ export function SingRoll({
       }
       return undefined
     }
-    if (current.notes.length === 0) return undefined
+    if (current.notes.length === 0) {
+      // An empty score cannot be saved (the server needs at least one note), so
+      // an older draft must not come back on the next open.
+      draftLoadedRef.current = false
+      void rollApi.deleteDraft(root, projectId, item?.id).catch(() => {})
+      return undefined
+    }
     clearTimeout(draftTimerRef.current)
     draftTimerRef.current = setTimeout(() => {
       void rollApi.saveDraft(root, projectId, {
@@ -839,7 +845,7 @@ export function SingRoll({
           materialId: current.materialId,
           score: scoreForDraft(current),
         })
-      } else if (current && !isDirty(current)) {
+      } else if (current && (!isDirty(current) || current.notes.length === 0)) {
         await rollApi.deleteDraft(root, projectId, item?.id).catch(() => {})
       }
     } catch {
@@ -926,7 +932,12 @@ export function SingRoll({
         }, '改谱后只替换所选演唱片段')
       }
       await rollApi.deleteDraft(root, projectId, item?.id).catch(() => {})
-      await refreshMaterials?.()
+      try {
+        await refreshMaterials?.()
+      } catch {
+        // The material is already registered; a stale list must not turn a
+        // successful apply into a failure the user would retry.
+      }
       // Stay on the new take: its notes are now the applied baseline, so the
       // header stops calling the score "unapplied" if the caller keeps the
       // overlay open.

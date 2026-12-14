@@ -156,6 +156,11 @@ export const singToolDefinition = finalizeTool({
         delivered: { type: 'string' },
         deliveredAbsolutePath: { type: 'string' },
         attached: { type: 'object', additionalProperties: true },
+        score: {
+          type: 'object',
+          additionalProperties: true,
+          description: 'The score frozen beside the material: notes, phrases, voicebank and device.',
+        },
         phrases: { type: 'array', items: { type: 'object', additionalProperties: true } },
         durationSec: { type: 'number' },
         sampleRate: { type: 'number' },
