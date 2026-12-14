@@ -12,9 +12,152 @@
  * graph the moment it is applied — an effect you cannot hear while you turn it
  * is an effect you will get wrong.
  */
-import { h, S, Btn, NumberInput, Slider, Switch, C, Select } from '../ui.js'
+import { h, S, Btn, Slider, Switch, C, Select, useState } from '../ui.js'
 import { t } from '../i18n.js'
 import { FX_TYPES, MAX_EQ_BANDS, defaultFx, resolveFx } from '../../audio/fx.js'
+
+/**
+ * Every number an effect can carry, with the bounds the project validator
+ * enforces (`FX_RANGES`/`EQ_RANGE` in `src/project/schema.js`).
+ *
+ * This is a copy, and a copy is a liability — which is why
+ * `test/clipbay-fx-editor.mjs` feeds the exact min and max of every row through
+ * `validateProject` and fails if the validator refuses either one. The editor is
+ * not allowed to offer a number the save would then reject.
+ */
+export const FX_FIELD_RANGES = {
+  eq: { freqHz: [20, 20000], gainDb: [-24, 24], q: [0.1, 18] },
+  compressor: {
+    thresholdDb: [-60, 0], ratio: [1, 20], attackSec: [0.001, 1],
+    releaseSec: [0.01, 2], kneeDb: [0, 40], makeupDb: [-24, 24],
+  },
+  limiter: { ceilingDb: [-12, 0], releaseSec: [0.01, 2] },
+  reverb: { roomSize: [0, 1], damping: [0, 1], wet: [0, 1], dry: [0, 1], width: [0, 1] },
+  delay: { timeSec: [0.01, 2], feedback: [0, 0.95], wet: [0, 1], dry: [0, 1] },
+  duck: { targetDb: [-40, 0], thresholdDb: [-60, 0], attackSec: [0.001, 1], releaseSec: [0.01, 2] },
+  pitch: { rate: [0.25, 4], pitchSemitones: [-12, 12] },
+}
+
+/** The bounds of one effect field, or null when the field carries no bound. */
+export function fieldRange(type, field) {
+  return FX_FIELD_RANGES[type]?.[field] ?? null
+}
+
+/**
+ * What a keystroke means, before anything reaches the project.
+ *
+ * The person is allowed to empty a box, type a lone minus or close a decimal
+ * while they are typing — a field that rewrites itself mid-word is worse than
+ * one that waits. So this returns a verdict and never a number to store unless
+ * the text is a usable value inside `range`:
+ *
+ *   blank   the box is empty (allowed while typing, never committed)
+ *   invalid it is not a number yet (same)
+ *   range   it is a number, but the validator would refuse it
+ *   ok      commit `value`
+ *
+ * The reason this exists at all: typing 0 or 5 into 速率 (or clearing it) used
+ * to be committed as-is, the project then failed `validateProject`, and every
+ * save and draft write came back as an error while the panel kept the bad value.
+ */
+export function readFieldNumber(raw, range) {
+  const text = String(raw ?? '').trim()
+  if (text === '') return { kind: 'blank', value: null }
+  const number = Number(text)
+  if (!Number.isFinite(number)) return { kind: 'invalid', value: null }
+  if (!range) return { kind: 'ok', value: number }
+  const [min, max] = range
+  if (number < min || number > max) return { kind: 'range', value: null, min, max }
+  return { kind: 'ok', value: number }
+}
+
+/** The line shown after a rejected box is put back to the value in use. */
+export function fieldFallbackNote(range, committed) {
+  if (!range) return t('已恢复为 {0}', committed)
+  return t('需在 {0}–{1}，已恢复为 {2}', range[0], range[1], committed)
+}
+
+/** A number as the box should show it: no exponents, no trailing noise. */
+export function formatFieldNumber(value) {
+  const number = Number(value)
+  return Number.isFinite(number) ? String(number) : ''
+}
+
+/**
+ * One bounded number box.
+ *
+ * While it has focus the box keeps exactly what was typed; only a usable value
+ * is handed to `onValue`. On blur (or Enter, which blurs) anything else is
+ * replaced by the value in use and a line says why — so an out-of-range keystroke
+ * can no longer leave the project in a state the validator refuses.
+ */
+function NumericField({ type, field, label, value, step, onValue }) {
+  const range = fieldRange(type, field)
+  const [editing, setEditing] = useState(false)
+  const [draft, setDraft] = useState('')
+  const [note, setNote] = useState('')
+  const verdict = editing ? readFieldNumber(draft, range) : { kind: 'ok' }
+  const rejected = verdict.kind === 'blank' || verdict.kind === 'invalid' || verdict.kind === 'range'
+  const shown = editing ? draft : formatFieldNumber(value)
+  const title = range ? `${range[0]} – ${range[1]}（步进 ${step || '0.1'}）` : undefined
+
+  const commit = (text) => {
+    const result = readFieldNumber(text, range)
+    if (result.kind === 'ok') {
+      onValue(result.value)
+      return true
+    }
+    return false
+  }
+
+  return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 1, minWidth: 0 } },
+    h('span', { style: { fontSize: 9, color: C.muted, whiteSpace: 'nowrap' } }, label),
+    h('input', {
+      // A text box, not `type="number"`: the browser sanitises an unfinished
+      // entry ("1.", "-", "") to an empty value, so a controlled number input
+      // cannot keep what the person is in the middle of typing. This one keeps
+      // the text and leaves the verdict to `readFieldNumber`, which is the only
+      // place that decides whether a number may reach the project.
+      type: 'text',
+      inputMode: 'decimal',
+      value: shown,
+      title,
+      onFocus: () => {
+        setEditing(true)
+        setDraft(formatFieldNumber(value))
+        setNote('')
+      },
+      onChange: (event) => {
+        const text = event.target.value
+        setDraft(text)
+        if (commit(text)) setNote('')
+      },
+      onBlur: () => {
+        const result = readFieldNumber(draft, range)
+        setEditing(false)
+        if (result.kind === 'ok') {
+          // Already committed on the keystroke that produced it; a second write
+          // here would add an undo step for nothing.
+          if (result.value !== Number(value)) onValue(result.value)
+          setNote('')
+          return
+        }
+        setNote(fieldFallbackNote(range, formatFieldNumber(value)))
+      },
+      onKeyDown: (event) => {
+        if (event.key === 'Enter') event.currentTarget.blur()
+      },
+      style: {
+        ...S.input,
+        ...cellInput,
+        ...(rejected && editing ? { borderColor: C.bad } : {}),
+      },
+    }),
+    note
+      ? h('span', { style: { fontSize: 9, color: C.warn, whiteSpace: 'normal', lineHeight: 1.3 } }, note)
+      : null,
+  )
+}
 
 const FX_LABELS = {
   eq: 'EQ',
@@ -46,14 +189,8 @@ function field(label, control) {
   )
 }
 
-function numberField(label, value, onChange, { step = '0.1', min, max } = {}) {
-  return field(label, h(NumberInput, {
-    value,
-    step,
-    style: cellInput,
-    onChange: (next) => onChange(Number(next)),
-    title: min !== undefined ? `${min} – ${max}` : undefined,
-  }))
+function numberField(type, field, label, value, onValue, { step = '0.1' } = {}) {
+  return h(NumericField, { type, field, label, value, step, onValue })
 }
 
 function sliderField(label, value, onChange, { min = 0, max = 1, step = 0.01 } = {}) {
@@ -84,17 +221,17 @@ function FxParams({ fx, onChange, tracks }) {
               set({ bands: next })
             },
           })),
-          numberField('Hz', band.freqHz, (freqHz) => {
+          numberField('eq', 'freqHz', 'Hz', band.freqHz, (freqHz) => {
             const next = bands.slice()
             next[index] = { ...band, freqHz }
             set({ bands: next })
           }, { step: '10' }),
-          numberField('dB', band.gainDb, (gainDb) => {
+          numberField('eq', 'gainDb', 'dB', band.gainDb, (gainDb) => {
             const next = bands.slice()
             next[index] = { ...band, gainDb }
             set({ bands: next })
           }, { step: '0.5' }),
-          numberField('Q', band.q, (q) => {
+          numberField('eq', 'q', 'Q', band.q, (q) => {
             const next = bands.slice()
             next[index] = { ...band, q }
             set({ bands: next })
@@ -115,17 +252,17 @@ function FxParams({ fx, onChange, tracks }) {
     }
     case 'compressor':
       return h('div', { style: { display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 3 } },
-        numberField(t('阈值 dB'), fx.thresholdDb, (thresholdDb) => set({ thresholdDb }), { step: '1' }),
-        numberField(t('比率'), fx.ratio, (ratio) => set({ ratio }), { step: '0.5' }),
-        numberField(t('增益 dB'), fx.makeupDb, (makeupDb) => set({ makeupDb }), { step: '0.5' }),
-        numberField(t('起音 s'), fx.attackSec, (attackSec) => set({ attackSec }), { step: '0.005' }),
-        numberField(t('释放 s'), fx.releaseSec, (releaseSec) => set({ releaseSec }), { step: '0.01' }),
-        numberField(t('膝 dB'), fx.kneeDb, (kneeDb) => set({ kneeDb }), { step: '1' }),
+        numberField('compressor', 'thresholdDb', t('阈值 dB'), fx.thresholdDb, (thresholdDb) => set({ thresholdDb }), { step: '1' }),
+        numberField('compressor', 'ratio', t('比率'), fx.ratio, (ratio) => set({ ratio }), { step: '0.5' }),
+        numberField('compressor', 'makeupDb', t('增益 dB'), fx.makeupDb, (makeupDb) => set({ makeupDb }), { step: '0.5' }),
+        numberField('compressor', 'attackSec', t('起音 s'), fx.attackSec, (attackSec) => set({ attackSec }), { step: '0.005' }),
+        numberField('compressor', 'releaseSec', t('释放 s'), fx.releaseSec, (releaseSec) => set({ releaseSec }), { step: '0.01' }),
+        numberField('compressor', 'kneeDb', t('膝 dB'), fx.kneeDb, (kneeDb) => set({ kneeDb }), { step: '1' }),
       )
     case 'limiter':
       return h('div', { style: { display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 3 } },
-        numberField(t('封顶 dB'), fx.ceilingDb, (ceilingDb) => set({ ceilingDb }), { step: '0.5' }),
-        numberField(t('释放 s'), fx.releaseSec, (releaseSec) => set({ releaseSec }), { step: '0.01' }),
+        numberField('limiter', 'ceilingDb', t('封顶 dB'), fx.ceilingDb, (ceilingDb) => set({ ceilingDb }), { step: '0.5' }),
+        numberField('limiter', 'releaseSec', t('释放 s'), fx.releaseSec, (releaseSec) => set({ releaseSec }), { step: '0.01' }),
       )
     case 'reverb':
       return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 2 } },
@@ -138,8 +275,8 @@ function FxParams({ fx, onChange, tracks }) {
     case 'delay':
       return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 2 } },
         h('div', { style: { display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 3 } },
-          numberField(t('时间 s'), fx.timeSec, (timeSec) => set({ timeSec }), { step: '0.01' }),
-          numberField(t('反馈'), fx.feedback, (feedback) => set({ feedback }), { step: '0.05' }),
+          numberField('delay', 'timeSec', t('时间 s'), fx.timeSec, (timeSec) => set({ timeSec }), { step: '0.01' }),
+          numberField('delay', 'feedback', t('反馈'), fx.feedback, (feedback) => set({ feedback }), { step: '0.05' }),
         ),
         sliderField(t('湿声'), fx.wet, (wet) => set({ wet })),
         sliderField(t('干声'), fx.dry, (dry) => set({ dry })),
@@ -153,17 +290,17 @@ function FxParams({ fx, onChange, tracks }) {
           onChange: (sourceTrackId) => set({ sourceTrackId }),
         })),
         h('div', { style: { display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 3 } },
-          numberField(t('压低 dB'), fx.targetDb, (targetDb) => set({ targetDb }), { step: '0.5' }),
-          numberField(t('阈值 dB'), fx.thresholdDb, (thresholdDb) => set({ thresholdDb }), { step: '1' }),
-          numberField(t('起音 s'), fx.attackSec, (attackSec) => set({ attackSec }), { step: '0.01' }),
-          numberField(t('释放 s'), fx.releaseSec, (releaseSec) => set({ releaseSec }), { step: '0.01' }),
+          numberField('duck', 'targetDb', t('压低 dB'), fx.targetDb, (targetDb) => set({ targetDb }), { step: '0.5' }),
+          numberField('duck', 'thresholdDb', t('阈值 dB'), fx.thresholdDb, (thresholdDb) => set({ thresholdDb }), { step: '1' }),
+          numberField('duck', 'attackSec', t('起音 s'), fx.attackSec, (attackSec) => set({ attackSec }), { step: '0.01' }),
+          numberField('duck', 'releaseSec', t('释放 s'), fx.releaseSec, (releaseSec) => set({ releaseSec }), { step: '0.01' }),
         ),
       )
     case 'pitch':
       return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 2 } },
         h('div', { style: { display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 3 } },
-          numberField(t('速率'), fx.rate, (rate) => set({ rate }), { step: '0.05' }),
-          numberField(t('半音'), fx.pitchSemitones, (pitchSemitones) => set({ pitchSemitones }), { step: '1' }),
+          numberField('pitch', 'rate', t('速率'), fx.rate, (rate) => set({ rate }), { step: '0.05' }),
+          numberField('pitch', 'pitchSemitones', t('半音'), fx.pitchSemitones, (pitchSemitones) => set({ pitchSemitones }), { step: '1' }),
         ),
         h(Switch, {
           checked: fx.preservePitch,
@@ -178,15 +315,38 @@ function FxParams({ fx, onChange, tracks }) {
 }
 
 /**
+ * 变速变调 is a *material* change: it decides how much source audio a second of
+ * the timeline covers. A bus has no material and no length of its own, so the
+ * preview cannot play it and the export changes the length of the whole mix and
+ * then fills the rest with silence. The owner's decision (2026-12-14): a bus may
+ * not add a new one. Clips are unaffected, and a bus chain that already carries
+ * one from an older project keeps it — it is shown with a warning and its own
+ * delete button instead of being changed behind the person's back.
+ */
+export const BUS_FORBIDDEN_EFFECTS = ['pitch']
+
+/** The types the add-effect menu offers at this level, in the usual order. */
+export function addableEffectTypes(level) {
+  if (level !== 'master') return FX_TYPES.slice()
+  return FX_TYPES.filter((type) => !BUS_FORBIDDEN_EFFECTS.includes(type))
+}
+
+/** True when an existing effect has to carry the bus warning. */
+export function effectNeedsBusWarning(level, fx) {
+  return level === 'master' && BUS_FORBIDDEN_EFFECTS.includes(fx?.type)
+}
+
+/**
  * The chain itself.
  *
- * `level` names what is being edited ('clip' | 'track' | 'master') and is only
- * used for the title; `onChange` receives the whole new chain, so every mutation
- * is one history entry.
+ * `level` names what is being edited ('clip' | 'track' | 'master') and decides
+ * both the title and what the chain may add; `onChange` receives the whole new
+ * chain, so every mutation is one history entry.
  */
 export function FxEditor({ level, chain, tracks, onChange, disabled, disabledHint }) {
   const list = Array.isArray(chain) ? chain : []
   const title = level === 'master' ? t('总线效果') : level === 'track' ? t('轨道效果') : t('片段效果')
+  const addable = addableEffectTypes(level)
 
   const move = (index, delta) => {
     const target = index + delta
@@ -217,7 +377,7 @@ export function FxEditor({ level, chain, tracks, onChange, disabled, disabledHin
           value: '',
           options: [
             { value: '', label: t('+ 添加效果') },
-            ...FX_TYPES.map((type) => ({ value: type, label: t(FX_LABELS[type]) })),
+            ...addable.map((type) => ({ value: type, label: t(FX_LABELS[type]) })),
           ],
           onChange: (type) => {
             if (!type) return
@@ -248,6 +408,20 @@ export function FxEditor({ level, chain, tracks, onChange, disabled, disabledHin
             style: tinyBtn,
           }, '✕'),
         ),
+        // An older project's bus chain can still hold one. Saying what it does
+        // and offering the delete right there is the difference between a guard
+        // rail and a silent removal.
+        effectNeedsBusWarning(level, fx)
+          ? h('div', {
+            style: { ...S.notice('warn'), padding: '5px 6px', fontSize: 10, lineHeight: 1.45, display: 'flex', flexDirection: 'column', gap: 4 },
+          },
+            h('span', null, t('这个效果来自旧工程。总线没有自己的长度：试听里它不生效，导出会把整首变快，剩下的时长补成静音。建议删除后再导出。')),
+            h(Btn, {
+              onClick: () => onChange(list.filter((_, i) => i !== index)),
+              style: { ...tinyBtn, alignSelf: 'flex-start' },
+            }, t('删除这个效果')),
+          )
+          : null,
         h(FxParams, {
           fx,
           tracks,
