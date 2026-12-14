@@ -61,7 +61,7 @@ const mod = entry.factory((id) => {
   throw new Error(`unexpected require(${JSON.stringify(id)})`)
 })
 
-const { FontsTab, FxLibTab, TtsTab, SingingTab, AdvancedTab, ToolSwitches, Guide, NarrationStep, SingingStep, VoicebankDownloadLinks, VOICEBANK_SOURCES, installVoicebankZip, ONBOARDING_VERSION, onboardedVersion, primeOnboardingConfig, primeOnboardingTts } = mod.__test
+const { FontsTab, FxLibTab, TtsTab, SingingTab, AdvancedTab, ToolSwitches, Guide, NarrationStep, SingingStep, EarsStep, installedSourceCount, VoicebankDownloadLinks, VOICEBANK_SOURCES, installVoicebankZip, ONBOARDING_VERSION, ONBOARDING_STEPS, onboardedVersion, primeOnboardingConfig, primeOnboardingTts } = mod.__test
 const { jobFailure, setLanguage } = mod.__test
 
 // The page renders in the machine's language by default, and a CI runner is
@@ -524,26 +524,24 @@ step('the narration step tells the truth about each engine', () => {
   assert.ok(render('edge', base()).includes('免费'), 'Edge should say it is free')
 })
 
-step('the guide runs six steps', () => {
+step('the guide runs seven steps', () => {
   primeOnboardingConfig({ ui: { onboardedVersion: 0 } })
   const welcome = Guide()
   assert.equal(welcome.props.step, 1, 'the welcome step should be step 1')
-  // The counter lives inside the dialog component, so it is read from the built
-  // bundle rather than from the element tree.
-  assert.ok(source.includes('${step} / 6'), 'the counter should say six steps')
-  // Every step must be reachable: singing sits between narration and the finish,
-  // and each one names the step it is.
+  assert.equal(ONBOARDING_STEPS, 7, 'the ears step makes seven')
+  // Every step must be reachable, and each one names the step it is.
   const onboarding = readFileSync(join(root, 'src', 'client', 'onboarding.js'), 'utf8')
-  for (const count of [1, 2, 3, 4, 5, 6]) {
+  assert.ok(onboarding.includes('${step} / ${ONBOARDING_STEPS}'), 'the counter must follow ONBOARDING_STEPS')
+  for (const count of [1, 2, 3, 4, 5, 6, 7]) {
     assert.ok(new RegExp(`step: ${count}\\b`).test(onboarding), `step ${count} is missing its counter`)
   }
 })
 
 step('the singing step sits after narration, is skippable and reuses the shared install', () => {
   const onboarding = readFileSync(join(root, 'src', 'client', 'onboarding.js'), 'utf8')
-  const narrationAt = onboarding.indexOf('step: 4')
-  const singingAt = onboarding.indexOf('step: 5')
-  const finishAt = onboarding.indexOf('step: 6')
+  const narrationAt = onboarding.indexOf('step: 5')
+  const singingAt = onboarding.indexOf('step: 6')
+  const finishAt = onboarding.indexOf('step: 7')
   assert.ok(narrationAt > 0 && singingAt > narrationAt && finishAt > singingAt, 'singing must be between narration and finish')
 
   // Not installed, no job yet: the step is arranged status → Step 1 install
@@ -582,9 +580,79 @@ step('the singing step shows the same three voicebank download sources', () => {
   assert.ok(onboarding.includes('VoicebankDownloadLinks'), 'the guide must reuse the shared download links')
 })
 
+step('the ears step comes with an introduction and an install that can be skipped', () => {
+  const status = {
+    ok: true,
+    base: { installed: false, mb: 185.1 },
+    ready: { separate: false, transcribe: false, score: false },
+  }
+  const tree = EarsStep({ status, job: null, note: '', busy: '', onInstall: () => {}, onClose: () => {}, onNext: () => {} })
+  const body = text(tree)
+  assert.equal(tree.props.title, '装耳朵', 'the ears step must name itself')
+  assert.ok(body.includes('翻唱'), 'the introduction must say what the ears are for')
+  assert.ok(body.includes('和唱歌、VST3 互不影响'), 'the introduction must say they are independent')
+  assert.ok(body.includes('耳朵基础环境'), 'the base must be named as the ears base environment')
+  assert.ok(findClickable(tree, '安装耳朵'), 'the install button is missing')
+  assert.ok(findClickable(tree, '跳过'), 'the step must be skippable on its own')
+
+  // The button calls the injected callback, which Guide wires to the shared route.
+  let installed = false
+  const wired = EarsStep({ status, job: null, note: '', busy: '', onInstall: () => { installed = true }, onClose: () => {}, onNext: () => {} })
+  findClickable(wired, '安装耳朵').props.onClick()
+  assert.equal(installed, true, 'the install button must call onInstall')
+
+  // Everything installed: nothing left to install, only a way forward.
+  const done = EarsStep({
+    status: { ok: true, base: { installed: true }, ready: { separate: true, transcribe: true, score: true } },
+    job: null, note: '', busy: '', onInstall: () => {}, onClose: () => {}, onNext: () => {},
+  })
+  assert.equal(findClickable(done, '安装耳朵'), null, 'a ready install must not offer installing again')
+  assert.ok(findClickable(done, '下一步'), 'a ready install moves on')
+
+  const onboarding = readFileSync(join(root, 'src', 'client', 'onboarding.js'), 'utf8')
+  assert.ok(onboarding.includes("api('/ears/install'"), 'the guide must reuse the shared ears install route')
+  assert.ok(onboarding.includes("api('/ears/status'"), 'the guide must read the shared ears status route')
+  // The ears step sits between the sound sources and the sound packs.
+  // Branch order inside Guide, not the definition order of the components.
+  const sourcesAt = onboarding.indexOf('if (step === 1)')
+  const earsAt = onboarding.indexOf('if (step === 2)')
+  const packAt = onboarding.indexOf('if (step === 3)')
+  assert.ok(sourcesAt > 0 && earsAt > sourcesAt && packAt > earsAt, 'the ears step must sit after sources and before packs')
+})
+
+step('the source step counts SF2 banks and VST3 instruments once each', () => {
+  // A machine with three banks and four instruments is seven sources. The same
+  // VST3 path seen twice (case differences) and the same SF2 path seen twice via
+  // two font folders must not be counted twice.
+  const fonts = {
+    rows: [
+      { path: 'C:/fonts/A.sf2' },
+      { path: 'C:/fonts/B.sf2' },
+      { path: 'C:/fonts/C.sf3' },
+      { path: 'C:/fonts/a.sf2' },
+    ],
+  }
+  const vst3 = {
+    plugins: [
+      { id: 'dexed', plugin: 'C:/VST3/Dexed.vst3', installed: true },
+      { id: 'dexed-again', plugin: 'c:/vst3/dexed.vst3', installed: true },
+      { id: 'grand-piano', plugin: 'C:/VST3/Grand Piano.vst3', installed: true },
+      { id: 'bass', plugin: 'C:/VST3/Bass.vst3', installed: true },
+      { id: 'guitar', plugin: 'C:/VST3/Guitar.vst3', installed: true },
+      { id: 'missing', plugin: 'C:/VST3/Missing.vst3', installed: false },
+    ],
+  }
+  assert.deepEqual(installedSourceCount(fonts, vst3), { total: 7, sf2: 3, vst3: 4 })
+  assert.deepEqual(installedSourceCount(null, null), { total: 0, sf2: 0, vst3: 0 })
+  const onboarding = readFileSync(join(root, 'src', 'client', 'onboarding.js'), 'utf8')
+  assert.ok(onboarding.includes('已安装 {0} 个音源（SF2 {1} 个、VST3 {2} 个）'), 'the guide must show both counts')
+  assert.ok(onboarding.includes("api('/vst3/list')"), 'the count needs the VST3 list')
+  assert.ok(!onboarding.includes('已安装 {0} 个音源\', fonts.rows.length'), 'the old SF2-only count must be gone')
+})
+
 step('the onboarding version was raised so old users see the singing step', () => {
-  assert.ok(ONBOARDING_VERSION >= 3, `the version must include the singing step, got ${ONBOARDING_VERSION}`)
-  assert.equal(onboardedVersion({ ui: { onboardedVersion: 2 } }) >= ONBOARDING_VERSION, false, 'a v2 record must not count as done')
+  assert.ok(ONBOARDING_VERSION >= 4, `the version must include the ears step, got ${ONBOARDING_VERSION}`)
+  assert.equal(onboardedVersion({ ui: { onboardedVersion: 3 } }) >= ONBOARDING_VERSION, false, 'a v3 record must not count as done')
 })
 
 step('nothing still points at a tab that was renamed or removed', async () => {

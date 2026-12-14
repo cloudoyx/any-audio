@@ -18,7 +18,10 @@ import { BASE_PACK, DownloadLinks, VoicebankDownloadLinks, useVoicebankSources }
 import { createPortal } from 'react-dom'
 
 /** Bump this to show the guide again after a release that adds steps. */
-export const ONBOARDING_VERSION = 3
+export const ONBOARDING_VERSION = 4
+
+/** Every step names itself as "n / total"; adding a step updates one number. */
+export const ONBOARDING_STEPS = 7
 
 // The slot mounts before any request has finished, so the config read at plugin
 // load is primed here: without it the first render would flash the guide for
@@ -106,7 +109,7 @@ function Modal({ title, step, hero, children, onClose }) {
             // The banner already carries the wordmark, so the title would be the
             // same word twice in a row.
             hero ? null : h('span', { style: { fontSize: 16, fontWeight: 600 } }, title),
-            h('span', { style: { ...S.mono, marginLeft: 'auto' } }, `${step} / 6`),
+            h('span', { style: { ...S.mono, marginLeft: 'auto' } }, `${step} / ${ONBOARDING_STEPS}`),
           ),
           children,
         ),
@@ -131,7 +134,7 @@ export function NarrationStep({ tts, engine, note, busy, keyInput, onPick, onKey
   const engines = tts?.providers ?? []
   const mimoReady = Boolean(tts?.mimoConfigured)
   const deepseekReady = Boolean(tts?.deepseekConfigured)
-  return h(Modal, { title: t('配音引擎'), step: 4, onClose },
+  return h(Modal, { title: t('配音引擎'), step: 5, onClose },
     h('p', { style: S.desc }, t('给视频或有声书配旁白的引擎。')),
     engines.length
       ? h(Select, {
@@ -187,7 +190,7 @@ export function SingingStep({ status, job, note, busy, sources, onInstall, onClo
     : []
   const percent = job && job.total ? Math.round((job.received / job.total) * 100) : 0
   const installing = Boolean(job && job.status === 'running')
-  return h(Modal, { title: t('装唱歌引擎'), step: 5, onClose },
+  return h(Modal, { title: t('装唱歌引擎'), step: 6, onClose },
     h('p', { style: S.desc }, t('让 agent 把你写的旋律唱出来。这一步装好运行环境、声库和声码器；现在跳过也能以后在设置页「唱歌」里补装。')),
     status?.ok
       ? h(Fragment, null,
@@ -222,6 +225,90 @@ export function SingingStep({ status, job, note, busy, sources, onInstall, onClo
   )
 }
 
+/**
+ * How many sound sources this machine actually has.
+ *
+ * Two lists answer to "installed source" — SF2 banks scanned from the font
+ * library, and VST3 instruments whose plugin file exists. Counting only the
+ * SF2 list made a machine with three banks and four instruments read as "3",
+ * which is why this is one function with one answer. Both lists can hold the
+ * same path (a VST3 added twice, a bank reachable through two font folders),
+ * so paths are deduped case-insensitively before anything is added up.
+ */
+export function installedSourceCount(fonts, vst3) {
+  const seen = new Set()
+  let sf2 = 0
+  let instruments = 0
+  for (const row of fonts?.rows ?? []) {
+    const path = String(row?.path ?? '').trim().toLowerCase()
+    if (!path || seen.has(path)) continue
+    seen.add(path)
+    sf2++
+  }
+  for (const plugin of vst3?.plugins ?? []) {
+    if (!plugin?.installed) continue
+    const path = String(plugin.plugin ?? plugin.id ?? '').trim().toLowerCase()
+    if (!path || seen.has(path)) continue
+    seen.add(path)
+    instruments++
+  }
+  return { total: sf2 + instruments, sf2, vst3: instruments }
+}
+
+/**
+ * Step 3: the ears, as a step of their own.
+ *
+ * It is skippable like every other install step: nothing here is required to
+ * write a song, record narration or edit a score. The install button starts the
+ * same `/ears/install` job the settings page uses, and the guide only watches
+ * it, so closing the dialog cannot cancel a download already under way.
+ */
+export function EarsStep({ status, job, note, busy, onInstall, onClose, onNext }) {
+  const ready = Boolean(status?.ok
+    && status.base?.installed && status.ready?.separate && status.ready?.transcribe && status.ready?.score)
+  const parts = status?.ok
+    ? [
+      { id: 'base', label: t('耳朵基础环境'), ok: Boolean(status.base?.installed) },
+      { id: 'separate', label: t('分轨（人声与其余）'), ok: Boolean(status.ready?.separate) },
+      { id: 'transcribe', label: t('听写（多语 Whisper）'), ok: Boolean(status.ready?.transcribe) },
+      { id: 'score', label: t('识谱（GAME 1.0.3）'), ok: Boolean(status.ready?.score) },
+    ]
+    : []
+  const percent = job && job.total ? Math.round((job.received / job.total) * 100) : 0
+  const installing = Boolean(job && job.status === 'running')
+  return h(Modal, { title: t('装耳朵'), step: 3, onClose },
+    h('p', { style: S.desc }, t('耳朵负责听：把混合音频拆成人声与伴奏、把词听成带时间的文字、把人声听成可改的谱。翻唱、有声书加音效、给已有视频重做声音都要它。')),
+    h('p', { style: S.desc }, t('它只用自己的一套环境，和唱歌、VST3 互不影响；现在跳过，以后在设置页「耳朵」里装也一样。')),
+    status?.ok
+      ? h(Fragment, null,
+        h('div', { style: S.row, flexWrap: 'wrap' },
+          ...parts.map((part) => h('span', { key: part.id, style: S.chip },
+            `${part.label}：${part.ok ? t('已安装') : t('未安装')}`,
+          )),
+        ),
+        h('p', { style: S.desc }, ready ? t('耳朵已就绪：分轨、听写、识谱都能用。') : t('耳朵尚未就绪，装好上面四项即可。')),
+      )
+      : h('p', { style: S.desc }, status?.error ? t('状态检测失败：{0}', status.error) : t('正在检测…')),
+    job ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4 } },
+      h('div', { style: { ...S.row, justifyContent: 'space-between' } },
+        h('span', { style: S.label }, job.status === 'running'
+          ? `${t('正在安装')} ${percent}%`
+          : job.status === 'done' ? t('完成：{0}', job.message || t('已安装')) : t('失败：{0}', jobFailure(job))),
+      ),
+      h('div', { style: S.bar }, h('div', { style: S.barFill(percent) })),
+    ) : null,
+    note ? h(Notice, null, note) : null,
+    h(Actions, null,
+      ready || job ? null : h(Btn, {
+        kind: 'primary',
+        disabled: installing || busy === 'ears',
+        onClick: onInstall,
+      }, installing ? t('正在安装…') : t('安装耳朵')),
+      h(Btn, { onClick: onNext }, ready || job ? t('下一步') : t('跳过')),
+    ),
+  )
+}
+
 export function Guide() {
   const [config, setConfig] = useState(primed)
   const [step, setStep] = useState(0)
@@ -229,6 +316,8 @@ export function Guide() {
   const [packs, setPacks] = useState(null)
   const [tts, setTts] = useState(primedTts)
   const [singing, setSinging] = useState(null)
+  const [ears, setEars] = useState(null)
+  const [vst3, setVst3] = useState(null)
   const [job, setJob] = useState(null)
   const [busy, setBusy] = useState('')
   const voicebankSources = useVoicebankSources()
@@ -275,6 +364,10 @@ export function Guide() {
     if (!config || onboardedVersion(config) >= ONBOARDING_VERSION) return
     api('/state').then((data) => setFonts(data.fonts)).catch(() => setFonts({ rows: [] }))
     api('/sfx/packs').then((data) => setPacks(data.packs ?? [])).catch(() => setPacks([]))
+    // The ears step reads its own host route, and the source step counts VST3
+    // instruments from the VST3 list rather than from /state.
+    api('/ears/status').then(setEars).catch(() => setEars({ ok: false }))
+    api('/vst3/list').then(setVst3).catch(() => setVst3({ plugins: [] }))
   }, [config])
 
   // The sound-source install runs on the host, so the guide only watches it:
@@ -288,9 +381,11 @@ export function Guide() {
         const data = await api(`/jobs?id=${encodeURIComponent(job.id)}`)
         setJob(data.job)
         if (data.job.status === 'done') {
-          setNote(t('音源已安装'))
+          // The poller serves every step; the note names the work that finished.
+          setNote(data.job.kind === 'ears-install' ? t('耳朵已安装') : t('音源已安装'))
           api('/state').then((state) => setFonts(state.fonts)).catch(() => {})
           api('/singing/status').then(setSinging).catch(() => {})
+          api('/ears/status').then(setEars).catch(() => {})
         }
         if (data.job.status === 'error') setNote(jobFailure(data.job))
       } catch {
@@ -383,12 +478,34 @@ export function Guide() {
     }
   }
 
+  // Same shared route the ears tab uses. All four items are requested because a
+  // cover needs the whole chain; a person who only wants words can still install
+  // the parts on the settings page later.
+  async function installEars() {
+    setBusy('ears')
+    try {
+      const data = await api('/ears/install', {
+        method: 'POST',
+        body: { items: ['base', 'separate', 'transcribe', 'score'] },
+      })
+      setJob(data.job)
+      setNote(t('安装已开始，关掉设置页后仍会继续'))
+    } catch (error) {
+      setNote(error.message)
+    } finally {
+      setBusy('')
+    }
+  }
+
   const fontInstalled = Boolean(fonts?.rows?.length)
   // 网盘入口：后端把 links 放在推荐数据里；官方入口由「官方下载安装」承担，
   // 这里只留网盘，url 为空的位（还没做好）不渲染。
   const fontLinks = (fonts?.available?.find(font => font.id === 'generaluser')?.links ?? [])
     .filter(link => link.url && link.label !== '官方下载')
   const packInstalled = Boolean(packs?.some((pack) => pack.id === BASE_PACK.id))
+  // 3 SF2 banks + 4 VST3 instruments is seven sources, not three: the count has
+  // to read both lists and dedupe identical paths (see installedSourceCount).
+  const sources = installedSourceCount(fonts, vst3)
   const percent = job && job.total ? Math.round((job.received / job.total) * 100) : 0
   // The note belongs to the step that produced it: a download message from the
   // sound-source step must not follow the person into the pack step.
@@ -410,7 +527,9 @@ export function Guide() {
       h('p', { style: S.desc }, t('乐器声音来自音源。先装一套 GeneralUser GS（32 MB）——通用音色，配乐够用。')),
       h('p', { style: S.desc }, t('插件支持两种音源：SF2 体积小、安装方便；VST3 音色真实、可调性好，但要装运行时。')),
       h('p', { style: S.desc }, t('以后想换音源或加装 VST3，到「设置 → AnyAudio → 音源」里操作。')),
-      fontInstalled ? h(Notice, null, t('已安装 {0} 个音源', fonts.rows.length)) : null,
+      sources.total
+        ? h(Notice, null, t('已安装 {0} 个音源（SF2 {1} 个、VST3 {2} 个）', sources.total, sources.sf2, sources.vst3))
+        : null,
       job ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4 } },
         h('div', { style: { ...S.row, justifyContent: 'space-between' } },
           h('span', { style: S.label }, job.status === 'running' ? `${t('正在安装')} ${percent}%` : job.status === 'done' ? t('完成：{0}', job.message || t('已安装')) : t('失败：{0}', job.error || '')),
@@ -430,12 +549,21 @@ export function Guide() {
   }
 
   if (step === 2) {
+    return h(EarsStep, {
+      status: ears, job, note, busy,
+      onInstall: installEars,
+      onClose: finish,
+      onNext: () => goTo(3),
+    })
+  }
+
+  if (step === 3) {
     // A fresh install has downloaded nothing yet, so the page leads with the
     // download and does not ask for a folder path: nobody has an unpacked folder
     // at this point, and offering the box reads as "you cannot continue without
     // one". The path lives in Settings, which is where someone returning from a
     // slow download will actually be.
-    return h(Modal, { title: t('装音效包'), step: 3, onClose: finish },
+    return h(Modal, { title: t('装音效包'), step: 4, onClose: finish },
       h('p', { style: S.desc }, t('真实录音的音效库。基础包 BaseSFX 有 {0} 条：{1}。', BASE_PACK.count, t(BASE_PACK.summary))),
       packInstalled ? h(Notice, null, t('已安装')) : null,
       packInstalled
@@ -446,32 +574,32 @@ export function Guide() {
         ),
       note ? h(Notice, null, note) : null,
       h(Actions, null,
-        h(Btn, { onClick: () => goTo(3) }, packInstalled ? t('下一步') : t('跳过')),
+        h(Btn, { onClick: () => goTo(4) }, packInstalled ? t('下一步') : t('跳过')),
       ),
     )
   }
 
-  if (step === 3) {
+  if (step === 4) {
     return h(NarrationStep, {
       tts, engine, note, busy, keyInput,
       onPick: pickEngine,
       onKeyInput: setKeyInput,
       onSaveKey: saveKey,
       onClose: finish,
-      onNext: () => goTo(4),
-    })
-  }
-
-  if (step === 4) {
-    return h(SingingStep, {
-      status: singing, job, note, busy, sources: voicebankSources,
-      onInstall: installSinging,
-      onClose: finish,
       onNext: () => goTo(5),
     })
   }
 
-  return h(Modal, { title: t('完成'), step: 6, onClose: finish },
+  if (step === 5) {
+    return h(SingingStep, {
+      status: singing, job, note, busy, sources: voicebankSources,
+      onInstall: installSinging,
+      onClose: finish,
+      onNext: () => goTo(6),
+    })
+  }
+
+  return h(Modal, { title: t('完成'), step: 7, onClose: finish },
     h('p', { style: S.desc }, t('以后在「设置 → AnyAudio」里改。')),
     h('p', { style: S.desc }, t('剪辑台在对话上方的标签栏里。')),
     h('p', { style: S.desc }, t('也可以直接对 agent 说「帮我配一段音乐」，它会自己找。')),
