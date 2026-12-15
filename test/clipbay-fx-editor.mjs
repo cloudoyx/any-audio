@@ -27,6 +27,13 @@ import {
   fieldFallbackNote, fieldRange, formatFieldNumber, readFieldNumber,
 } from '../src/client/clipbay/fx-editor.js'
 import { h } from '../src/client/ui.js'
+import { setLanguage } from '../src/client/i18n.js'
+
+// The labels asserted below are the Chinese ones, and the i18n module picks its
+// default from the shell locale when it is imported: a machine set to Chinese and
+// a CI runner set to English would otherwise render the same editor differently.
+// Pinning it here keeps this suite about the bounds and the warning.
+setLanguage('zh')
 
 let passed = 0
 let failed = 0
