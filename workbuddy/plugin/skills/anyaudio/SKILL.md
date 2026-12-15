@@ -1,6 +1,6 @@
 ---
 name: anyaudio
-description: AnyAudio 音频工作台。需要生成或编辑音频（配音、音乐、音效）、或者要打开多轨剪辑台让人自己调的时候用它：先看环境缺什么，再读工程、改、最后给用户一个本地地址。
+description: AnyAudio 音频工作台。需要生成或编辑音频（配音、音乐、音效、歌声、翻唱）、或者要打开多轨剪辑台让人自己调的时候用它：先看环境缺什么，再读工程、改、最后给用户一个本地地址。
 ---
 
 # AnyAudio
@@ -11,6 +11,7 @@ description: AnyAudio 音频工作台。需要生成或编辑音频（配音、�
 
 - 工程：`anyaudio_project`（`mode`: `create` 建、`add_material` 放素材、`read` 看结构、`update` 按 id 改、`render` 导出）
 - 制作：`anyaudio_music`（编曲）/ `anyaudio_sfx`（音效）/ `anyaudio_sing`（歌声）/ `anyaudio_tts`（配音）
+- 听：`anyaudio_ears`（分轨 / 听写 / 识谱；翻唱、扒谱、给旧录音取词谱都从它开始）
 - 素材：`anyaudio_sources`（已安装的音源 / VST3 / 音效包）
 - 入口：`anyaudio_open_editor`（剪辑台）、`anyaudio_settings`（配置页）
 
@@ -32,7 +33,8 @@ description: AnyAudio 音频工作台。需要生成或编辑音频（配音、�
 3. 用户说“新做一个”时用 `anyaudio_project` 的 `mode:"create"`；说“改之前的”时用 `mode:"read"`（不带 projectId 就是列工程）。
 4. 改之前先 `mode:"read"`，看清轨道、片段 id、起点与增益。
 5. 放素材用 `mode:"add_material"`；挪位置、调音量用 `mode:"update"`（`changes` 里按 id 指定，只传要改的字段）；导出用 `mode:"render"`。
-6. 改完把地址给用户：`<地址>editor` 可以在右侧浏览器打开，人在里面拖、改、保存。
+6. 要翻唱或复刻一段录音时，先用 `anyaudio_ears` 拿到带词谱（有伴奏用 `separate + transcribe + score`，只有人声用 `transcribe + score`），再把返回的 `earsJob` 交给 `anyaudio_sing`；不要手抄整首音符。
+7. 改完把地址给用户：`<地址>editor` 可以在右侧浏览器打开，人在里面拖、改、保存。
 
 ## 缺东西怎么说
 
@@ -52,6 +54,7 @@ description: AnyAudio 音频工作台。需要生成或编辑音频（配音、�
 ## 规矩
 
 - `workspaceRoot` 一律传当前任务的工作空间绝对路径。
+- 耳朵是可选能力：没装不影响配音、编曲、音效、歌声。缺什么就按设置页链接让用户装，不要因此判定整个任务做不了。
 - 不要凭猜测写 itemId，先读。
 - 用户说“我改过了”时重新用 `anyaudio_project` 的 `mode:"read"` 读一遍再回答，不要用旧数据。
 - 生成类的工作（渲染整轨、导出）如果超过几分钟，先告诉用户大概要等多久。

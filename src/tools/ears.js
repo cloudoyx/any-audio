@@ -599,4 +599,4 @@ export const __earsToolTest = {
   describeInstall, transcribeSummary, jobDirFor, timingLine, failureMessage, SEPARATION_REASON,
 }
 
-export { TASK_LABEL }
+export { TASK_LABEL, describeInstall }

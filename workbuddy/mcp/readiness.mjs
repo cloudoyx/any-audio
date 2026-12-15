@@ -9,6 +9,8 @@ import { listFonts } from '../../src/audio/fonts.js';
 import { listPacks } from '../../src/audio/sfx-library.js';
 import { singingStatus } from '../../src/audio/singing-install.js';
 import { vst3Status } from '../../src/audio/vst3-install.js';
+import { earsStatus } from '../../src/audio/ears-install.js';
+import { describeInstall } from '../../src/tools/ears.js';
 import { readStatus } from '../../src/status.js';
 import { getCredential } from '../credentials.mjs';
 import { HOST_CAPABILITIES } from '../capabilities.mjs';
@@ -60,11 +62,12 @@ async function rawConfigFile() {
 /** 四项磁盘/进程探测，结果缓存几秒，避免一次调用里重复拉起 python。 */
 async function probes() {
   if (probeCache.value && Date.now() - probeCache.at < PROBE_TTL_MS) return probeCache.value;
-  const [fonts, packsResult, singing, vst3] = await Promise.all([
+  const [fonts, packsResult, singing, vst3, ears] = await Promise.all([
     safe(() => listFonts(), []),
     safe(() => listPacks(), { packs: [] }),
     safe(() => singingStatus(), null),
     safe(() => vst3Status(), null),
+    safe(() => earsStatus(), null),
   ]);
   // listPacks 返回 { root, packs, warnings }，不是数组。
   const packs = Array.isArray(packsResult) ? packsResult : (packsResult?.packs ?? []);
@@ -73,6 +76,7 @@ async function probes() {
     packs: Array.isArray(packs) ? packs : [],
     singingInstalled: Boolean(singing?.ready),
     vst3Installed: Boolean(vst3?.ready),
+    ears,
   };
   probeCache = { at: Date.now(), value };
   return value;
@@ -83,7 +87,11 @@ export async function readiness() {
   const { config } = await safe(() => readConfig(), { config: null });
   const raw = await rawConfigFile();
   const provider = config?.tts?.provider ?? 'edge';
-  const { fonts, packs, singingInstalled, vst3Installed } = await probes();
+  const { fonts, packs, singingInstalled, vst3Installed, ears } = await probes();
+  // The reading side names its own missing parts, so the four labels live in
+  // one place instead of being repeated by every host.
+  const earsMissing = describeInstall(ears);
+  const earsReady = earsMissing.length === 0;
 
   // 配音：显式写过引擎、或者填过任一家的密钥，都算"用户配过"。
   const ttsConfigured =
@@ -129,6 +137,15 @@ export async function readiness() {
       configured: singingInstalled,
       engine: 'singing',
       notified: notified('singing'),
+    },
+    ears: {
+      // Optional by design: a song can be written and dubbed without it. The
+      // missing list is what the agent turns into "install this from settings".
+      state: earsReady ? 'ready' : (ears?.base?.installed ? 'partial' : 'missing'),
+      configured: earsReady,
+      missing: earsMissing,
+      engine: 'ears',
+      notified: notified('ears'),
     },
     vst3: {
       state: vst3Installed ? 'ready' : 'missing',

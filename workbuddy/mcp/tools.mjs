@@ -25,7 +25,7 @@ const WORKSPACE_PARAM = {
 export const TOOLS = [
   {
     name: 'anyaudio_settings',
-    description: '查看现在缺什么（配音 / 音源 / 音效 / 歌声），并返回设置页地址。任何音频制作开始前先调它：缺什么先说清楚、给链接，再决定能不能动手。',
+    description: '查看现在缺什么（配音 / 音源 / 音效 / 歌声 / 耳朵），并返回设置页地址。任何音频制作开始前先调它：缺什么先说清楚、给链接，再决定能不能动手。',
     inputSchema: { type: 'object', properties: { ...WORKSPACE_PARAM }, required: ['workspaceRoot'] },
     async run(args) {
       const root = requireRoot(args);

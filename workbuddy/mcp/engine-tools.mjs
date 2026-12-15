@@ -3,6 +3,7 @@
 import { musicToolDefinition } from '../../src/tools/music.js';
 import { sfxToolDefinition } from '../../src/tools/sfx.js';
 import { singToolDefinition } from '../../src/tools/sing.js';
+import { earsToolDefinition } from '../../src/tools/ears.js';
 import { sourcesToolDefinition } from '../../src/tools/sources.js';
 import { projectToolDefinition } from '../../src/tools/project.js';
 import { ttsToolDefinition } from '../../src/tools/tts.js';
@@ -19,6 +20,11 @@ const DEFINITIONS = [
   { definition: singToolDefinition, engine: 'singing' },
   { definition: sourcesToolDefinition, engine: null },
   { definition: ttsToolDefinition, engine: null },
+  // Ears carries no host-side gate: its own failure already names the exact
+  // components that are missing and points at the settings page, and a gate
+  // here would block a task the installed parts could still finish (a split
+  // only needs `separate`, for instance).
+  { definition: earsToolDefinition, engine: null },
 ];
 
 // 这两样没有兜底：缺了就真的做不了。
@@ -37,7 +43,7 @@ const MISSING = {
 const NEXT = '把 settingsUrl 作为可点击链接发给用户，请他自己在设置页里安装或配置后再继续；不要代为安装，不要弹出"是否同意安装"的选项，也不要先写谱或做别的前置工作。';
 
 // 开工前先看环境，缺了只给设置页链接，不替用户装或改配置。
-const PREFLIGHT = '开工前先调用 anyaudio_settings 检查环境（配音 / 音源 / 音效库 / 歌声运行时）。缺资源时把返回的 settingsUrl 当链接给用户，让用户自己去设置页配置；不要先写谱、不要代为安装、不要问"是否同意安装"。 ';
+const PREFLIGHT = '开工前先调用 anyaudio_settings 检查环境（配音 / 音源 / 音效库 / 歌声运行时 / 耳朵）。缺资源时把返回的 settingsUrl 当链接给用户，让用户自己去设置页配置；不要先写谱、不要代为安装、不要问"是否同意安装"。 ';
 
 function withWorkspace(parameters) {
   const base = parameters && typeof parameters === 'object' ? parameters : { type: 'object', properties: {} };
@@ -108,6 +114,23 @@ export function engineTools() {
         const ready = await readiness();
         if (ready.items[engine]?.state === 'missing') {
           return { ok: false, ...MISSING[engine], next: NEXT, settingsUrl: await settingsLink(root) };
+        }
+      }
+
+      // 耳朵只在整个环境都没装时挡一下：基础环境在、只差某一项时，工具自己会
+      // 点名这次任务缺哪一项，比这一层猜得准。
+      if (definition.name === 'anyaudio_ears') {
+        const ready = await readiness();
+        const ears = ready.items.ears;
+        if (ears?.state === 'missing') {
+          return {
+            ok: false,
+            code: 'ears_missing_environment',
+            message: '耳朵的运行环境还没装，分轨、听写、识谱都还做不了。',
+            missing: ears.missing,
+            next: NEXT,
+            settingsUrl: await settingsLink(root),
+          };
         }
       }
 

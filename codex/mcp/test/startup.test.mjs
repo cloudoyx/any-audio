@@ -102,7 +102,7 @@ test('服务能启动并应答 initialize', async () => {
   assert.equal(message.result.serverInfo.name, 'anyaudio');
 });
 
-test('tools/list 返回八个工具，配音叫 anyaudio_tts', async () => {
+test('tools/list 返回九个工具，配音叫 anyaudio_tts，耳朵叫 anyaudio_ears', async () => {
   // 同时钉住"改名"：进程起不来、或名字回退，都会在这里红。
   const { message, stderr } = await exchange(
     { jsonrpc: '2.0', id: 2, method: 'tools/list' },
@@ -115,6 +115,13 @@ test('tools/list 返回八个工具，配音叫 anyaudio_tts', async () => {
   assert.ok(!names.includes('anyaudio_generate_voice'), 'the old voice tool must be gone');
   assert.ok(names.includes('anyaudio_settings'), 'the settings entry must still be there');
   assert.ok(names.includes('anyaudio_open_editor'), 'the editor entry must still be there');
+  assert.ok(names.includes('anyaudio_ears'), `anyaudio_ears missing; got ${names.join(', ')}`);
+  assert.equal(names.length, 9, `expected nine tools; got ${names.join(', ')}`);
+  // The host wrapper has to keep adding workspaceRoot, or every ears call
+  // arrives without a workspace and the tool falls back to the process cwd.
+  const ears = tools.find((tool) => tool.name === 'anyaudio_ears');
+  assert.ok(ears.inputSchema.required.includes('workspaceRoot'), 'ears must require workspaceRoot');
+  assert.ok(ears.inputSchema.properties.tasks, 'ears must keep its own parameters');
 });
 
 test('宿主入口能真的被调到：设置工具不抛 ReferenceError', async () => {

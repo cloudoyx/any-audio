@@ -1,7 +1,7 @@
 {
   "name": "anyaudio",
   "version": "0.6.2",
-  "description": "AnyAudio：和 Agent 一起做音频。配音、音乐、音效、歌声都落进一份可编辑的多轨剪辑台，人在浏览器里改，Agent 读回同一份工程继续改。",
+  "description": "AnyAudio：和 Agent 一起做音频。配音、音乐、音效、歌声和翻唱都落进一份可编辑的多轨剪辑台，人在浏览器里改，Agent 读回同一份工程继续改。",
   "author": { "name": "AnyAudio" },
   "license": "MIT",
   "keywords": ["anyaudio", "audio", "music", "mcp", "narration", "clip-bay"],
@@ -9,8 +9,8 @@
   "mcpServers": "./.mcp.json",
   "interface": {
     "displayName": "AnyAudio",
-    "shortDescription": "和 Agent 一起做音频：配音、音乐、音效，落到可编辑的多轨剪辑台",
-    "longDescription": "AnyAudio 不是一次性生成音频的工具，而是一间人和 Agent 共用的音频工作台。Agent 通过工具生成配音、作曲配乐、找音效，所有声音都放进同一份多轨工程；人在浏览器里打开剪辑台就能逐条试听、移动、改音量、换素材，改完 Agent 读回的是同一份数据。你说要什么，Agent 做粗活，你来做精细的那一下。",
+    "shortDescription": "和 Agent 一起做音频：配音、音乐、音效、翻唱，落到可编辑的多轨剪辑台",
+    "longDescription": "AnyAudio 不是一次性生成音频的工具，而是一间人和 Agent 共用的音频工作台。Agent 通过工具生成配音、作曲配乐、找音效，也能听懂你给的一段录音：分出人声与伴奏、听写成带时间的字、识别旋律，再交给歌声引擎用指定声库重唱。所有声音都放进同一份多轨工程；人在浏览器里打开剪辑台就能逐条试听、移动、改音量、换素材、改谱，改完 Agent 读回的是同一份数据。你说要什么，Agent 做粗活，你来做精细的那一下。",
     "developerName": "AnyAudio",
     "category": "Productivity",
     "capabilities": ["Interactive", "Read", "Write"],
