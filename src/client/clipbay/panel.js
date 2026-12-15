@@ -674,6 +674,28 @@ function ProjectShell({ root, projectId, onBack, inputActions, useInput, setting
   }, [])
 
   /**
+   * Surfaces with no writable chat draft (the standalone bridge page) still have
+   * to leave something the person can act on, so the mention goes to the
+   * clipboard with a sentence saying so — the same choice the creation entries
+   * already make. Reporting "the click failed" would leave them with nothing.
+   */
+  const handOver = useCallback(async (text, caught) => {
+    const reason = caught instanceof Error ? `（${caught.message}）` : ''
+    try {
+      await navigator.clipboard.writeText(text)
+      setMentionNotice(tr(
+        `这个界面没有可写入的输入框${reason}，引用已复制到剪贴板，粘贴到对话里就行。`,
+        `This surface has no chat box${caught instanceof Error ? ` (${caught.message})` : ''}, so the reference was copied — paste it into the conversation.`,
+      ))
+    } catch {
+      setMentionNotice(tr(
+        `没能写入输入框，也没能复制。可手动复制：${text}`,
+        `Could not write the chat box, and could not copy. Copy this by hand:\n${text}`,
+      ))
+    }
+  }, [])
+
+  /**
    * Put the current selection into the chat draft as an `anyaudio://` mention
    * (spec §9.3 path B).
    *
@@ -701,7 +723,7 @@ function ProjectShell({ root, projectId, onBack, inputActions, useInput, setting
             : ''
           const text = `${base.text}${detail}`
           if (!inputActions?.setDraft) {
-            setMentionNotice(t('加入失败：{0}', 'this build of the chat input does not expose setDraft'))
+            void handOver(text)
             return
           }
           try {
@@ -709,7 +731,7 @@ function ProjectShell({ root, projectId, onBack, inputActions, useInput, setting
             inputActions.persistDraft?.()
             setMentionNotice(t('已加入对话输入框，切到「对话」继续补充要求。'))
           } catch (caught) {
-            setMentionNotice(t('加入失败：{0}', caught instanceof Error ? caught.message : String(caught)))
+            void handOver(text, caught)
           }
           return
         }
@@ -733,7 +755,7 @@ function ProjectShell({ root, projectId, onBack, inputActions, useInput, setting
       return
     }
     if (!inputActions?.setDraft) {
-      setMentionNotice(t('加入失败：{0}', 'this build of the chat input does not expose setDraft'))
+      void handOver(mention.text)
       return
     }
     try {
@@ -741,9 +763,9 @@ function ProjectShell({ root, projectId, onBack, inputActions, useInput, setting
       inputActions.persistDraft?.()
       setMentionNotice(t('已加入对话输入框，切到「对话」继续补充要求。'))
     } catch (caught) {
-      setMentionNotice(t('加入失败：{0}', caught instanceof Error ? caught.message : String(caught)))
+      void handOver(mention.text, caught)
     }
-  }, [project, selection, range, inputActions, draft, rollMention])
+  }, [project, selection, range, inputActions, draft, rollMention, handOver])
 
   /**
    * One entry point for every edit. The mutators are pure and return a note for
