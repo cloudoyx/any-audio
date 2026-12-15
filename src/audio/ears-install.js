@@ -11,7 +11,7 @@
  * | `separate`  | UVR-MDX-NET Voc FT (2 stems)            | a person may only want stems    |
  * | `transcribe`| faster-whisper medium (English)         | a person may only want text     |
  * | `transcribe-zh` | FunASR paraformer-zh (Chinese)      | its deps live in their own env  |
- * | `score`     | GAME 1.0.3 medium ONNX (notes)          | only needed for a singable score|
+ * | `score`     | GAME 1.0.3 Large ONNX (notes)           | only needed for a singable score|
  *
  * Transcription is one capability with one model per language, because that is
  * the accepted configuration: English was transcribed with Whisper medium and
@@ -56,8 +56,10 @@ const HF = 'https://huggingface.co'
 const HF_MIRROR = 'https://hf-mirror.com'
 const MODELSCOPE = 'https://modelscope.cn/models/pengzhendong/faster-whisper-small/resolve/master'
 
-// GAME 1.0.3 Large FP32 (the weights the accepted baseline ran on; the HF repo
-// is named game-large-onnx even though the install directory says medium).
+// GAME 1.0.3 Large FP32 (the weights the accepted baseline ran on). The HF repo,
+// the official release archive and these six digests all name it "large"; only
+// the install folder keeps the "medium" name the release ships, so never pick
+// weights by the folder name.
 const GAME_REPO = `aaatmy/game-large-onnx`
 const GAME_REV = 'e586efdb3c20fc3dbb41c28ee9d0186116498334'
 const GAME_ZIP = `${GITHUB}/openvpi/GAME/releases/download/v1.0.3/GAME-1.0.3-large-onnx.zip`

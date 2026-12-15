@@ -1,5 +1,8 @@
 # -*- coding: utf-8 -*-
-"""Melody notes from a vocal with GAME 1.0.3 medium (ONNX), self-contained.
+"""Melody notes from a vocal with GAME 1.0.3 Large ONNX, self-contained.
+
+The installed folder is named GAME-1.0.3-medium-onnx, the folder name the
+official release ships for these same weights; never choose weights by it.
 
 Ported from the accepted four-song baseline (2026-12-14): the same five graphs,
 the same 30 s window / 25 s hop, the same core-ownership rule and the same glue,
