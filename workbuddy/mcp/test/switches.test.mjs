@@ -12,6 +12,7 @@ const ALL = [
   { name: 'anyaudio_tts' },
   { name: 'anyaudio_sing' },
   { name: 'anyaudio_sources' },
+  { name: 'anyaudio_ears' },
   { name: 'anyaudio_project' },
 ];
 
@@ -25,12 +26,13 @@ test('关掉的工具不出现在清单里', () => {
   assert.ok(visible.includes('anyaudio_sfx'));
   assert.ok(visible.includes('anyaudio_tts'));
   assert.ok(visible.includes('anyaudio_sources'));
+  assert.ok(visible.includes('anyaudio_ears'));
 });
 
 test('project 与宿主专属入口不受开关影响', () => {
-  const config = { tools: { music: false, sfx: false, tts: false, sing: false, sources: false } };
+  const config = { tools: { music: false, sfx: false, tts: false, sing: false, sources: false, ears: false } };
   const visible = names(filterEnabledTools(ALL, config));
-  // 五个都关了，剩下的就是永远在的那三个。
+  // 六个都关了，剩下的就是永远在的那三个。
   assert.deepEqual(visible, [
     'anyaudio_settings',
     'anyaudio_open_editor',
@@ -38,8 +40,16 @@ test('project 与宿主专属入口不受开关影响', () => {
   ]);
 });
 
+test('关掉耳朵后清单里没有它，打开时在', () => {
+  // 设置页显示"已关闭"、Agent 却还看得到工具，是最难查的一类不一致。
+  assert.ok(names(filterEnabledTools(ALL, { tools: { ears: true } })).includes('anyaudio_ears'));
+  assert.ok(!names(filterEnabledTools(ALL, { tools: { ears: false } })).includes('anyaudio_ears'));
+  assert.equal(isToolNameEnabled({ tools: { ears: false } }, 'anyaudio_ears'), false);
+  assert.equal(isToolNameEnabled({ tools: {} }, 'anyaudio_ears'), true);
+});
+
 test('全部打开时一个都不少', () => {
-  const config = { tools: { music: true, sfx: true, tts: true, sing: true, sources: true } };
+  const config = { tools: { music: true, sfx: true, tts: true, sing: true, sources: true, ears: true } };
   assert.equal(filterEnabledTools(ALL, config).length, ALL.length);
 });
 
@@ -64,8 +74,8 @@ test('只有明确写成 false 才算关闭', () => {
   assert.equal(isToolEnabled({ tools: { music: 0 } }, 'music'), true);
 });
 
-test('工具名到开关 id 的映射只覆盖五个可选工具', () => {
-  for (const name of ['anyaudio_music', 'anyaudio_sfx', 'anyaudio_tts', 'anyaudio_sing', 'anyaudio_sources']) {
+test('工具名到开关 id 的映射覆盖六个可选工具', () => {
+  for (const name of ['anyaudio_music', 'anyaudio_sfx', 'anyaudio_tts', 'anyaudio_sing', 'anyaudio_sources', 'anyaudio_ears']) {
     assert.equal(isToolNameEnabled({ tools: { [name.replace('anyaudio_', '')]: false } }, name), false, name);
   }
   // project 没有开关，也不是映射的一部分。
