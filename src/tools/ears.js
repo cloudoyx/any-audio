@@ -460,7 +460,7 @@ export const earsToolDefinition = finalizeTool({
       })
     } catch (error) {
       const vocalPath = join(jobDir, 'stems', 'vocal.wav')
-      throw new Error(failureMessage({
+      const failure = new Error(failureMessage({
         error,
         status,
         outDir: jobDir,
@@ -469,6 +469,11 @@ export const earsToolDefinition = finalizeTool({
         vocalPath,
         workerFailure: readWorkerFailure(jobDir, error),
       }))
+      // The message is rewritten for a person to read, but a host still needs to
+      // tell "a component is missing" from "this job failed", so the engine's
+      // code rides along.
+      if (error?.code) failure.code = error.code
+      throw failure
     }
 
     const products = result.products ?? {}

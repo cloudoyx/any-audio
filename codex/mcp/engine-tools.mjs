@@ -134,7 +134,27 @@ export function engineTools() {
         }
       }
 
-      const result = await definition.execute(args, { agent: { workspaceRoot: root } });
+      let result;
+      try {
+        result = await definition.execute(args, { agent: { workspaceRoot: root } });
+      } catch (error) {
+        // A half-installed ears environment fails inside the job rather than at
+        // the gate above, and the person still needs the settings link — not
+        // just a sentence telling them to go there.
+        if (definition.name === 'anyaudio_ears'
+          && (error?.code === 'MISSING_COMPONENT' || error?.code === 'ENV_MISSING')) {
+          const ready = await readiness();
+          return {
+            ok: false,
+            code: 'ears_missing_component',
+            message: error.message,
+            missing: ready.items.ears?.missing ?? [],
+            next: NEXT,
+            settingsUrl: await settingsLink(root),
+          };
+        }
+        throw error;
+      }
       // 音色归属错误在引擎层判定（DSH 没有设置页 URL）；MCP 宿主补上链接。
       if (definition.name === 'anyaudio_tts' && result && result.ok === false && !result.settingsUrl) {
         result.settingsUrl = await settingsLink(root);
