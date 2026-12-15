@@ -182,6 +182,13 @@ await test('lyricEdits change one lyric only and never touch the base score', as
   assert.equal(await sha(join(jobDir, 'score.json')), scoreHash, 'score.json bytes are unchanged')
 })
 
+await test('a lyric edit also updates the phrase text handed back', async () => {
+  const loaded = await loadEarsScore(workspace, JOB)
+  const assembled = assembleSingingNotes(loaded, { edits: [{ index: 4, lyric: '晚' }] })
+  assert.equal(assembled.phrases[1].text, '晚', 'the reply quotes what this take actually sings')
+  assert.equal(assembled.phrases[0].text, '长亭', 'phrases without edits keep their text')
+})
+
 await test('bad lyric edits are refused, not silently ignored', async () => {
   const loaded = await loadEarsScore(workspace, JOB)
   assert.throws(() => assembleSingingNotes(loaded, { edits: [{ index: 99, lyric: 'x' }] }), /index/)

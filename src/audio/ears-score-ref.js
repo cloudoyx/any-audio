@@ -346,7 +346,13 @@ export function assembleSingingNotes(loaded, options = {}) {
       })
       continue
     }
-    sungPhrases.push({ ...phrase, notes: phraseNotes })
+    // A lyric edit changes what this phrase actually sings, so the text read at
+    // load time would otherwise still quote the pre-edit words back to the caller.
+    sungPhrases.push({
+      ...phrase,
+      notes: phraseNotes,
+      text: phraseNotes.map((note) => note.lyric).join(''),
+    })
   }
   if (sungPhrases.length === 0) throw new Error('这个任务没有可唱的词，不能交给唱歌')
 
