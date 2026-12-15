@@ -69,7 +69,9 @@ await step('the schema asks only for what is needed and names the tasks', () => 
   assert.deepEqual(schema.properties.tasks.items.enum, EARS_TASKS)
   assert.ok(schema.properties.language.enum.includes('auto'), 'language can be detected')
   assert.ok(/anyaudio_sing/.test(definition.description), 'the description says where the notes go')
-  assert.ok(/never (picks a voicebank|creates tracks)/i.test(definition.description), 'scope is stated')
+  // d64d589 moved the long guidance into the skill; the description now states
+  // the scope as "what this tool does not need" rather than "what it never does".
+  assert.ok(/No project or voicebank is required/i.test(definition.description), 'scope is stated')
 })
 
 await step('a full run returns paths relative to the workspace and the four-field notes', async () => {
@@ -135,6 +137,9 @@ await step('a missing capability is reported with the page to install it', async
   assert(error, 'the failure surfaces')
   assert(/耳朵缺少识谱/.test(error.message), `the missing item is named: ${error.message}`)
   assert(/设置页：AnyAudio → 耳朵/.test(error.message), 'the Chinese settings path is in the message')
+  // The message is rewritten for a person to read; hosts still need the engine's
+  // code to tell a missing component from a failed job.
+  assert.equal(error.code, 'MISSING_COMPONENT', 'the engine code survives the rewrite')
 })
 
 await step('the default language comes from the config', async () => {
