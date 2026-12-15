@@ -8,6 +8,9 @@
  * 成功路径使用 .anyaudio/ears-test/round2/out-danyuan 的真实 GAME 输出摘录
  * （test/fixtures/ears-danyuan-singing-notes.json）；本机耳朵组件未安装，
  * 因此用既有的实测输出注入渲染结果，并在测试名里标明。
+ *
+ * 另外两条用例走耳朵现在的默认交付形状：只给谱面引用（earsJob），音符和
+ * 分句都要从 .anyaudio/ears/<任务>/score.json 读回。旧式整份音符清单仍要兼容。
  * Run: node test/score-recover.mjs
  */
 import assert from 'node:assert/strict'
@@ -184,6 +187,61 @@ await test('recovering again refuses to overwrite the recovered score', async ()
   assert.equal(sha(await readFile(join(dir, 'sources', 'mat_old.score.json'))), before)
 })
 
+// ---------------------------------------------------------------------------
+// 耳朵默认交付的是谱面引用，不是整份音符；恢复功能必须按引用把谱读回来。
+const linkedJob = 'recover-job-link'
+const linkedJobDir = join(repoRoot, '.anyaudio', 'ears', linkedJob)
+await mkdir(linkedJobDir, { recursive: true })
+await writeFile(join(linkedJobDir, 'score.json'), JSON.stringify({
+  kind: 'anyaudio-roll-score',
+  notes: [
+    { start: 0.2, dur: 0.6, midi: 60, lyric: '明' },
+    { start: 0.8, dur: 0.6, midi: 62, lyric: '月' },
+    { start: 2.4, dur: 0.6, midi: 65, lyric: '酒' },
+    { start: 3, dur: 0.8, midi: 64, lyric: '问' },
+  ],
+  review: [
+    { index: 1, start: 0.2, end: 1.4, words: ['明月'] },
+    { index: 2, start: 2.4, end: 3.8, words: ['酒问'] },
+  ],
+}), 'utf8')
+
+async function registerOldTake(id) {
+  const dir = projectDir(repoRoot, projectId)
+  await writeFile(join(dir, 'materials', `${id}.wav`), await readFile(scratchWav))
+  await registerMaterial(repoRoot, projectId, {
+    id, file: `materials/${id}.wav`, durationSec: 8,
+    sampleRate: 48000, channels: 2, kind: 'sing',
+    source: { kind: 'generated', tool: 'anyaudio_sing', label: '旧演唱' },
+  })
+}
+
+await test('a score reference is read back with its phrases intact', async () => {
+  await registerOldTake('mat_link')
+  setEarsScoreRunner(async () => ({ handoff: { earsJob: linkedJob, notes: 4 }, notes: [] }))
+  const response = await call('/clipbay/score/recognize', { method: 'POST', body: { id: 'mat_link' } })
+  assert.equal(response.status, 200, JSON.stringify(response.data))
+  assert.equal(response.data.editable, true)
+  assert.equal(response.data.estimated, true)
+  assert.equal(response.data.source, 'ears')
+  assert.equal(response.data.notes.length, 4, 'the notes come from the referenced job, not from the reply')
+  const score = JSON.parse(await readFile(join(projectDir(repoRoot, projectId), 'sources', 'mat_link.score.json'), 'utf8'))
+  assert.equal(score.notes.length, 4)
+  assert.equal(score.phrases.length, 2, 'both sentence boundaries survive, so a later retake stays per phrase')
+  assert.equal(score.estimated, true)
+  assert.equal(score.source, 'ears')
+})
+
+await test('a broken reference says the score exists but cannot be read', async () => {
+  await registerOldTake('mat_broken')
+  setEarsScoreRunner(async () => ({ handoff: { earsJob: 'no-such-job' }, notes: [] }))
+  const response = await call('/clipbay/score/recognize', { method: 'POST', body: { id: 'mat_broken' } })
+  assert.equal(response.status, 422)
+  assert.ok(response.data.error.includes('已经识谱'), response.data.error)
+  assert.ok(response.data.error.includes('没有这个耳朵任务'), response.data.error)
+  assert.ok(!response.data.error.includes('没有从这段人声恢复出音符'), 'must not claim Ears found nothing')
+})
+
 await test('ordinary imported audio is not recovered from this entry', async () => {
   const dir = projectDir(repoRoot, projectId)
   await writeFile(join(dir, 'materials', 'mat_import.wav'), await readFile(scratchWav))
@@ -209,5 +267,7 @@ await test('unknown material ids stay inside the project and 404', async () => {
 // ---------------------------------------------------------------------------
 console.log(`\n${passed}/${passed + failed} passed (success path uses captured GAME output)`)
 await rm(scratch, { recursive: true, force: true })
+await rm(linkedJobDir, { recursive: true, force: true })
+try { await rm(join(repoRoot, '.anyaudio', 'ears')) } catch { /* another job may live here */ }
 if (projectId) await rm(join(repoRoot, '.anyaudio', 'projects', projectId), { recursive: true, force: true })
 if (failed) process.exitCode = 1

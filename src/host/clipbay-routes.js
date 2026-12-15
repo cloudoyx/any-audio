@@ -37,6 +37,7 @@ import {
 } from '../project/score-render.js'
 import { importGeneratedMaterial } from '../project/import.js'
 import { earsStatus } from '../audio/ears-install.js'
+import { loadEarsScore } from '../audio/ears-score-ref.js'
 import { earsToolDefinition } from '../tools/ears.js'
 import { exportProject } from '../project/render.js'
 import { exportProjectMidi } from '../audio/midi-export.js'
@@ -641,13 +642,32 @@ async function handle(req, res, { url, method, path, ctx }) {
       if (error instanceof RouteError) throw error
       throw new RouteError(502, `耳朵恢复谱失败：${error.message}`)
     }
-    const notes = Array.isArray(result?.notes) ? result.notes : []
+    // Ears normally hands back a score *reference* (earsJob) plus its phrase
+    // table, not the notes themselves, so that nobody retypes hundreds of notes
+    // and loses the sentence boundaries. Only a job outside the workspace still
+    // returns the plain note list, so both shapes have to be accepted here.
+    let notes = Array.isArray(result?.notes) ? result.notes : []
+    let phrases
+    const earsJob = result?.handoff?.earsJob
+    if (notes.length === 0 && earsJob) {
+      let loaded
+      try {
+        loaded = await loadEarsScore(root, earsJob)
+      } catch (error) {
+        // The score is already on disk: reporting "recognised nothing" would be
+        // false, so name what actually went wrong with the reference.
+        throw new RouteError(422, `耳朵已经识谱，但读不回这份谱：${error.message}；原音频没有改动`)
+      }
+      notes = loaded.notes
+      phrases = loaded.phrases.map((phrase) => ({ start: phrase.start, end: phrase.end }))
+    }
     if (notes.length === 0) {
       throw new RouteError(422, '耳朵没有从这段人声恢复出音符；原音频没有改动')
     }
 
     const prepared = prepareImportedScore({
       notes,
+      phrases,
       durationSec: material.durationSec,
     }, {
       materialId,
