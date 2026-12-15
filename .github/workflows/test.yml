@@ -27,6 +27,10 @@ jobs:
       # the bridge or the MCP surface ships untested.
       - run: npm run test:codex
       - run: npm run test:workbuddy
+      # The seventh capability has six suites of its own. The algorithm suite
+      # skips itself when no numpy-capable Python is installed, which is the
+      # case on this runner.
+      - run: npm run test:ears
       # The clip bay suites are not in any npm script, so nothing else runs them.
       # Collected first and reported together: a bare loop would stop at the
       # first failure and hide the rest.
