@@ -1225,6 +1225,155 @@ try {
     await writeFile(join(root, 'test', 'out', 'roll-audio.json'), JSON.stringify(measurements, null, 2))
     await audioPage.close()
   })
+  await test('marquee selects notes, group moves in time and pitch, delete and undo are single steps', async () => {
+    const fiveNotes = [
+      { id: 'n1', start: 0.6, dur: 0.45, midi: 60, lyric: '一' },
+      { id: 'n2', start: 1.5, dur: 0.55, midi: 64, lyric: '二' },
+      { id: 'n3', start: 2.6, dur: 0.5, midi: 67, lyric: '三' },
+      { id: 'n4', start: 5.1, dur: 0.4, midi: 62, lyric: '四' },
+      { id: 'n5', start: 6.4, dur: 0.5, midi: 69, lyric: '五' },
+    ]
+    const groupScore = { ...score, notes: fiveNotes }
+    const groupPage = await browser.newPage({ viewport: { width: 1200, height: 700 } })
+    groupPage.setDefaultTimeout(8000)
+    const groupErrors = []
+    const renderRequests = []
+    groupPage.on('pageerror', (error) => groupErrors.push(error.message))
+    await groupPage.route('**/api/dsh-any-audio/**', async (route) => {
+      const request = route.request()
+      const url = new URL(request.url())
+      const suffix = url.pathname.replace('/api/dsh-any-audio', '')
+      const json = (body) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) })
+      if (suffix === '/clipbay/score' && request.method() === 'GET') return json(groupScore)
+      if (suffix === '/clipbay/score/draft') return request.method() === 'GET' ? json({ ok: true, drafts: {} }) : json({ ok: true })
+      if (suffix === '/clipbay/peaks') return json(peaks)
+      if (suffix === '/clipbay/score/render') {
+        const body = request.postDataJSON()
+        renderRequests.push(body.notes)
+        return json({ ok: true, unchanged: false, previewId: 'pv_group', url: '/api/dsh-any-audio/clipbay/score/preview?preview=pv_group', durationSec: 9, changedPhrases: [{ startSec: 0, endSec: 9 }], notes: body.notes })
+      }
+      if (suffix === '/clipbay/score/preview') return route.fulfill({ status: 200, contentType: 'audio/wav', body: previewBytes })
+      if (suffix === '/clipbay/media') return route.fulfill({ status: 200, contentType: 'audio/wav', body: mediaBytes })
+      return json({ ok: true })
+    })
+    await groupPage.setContent('<!doctype html><base href="http://roll.test/"><meta charset="utf-8"><style>html,body{margin:0;height:100%;background:#15181e;color:#ecedf2} #root{position:relative;width:100%;height:675px;background:#15181e;color:#ecedf2;overflow:hidden}</style><div id="root"></div>')
+    await mountRoll(groupPage)
+    await groupPage.getByText('5 个音').waitFor({ timeout: 5000 })
+    const canvas = groupPage.locator('[data-roll-canvas]')
+    const box = await canvas.boundingBox()
+    const view = await readView(groupPage)
+    const row = async (midi) => {
+      const key = await groupPage.locator(`[data-roll-key="${midi}"]`).boundingBox()
+      return key.y + key.height / 2
+    }
+    const point = async (note, fraction = 0.5) => ({
+      x: box.x + (note.start + note.dur * fraction - view.fromSec) * view.pxPerSec,
+      y: await row(note.midi),
+    })
+    const drag = async (from, to, steps = 8) => {
+      await groupPage.mouse.move(from.x, from.y)
+      await groupPage.mouse.down()
+      await groupPage.mouse.move(to.x, to.y, { steps })
+      await groupPage.mouse.up()
+    }
+    const marquee = async (from, to) => {
+      await drag(from, to, 8)
+      await groupPage.waitForTimeout(80)
+    }
+    const readPitch = () => groupPage.locator('[data-roll-pitch]').innerText()
+    const readMarks = () => groupPage.evaluate(() => {
+      // Read the real canvas pixels: a selected note has a warm (orange) body.
+      const c = document.querySelector('[data-roll-canvas]')
+      const pixels = c.getContext('2d').getImageData(0, 0, c.width, c.height).data
+      const columns = []
+      for (let x = 0; x < c.width; x++) {
+        let warm = 0
+        for (let y = 0; y < c.height; y += 2) {
+          const at = (y * c.width + x) * 4
+          if (pixels[at] > 200 && pixels[at + 1] > 110 && pixels[at + 1] < 225 && pixels[at + 2] < 170) warm++
+        }
+        if (warm >= 4) columns.push(x)
+      }
+      return { columns, width: c.width }
+    })
+
+    const one = await point(fiveNotes[0], 0.5)
+    const two = await point(fiveNotes[1], 0.5)
+    const three = await point(fiveNotes[2], 0.5)
+    const four = await point(fiveNotes[3], 0.5)
+    const five = await point(fiveNotes[4], 0.5)
+
+    await marquee({ x: one.x - 6, y: one.y + 30 }, { x: three.x + 6, y: three.y - 30 })
+    await groupPage.getByText('已选 3 个音符', { exact: true }).waitFor({ timeout: 2000 })
+    assert.equal(await readClock(groupPage), 10, 'marquee does not seek; the clip starts at project second 10')
+    assert.equal(await groupPage.locator('[data-roll-pitch]').count(), 0, 'group selection is not shown as a single note')
+    const marks = await readMarks()
+    const expectedStarts = [one.x - box.x - 22, two.x - box.x - 26, three.x - box.x - 23]
+    for (const at of expectedStarts) {
+      assert.ok(marks.columns.some((x) => Math.abs(x - at * (marks.width / box.width)) < 8), `selected note near ${at} is painted warm`)
+    }
+    assert.ok(!marks.columns.some((x) => Math.abs(x - (four.x - box.x) * (marks.width / box.width)) < 12), 'unselected note is not painted warm')
+
+    await groupPage.getByRole('button', { name: '钢琴', exact: true }).click()
+    await groupPage.getByRole('button', { name: '修改后演唱', exact: true }).click()
+    const rowHeight = (await groupPage.locator('[data-roll-key="60"]').boundingBox()).height
+    await drag(two, { x: two.x + view.pxPerSec * 0.25, y: two.y - 2 * rowHeight }, 8)
+    await groupPage.getByText('已选 3 个音符', { exact: true }).waitFor({ timeout: 2000 })
+    assert.equal(renderRequests.length, 0, 'marquee alone never asks the voicebank to re-sing')
+    await groupPage.waitForFunction(() => document.querySelector('[data-roll-overlay]')?.getAttribute('data-roll-preview') === 'ready', null, { timeout: 10000 })
+    const moved = renderRequests.at(-1)
+    assert.deepEqual(moved.map((note) => [note.id, note.midi, note.lyric]), [['n1', 62, '一'], ['n2', 66, '二'], ['n3', 69, '三'], ['n4', 62, '四'], ['n5', 69, '五']])
+    for (const [index, delta] of [0.25, 0.25, 0.25, 0, 0].entries()) {
+      assert.ok(Math.abs((moved[index].start - fiveNotes[index].start) - delta) < 0.002, `n${index + 1} start moves by ${delta}`)
+      assert.equal(moved[index].dur, fiveNotes[index].dur)
+    }
+    await groupPage.locator('[data-roll-overlay]').screenshot({ path: join(root, 'test', 'out', 'roll-marquee-moved.png') })
+
+    await groupPage.getByRole('button', { name: '撤销', exact: true }).click()
+    await groupPage.waitForTimeout(150)
+    assert.equal(await groupPage.getByText('与当前演唱一致', { exact: true }).count(), 1, 'one undo restores the whole moved group')
+    assert.equal(await groupPage.locator('[data-roll-pitch]').count(), 0, 'group selection survives undo')
+    await groupPage.getByRole('button', { name: '重做', exact: true }).click()
+    await groupPage.waitForTimeout(150)
+    assert.equal(await groupPage.getByText('共 3 处改动', { exact: false }).count(), 1, 'one redo restores all three moved notes')
+
+    await groupPage.getByRole('button', { name: '撤销', exact: true }).click()
+    await groupPage.waitForTimeout(150)
+    await marquee({ x: one.x - 6, y: one.y + 30 }, { x: three.x + 6, y: three.y - 30 })
+    await groupPage.getByText('已选 3 个音符', { exact: true }).waitFor({ timeout: 2000 })
+    await groupPage.getByRole('button', { name: '删除', exact: true }).click()
+    await groupPage.getByText('2 个音').waitFor({ timeout: 2000 })
+    assert.equal(await groupPage.getByText('共 3 处改动', { exact: false }).count(), 1, 'one delete removes the whole selection')
+    await groupPage.getByRole('button', { name: '撤销', exact: true }).click()
+    await groupPage.getByText('5 个音').waitFor({ timeout: 2000 })
+    assert.equal(await groupPage.getByText('已选', { exact: false }).count(), 0, 'undo keeps the cleared selection')
+
+    // Reverse-direction marquee, boundary behavior, clicking a member and clearing the selection.
+    await marquee({ x: two.x + 8, y: one.y + 30 }, { x: one.x + 5, y: two.y - 30 })
+    await groupPage.getByText('已选 2 个音符', { exact: true }).waitFor({ timeout: 2000 })
+    await groupPage.keyboard.press('Delete')
+    await groupPage.getByText('3 个音').waitFor({ timeout: 2000 })
+    assert.equal(await groupPage.getByText('已选', { exact: false }).count(), 0, 'keyboard delete clears the selection')
+    await groupPage.getByRole('button', { name: '撤销', exact: true }).click()
+    await groupPage.getByText('5 个音').waitFor({ timeout: 2000 })
+
+    await marquee({ x: one.x - 6, y: one.y + 30 }, { x: three.x + 6, y: three.y - 30 })
+    await groupPage.getByText('已选 3 个音符', { exact: true }).waitFor({ timeout: 2000 })
+    await groupPage.mouse.click(three.x, three.y)
+    await groupPage.waitForTimeout(100)
+    assert.equal(await groupPage.getByText('音符属性', { exact: true }).count(), 1, 'a plain click on a selected note collapses to that one note')
+    assert.equal(await readPitch(), 'G4')
+    await marquee({ x: one.x - 6, y: one.y + 30 }, { x: three.x + 6, y: three.y - 30 })
+    await groupPage.getByText('已选 3 个音符', { exact: true }).waitFor({ timeout: 2000 })
+    const blankX = box.x + view.pxPerSec * 4.0
+    const blankY = await row(72)
+    await groupPage.mouse.click(blankX, blankY)
+    await groupPage.waitForTimeout(150)
+    assert.equal(await groupPage.locator('[data-roll-pitch]').count(), 0, 'a plain blank click clears the group selection')
+    assert.ok(Math.abs(await readClock(groupPage) - 14.0) < 0.1, 'a plain blank click still seeks; the clip starts at project second 10')
+    assert.equal(await groupErrors.length, 0, groupErrors.join('\n'))
+    await groupPage.close()
+  })
   await test('wide pitch range: readable rows scroll vertically, keys follow the grid', async () => {
     const wideNotes = []
     let at = 0.6

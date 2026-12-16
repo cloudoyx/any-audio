@@ -10,7 +10,7 @@ import assert from 'node:assert/strict'
 import {
   DEFAULT_VIEW_SEC, KEY_WIDTH, defaultView, dragDeltaToNote, followView, formatSeconds,
   fullView, gridStep, hitTest, isBlackKey, layoutRoll, loopFromDrag, normalizeView, panView,
-  pitchName, viewThumb, waveformColumns, zoomView,
+  notesInRect, pitchName, selectionRect, viewThumb, waveformColumns, zoomView,
 } from '../src/client/clipbay/roll/geometry.js'
 import { DARK, drawRoll, drawRuler, drawWaveform } from '../src/client/clipbay/roll/draw.js'
 
@@ -75,6 +75,41 @@ test('dragging maps pixels to clamped time and semitones', () => {
   }
   assert.equal(dragDeltaToNote(layout, editor.notes[0], { dyPx: -128 * layout.rowHeight }).midi, 127)
   assert.equal(dragDeltaToNote(layout, editor.notes[0], { dyPx: 128 * layout.rowHeight }).midi, 0)
+})
+
+test('marquee selection uses the visible note rectangles and handles every drag direction', () => {
+  const a = layout.noteRect(editor.notes[0])
+  const b = layout.noteRect(editor.notes[1])
+  const inner = { x: a.x + a.width / 2, y: a.y + a.height / 2 }
+  assert.deepEqual(selectionRect(inner, { x: inner.x + 20, y: inner.y + 10 }), { x: inner.x, y: inner.y, width: 20, height: 10 })
+  assert.deepEqual(selectionRect({ x: 80, y: 50 }, { x: 20, y: 10 }), { x: 20, y: 10, width: 60, height: 40 })
+  const aroundA = [{ x: a.x - 3, y: a.y - 2 }, { x: a.x + a.width + 3, y: a.y + a.height + 2 }]
+  assert.deepEqual(notesInRect(editor, layout, aroundA[0], aroundA[1]), ['n1'])
+  assert.deepEqual(notesInRect(editor, layout, aroundA[1], aroundA[0]), ['n1'], 'drag up-left selects too')
+  assert.deepEqual(notesInRect(editor, layout, { x: a.x + 1, y: a.y + 1 }, { x: a.x + a.width - 1, y: a.y + a.height - 1 }), ['n1'], 'touching inside a long note counts')
+  assert.deepEqual(notesInRect(editor, layout, { x: a.x + 2, y: a.y + 2 }, { x: b.x + b.width - 2, y: b.y + b.height - 2 }), ['n1', 'n2'])
+  assert.deepEqual(notesInRect(editor, layout, { x: b.x - 2, y: b.y + 2 }, { x: b.x + b.width - 2, y: b.y + b.height - 2 }), ['n2'], 'a box starting in the gap before the next note selects only that note')
+  assert.deepEqual(notesInRect(editor, layout, { x: a.x + 2, y: a.y + 2 }, { x: b.x - 2, y: b.y + b.height - 2 }), ['n1'], 'the gap before the next note does not select it')
+  assert.deepEqual(notesInRect(editor, layout, { x: layout.xOf(7), y: layout.yOf(50) }, { x: layout.xOf(8), y: layout.yOf(52) }), [], 'empty area selects nothing')
+  assert.deepEqual(notesInRect(editor, layout, { x: 20, y: 20 }, { x: 30, y: 30 }), [], 'a box in the piano keyboard margin selects nothing')
+  assert.deepEqual(notesInRect(editor, layout, { x: 50, y: 50 }, { x: 50, y: 90 }), [], 'zero width selects nothing')
+  const clamped = notesInRect(editor, layout, { x: a.x, y: b.y - 10 }, { x: 100000, y: 100000 })
+  assert.deepEqual(clamped, ['n1', 'n2'])
+})
+
+test('drawRoll highlights every selected note and draws a dashed marquee', () => {
+  const ctx = fakeContext()
+  ctx.setLineDash = (value) => ctx.calls.push({ name: 'setLineDash', args: [value] })
+  ctx.strokeRect = (...args) => ctx.calls.push({ name: 'strokeRect', args })
+  drawRoll(ctx, {
+    layout, editor, selectionIds: new Set(['n1', 'n2']), colors: DARK,
+    marquee: { x: 40, y: 30, width: 120, height: 80 }, playheadSec: 1,
+  })
+  const fills = ctx.calls.filter((call) => call.name === 'fillStyle').map((call) => call.args[0])
+  assert.equal(fills.filter((value) => value === DARK.noteSelected).length, 2, 'both selected notes are highlighted')
+  assert.ok(fills.includes(DARK.marquee), 'the selection rectangle is filled')
+  assert.deepEqual(ctx.calls.find((call) => call.name === 'setLineDash').args[0], [4, 3])
+  assert.ok(ctx.calls.some((call) => call.name === 'strokeRect' && call.args[0] === 40.5 && call.args[1] === 30.5))
 })
 
 test('loop drag keeps a positive range and rejects a click', () => {

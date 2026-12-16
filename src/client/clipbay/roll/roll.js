@@ -21,14 +21,14 @@ import { contentEndSec, itemLengthSec } from '../serialize.js'
 import { peaksUrl } from '../peaks.js'
 import * as rollApi from './api.js'
 import {
-  MIN_NOTE_SEC, addNote, canMerge, changedDiff, changedSpan, clipWindow, createEditor, deleteNote,
-  displayPhrases, draftKey, isDirty, legatoNote, mergeWithNext, moveNote, noteById,
+  MIN_NOTE_SEC, addNote, canMerge, changedDiff, changedSpan, clipWindow, createEditor, deleteNote, deleteNotes,
+  displayPhrases, draftKey, isDirty, legatoNote, mergeWithNext, moveNote, moveNotes, noteById,
   pitchRange, projectToScore, resizeNote, restoreDraft, rollMentionPayload, scoreForDraft, scoreToProject,
   splitNote, updateNote,
 } from './model.js'
 import {
   DEFAULT_VIEW_SEC, KEY_WIDTH, MIN_ROW_HEIGHT, MIN_VIEW_SEC, defaultView, dragDeltaToNote, followView, fullView,
-  gridStep, hitTest, layoutRoll, loopFromDrag, normalizeView, panView, pitchName, viewThumb, zoomView,
+  gridStep, hitTest, layoutRoll, loopFromDrag, normalizeView, notesInRect, panView, pitchName, selectionRect, viewThumb, zoomView,
 } from './geometry.js'
 import { DARK, LIGHT, drawRoll, drawRuler, drawWaveform } from './draw.js'
 import { createPiano } from './piano.js'
@@ -247,7 +247,8 @@ export function SingRoll({
   const [info, setInfo] = useState(null)
   const [editor, setEditorState] = useState(null)
   const [historyTick, setHistoryTick] = useState(0)
-  const [selection, setSelection] = useState(null)
+  const [selectedIds, setSelectedIds] = useState([])
+  const [marquee, setMarquee] = useState(null)
   const [hover, setHover] = useState(null)
   const [mode, setMode] = useState(0)
   const [accompaniment, setAccompaniment] = useState(true)
@@ -275,7 +276,8 @@ export function SingRoll({
   const modeRef = useRef(mode)
   const accompanimentRef = useRef(accompaniment)
   const loopRef = useRef(loop)
-  const selectionRef = useRef(selection)
+  const selectedIdsRef = useRef([])
+  const marqueeDragRef = useRef(null)
   const viewRef = useRef(view)
   const layoutRef = useRef(null)
   const followRef = useRef(null)
@@ -356,6 +358,14 @@ export function SingRoll({
     setEditorState(next)
   }, [])
 
+  const selectIds = useCallback((next) => {
+    const ids = [...new Set(next ?? [])]
+    const current = selectedIdsRef.current
+    if (ids.length === current.length && ids.every((id, index) => id === current[index])) return
+    selectedIdsRef.current = ids
+    setSelectedIds(ids)
+  }, [])
+
   /**
    * 撤掉「就绪后自动播放」。暂停、跳转、切换、撤销、退出、再改一笔、生成
    * 失败都必须调用它：一次播放请求只能对应那一份最新声音，不能变成一次
@@ -380,7 +390,6 @@ export function SingRoll({
   useEffect(() => { modeRef.current = mode }, [mode])
   useEffect(() => { accompanimentRef.current = accompaniment }, [accompaniment])
   useEffect(() => { loopRef.current = loop }, [loop])
-  useEffect(() => { selectionRef.current = selection }, [selection])
 
   const commit = useCallback((updater) => {
     const current = editorRef.current
@@ -437,6 +446,7 @@ export function SingRoll({
       ))
       if (!data.editable) {
         setEditor(null)
+        selectIds([])
         setLoad({ status: 'ready', error: '' })
         return
       }
@@ -460,7 +470,9 @@ export function SingRoll({
       }
       draftLoadedRef.current = restored
       setEditor(baseEditor)
-      setSelection(baseEditor.notes[0]?.id ?? null)
+      selectIds(baseEditor.notes[0] ? [baseEditor.notes[0].id] : [])
+      marqueeDragRef.current = null
+      setMarquee(null)
       pastRef.current = []
       futureRef.current = []
       setHistoryTick((value) => value + 1)
@@ -1037,10 +1049,10 @@ export function SingRoll({
     const painted = prepareCanvas(gridCanvasRef.current, layout.width, layout.height)
     if (!painted || !editor) return
     drawRoll(painted.context, {
-      layout, editor, selection, hover, colors, gridStepSec: step,
+      layout, editor, selectionIds: new Set(selectedIds), marquee, hover, colors, gridStepSec: step,
       playheadSec: playheadScore, loop: loopScore, window: windowScore, phrases,
     })
-  }, [layout, editor, selection, hover, colors, step, playheadScore, loopScore, windowScore, phrases])
+  }, [layout, editor, selectedIds, marquee, hover, colors, step, playheadScore, loopScore, windowScore, phrases])
 
   useEffect(() => {
     const painted = prepareCanvas(waveCanvasRef.current, waveLayout.width, waveLayout.height)
@@ -1071,10 +1083,14 @@ export function SingRoll({
     return () => { cancelled = true; controller.abort() }
   }, [root, projectId, materialId])
 
-  // 选中音被撤销掉后不要留下一个不存在的选择。
+  // 选中的音被删除或撤销掉后不要留下不存在的选择。
   useEffect(() => {
-    if (editor && selection && !noteById(editor, selection)) setSelection(editor.notes[0]?.id ?? null)
-  }, [editor, selection])
+    if (!editor) return
+    const alive = selectedIds.filter((id) => noteById(editor, id))
+    if (alive.length === selectedIds.length) return
+    if (selectedIds.length === 1 && editor.notes.length > 0) selectIds([editor.notes[0].id])
+    else selectIds(alive)
+  }, [editor, selectedIds, selectIds])
 
   // -------------------------------------------------------------------------
   // 指针编辑
@@ -1086,17 +1102,23 @@ export function SingRoll({
 
   const onGridPointerDown = useCallback((event) => {
     if (!editor) return
+    if (event.button !== undefined && event.button !== 0) return
     const { x, y } = gridPoint(event)
     const hit = hitTest(editor, layout, x, y)
     if (hit.kind === 'note') {
-      setSelection(hit.id)
+      const currentSelection = selectedIdsRef.current
+      const inSelection = currentSelection.includes(hit.id)
+      const group = inSelection && currentSelection.length > 1
+      if (!inSelection) selectIds([hit.id])
       if (modeRef.current === 1) {
         try { ensureContext(); pianoRef.current?.play(hit.note.midi, { durationSec: 0.35 }) } catch { /* no audio */ }
       }
       event.currentTarget.setPointerCapture?.(event.pointerId)
       dragRef.current = {
         id: hit.id,
-        edge: hit.edge,
+        ids: group ? [...currentSelection] : [hit.id],
+        group,
+        edge: group ? null : hit.edge,
         base: editor,
         x,
         y,
@@ -1104,16 +1126,29 @@ export function SingRoll({
         lastMidi: hit.note.midi,
       }
     } else {
-      setSelection(null)
-      // 空白处单击定位：所有非音符的时间轴都落到播放线上。
-      const current = editorRef.current
-      if (current) seek(scoreToProject(current, hit.sec))
+      event.currentTarget.setPointerCapture?.(event.pointerId)
+      marqueeDragRef.current = {
+        x, y, start: { x, y }, sec: hit.sec, moved: false, base: [...selectedIdsRef.current],
+      }
     }
-  }, [editor, layout, gridPoint, ensureContext, seek])
+  }, [editor, layout, gridPoint, ensureContext, selectIds])
 
   const onGridPointerMove = useCallback((event) => {
     if (!editor) return
     const { x, y } = gridPoint(event)
+    const marqueeDrag = marqueeDragRef.current
+    if (marqueeDrag) {
+      const dx = x - marqueeDrag.x
+      const dy = y - marqueeDrag.y
+      if (!marqueeDrag.moved && Math.hypot(x - marqueeDrag.start.x, y - marqueeDrag.start.y) < 3) return
+      marqueeDrag.moved = true
+      marqueeDrag.x = x
+      marqueeDrag.y = y
+      setMarquee(selectionRect(marqueeDrag.start, { x, y }))
+      setHover(null)
+      selectIds(notesInRect(editor, layout, marqueeDrag.start, { x, y }))
+      return
+    }
     if (!dragRef.current) {
       const hit = hitTest(editor, layout, x, y)
       setHover(hit.kind === 'note' ? hit.id : null)
@@ -1123,6 +1158,20 @@ export function SingRoll({
     const dx = x - drag.x
     const dy = y - drag.y
     if (Math.abs(dx) < 1 && Math.abs(dy) < 1) return
+    if (drag.group) {
+      drag.moved = true
+      const next = moveNotes(drag.base, drag.ids, {
+        deltaSec: dx / layout.pxPerSec,
+        deltaMidi: -Math.round(dy / layout.rowHeight),
+      })
+      const anchor = noteById(next, drag.id)
+      if (modeRef.current === 1 && anchor && anchor.midi !== drag.lastMidi) {
+        drag.lastMidi = anchor.midi
+        try { pianoRef.current?.play(anchor.midi, { durationSec: 0.22, velocity: 0.12 }) } catch { /* no audio */ }
+      }
+      setEditor(next)
+      return
+    }
     if (drag.edge === 'start' || drag.edge === 'end') {
       const target = drag.edge === 'start' ? drag.note.start + dx / layout.pxPerSec : drag.note.start + drag.note.dur + dx / layout.pxPerSec
       setEditor(resizeNote(drag.base, drag.id, { edge: drag.edge, toSec: target }))
@@ -1137,9 +1186,9 @@ export function SingRoll({
       }
       setEditor(next)
     }
-  }, [editor, layout, gridPoint, setEditor, ensureContext])
+  }, [editor, layout, gridPoint, setEditor, ensureContext, selectIds])
 
-  const endDrag = useCallback(() => {
+  const endDrag = useCallback((collapseGroup = false) => {
     const drag = dragRef.current
     dragRef.current = null
     if (!drag) return
@@ -1154,7 +1203,37 @@ export function SingRoll({
       setHistoryTick((value) => value + 1)
       setEditor(current)
     }
-  }, [setEditor])
+    if (collapseGroup && drag.group && !drag.moved) selectIds([drag.id])
+  }, [setEditor, selectIds])
+
+  const finishGridPointer = useCallback(() => {
+    const marqueeDrag = marqueeDragRef.current
+    if (!marqueeDrag) {
+      endDrag(true)
+      return
+    }
+    marqueeDragRef.current = null
+    setMarquee(null)
+    if (marqueeDrag.moved) {
+      lastNoteDragEndRef.current = performance.now()
+      return
+    }
+    selectIds([])
+    // 空白处单击定位；拖出选框只改变选择，不移动播放线。
+    const current = editorRef.current
+    if (current) seek(scoreToProject(current, marqueeDrag.sec))
+  }, [endDrag, selectIds, seek])
+
+  const cancelGridPointer = useCallback(() => {
+    const marqueeDrag = marqueeDragRef.current
+    if (marqueeDrag) {
+      marqueeDragRef.current = null
+      setMarquee(null)
+      selectIds(marqueeDrag.base)
+      return
+    }
+    endDrag()
+  }, [endDrag, selectIds])
 
   const onGridDoubleClick = useCallback((event) => {
     if (!editor) return
@@ -1163,7 +1242,7 @@ export function SingRoll({
     const { x, y } = gridPoint(event)
     const hit = hitTest(editor, layout, x, y)
     if (hit.kind === 'note') {
-      setSelection(hit.id)
+      selectIds([hit.id])
       setLyricNonce((value) => value + 1)
       return
     }
@@ -1178,10 +1257,10 @@ export function SingRoll({
     }))
     if (next && next !== editor) {
       const created = next.notes.find((note) => !beforeIds.has(note.id))
-      setSelection(created?.id ?? null)
+      selectIds(created ? [created.id] : [])
       setLyricNonce((value) => value + 1)
     }
-  }, [editor, layout, gridPoint, commit, seek])
+  }, [editor, layout, gridPoint, commit, seek, selectIds])
 
   // 波形：单击（或按下拖到别处松手）定位到那个时间点。双击绝不新增音符，
   // 新增只发生在钢琴网格的空白处。
@@ -1314,10 +1393,11 @@ export function SingRoll({
         else undo()
         return
       }
-      if ((event.key === 'Delete' || event.key === 'Backspace') && selectionRef.current) {
+      const currentIds = selectedIdsRef.current
+      if ((event.key === 'Delete' || event.key === 'Backspace') && currentIds.length > 0) {
         event.preventDefault()
-        const id = selectionRef.current
-        commit((current) => deleteNote(current, id))
+        const ids = [...currentIds]
+        commit((current) => deleteNotes(current, ids))
       }
     }
     window.addEventListener('keydown', onKeyDown, true)
@@ -1327,7 +1407,9 @@ export function SingRoll({
   // -------------------------------------------------------------------------
   // 操作按钮
 
+  const selection = selectedIds.length === 1 ? selectedIds[0] : null
   const selectedNote = editor && selection ? noteById(editor, selection) : null
+  const selectedCount = selectedIds.length
   const dirty = Boolean(editor && isDirty(editor))
   const diff = useMemo(() => (editor ? changedDiff(editor) : { count: 0 }), [editor, historyTick])
   const span = useMemo(() => (editor ? changedSpan(editor) : null), [editor, historyTick])
@@ -1389,6 +1471,7 @@ export function SingRoll({
         basePhrases: appliedPhrases.map((phrase) => ({ ...phrase })),
       }
       setEditor(appliedEditor)
+      selectIds(selectedIdsRef.current.filter((id) => noteById(appliedEditor, id)))
       pastRef.current = []
       futureRef.current = []
       setHistoryTick((value) => value + 1)
@@ -1419,7 +1502,8 @@ export function SingRoll({
   const addToChat = useCallback(() => {
     const current = editorRef.current
     if (!current) return
-    const payload = rollMentionPayload(current, selectionRef.current, { trackName })
+    const ids = selectedIdsRef.current
+    const payload = rollMentionPayload(current, ids.length === 1 ? ids[0] : null, { trackName })
     if (!payload) return
     if (typeof onMentionPayload !== 'function') {
       showNotice(tr('当前宿主没有提供添加到对话的入口', 'This host does not provide add-to-chat'))
@@ -1657,7 +1741,7 @@ export function SingRoll({
           }))
           if (next && next !== current) {
             const created = next.notes.find((note) => !beforeIds.has(note.id))
-            setSelection(created?.id ?? null)
+            selectIds(created ? [created.id] : [])
             setLyricNonce((value) => value + 1)
           }
         },
@@ -1681,8 +1765,15 @@ export function SingRoll({
         disabled: !selection,
       }, tr('延音', 'Hold')) : null,
       editable ? h(Btn, {
-        onClick: () => { if (!selection) return; commit((current) => deleteNote(current, selection)) },
-        disabled: !selection,
+        onClick: () => {
+          const ids = [...selectedIdsRef.current]
+          if (!ids.length) return
+          commit((current) => deleteNotes(current, ids))
+        },
+        disabled: selectedCount === 0,
+        title: selectedCount > 1
+          ? tr(`删除选中的 ${selectedCount} 个音符（Delete）`, `Delete the ${selectedCount} selected notes (Delete)`)
+          : tr('删除选中的音符（Delete）', 'Delete the selected note (Delete)'),
       }, tr('删除', 'Delete')) : null),
 
     h('div', { style: { display: 'flex', flex: 1, minHeight: 0, alignItems: 'stretch' } },
@@ -1765,8 +1856,8 @@ export function SingRoll({
               'data-roll-canvas': true,
               onPointerDown: onGridPointerDown,
               onPointerMove: onGridPointerMove,
-              onPointerUp: endDrag,
-              onPointerCancel: endDrag,
+              onPointerUp: finishGridPointer,
+              onPointerCancel: cancelGridPointer,
               onPointerLeave: () => setHover(null),
               onDoubleClick: onGridDoubleClick,
               style: {
@@ -1818,9 +1909,26 @@ export function SingRoll({
         },
       },
         h('div', { style: { display: 'flex', alignItems: 'center', gap: 6 } },
-        h('b', { style: { fontSize: 12, flex: 1 } }, selectedNote ? tr('音符属性', 'Note') : tr('这段演唱', 'This take')),
+        h('b', { style: { fontSize: 12, flex: 1 } },
+          selectedCount > 1
+            ? tr(`已选 ${selectedCount} 个音符`, `${selectedCount} notes selected`)
+            : selectedNote ? tr('音符属性', 'Note') : tr('这段演唱', 'This take')),
           h('span', { style: { fontSize: 11, color: mutedText } }, statusText)),
-        selectedNote
+        selectedCount > 1
+            ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 8 } },
+              h('p', { style: { ...descStyle, fontSize: 12, margin: 0, lineHeight: 1.7 } },
+                tr('拖动任一选中的音可整组移动时间和音高；点空白取消选择。删除会一次移除全部选中的音。',
+                  'Drag any selected note to move the group in time and pitch; click empty space to clear. Delete removes all selected notes at once.')),
+              h(Btn, {
+                onClick: () => {
+                  const ids = [...selectedIdsRef.current]
+                  if (!ids.length) return
+                  const next = commit((current) => deleteNotes(current, ids))
+                  if (next && next !== editorRef.current) selectIds([])
+                },
+              }, tr(`删除选中的 ${selectedCount} 个音符`, `Delete ${selectedCount} selected notes`)),
+              dirty ? h(Notice, null, changeSummary) : null)
+            : selectedNote
             ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 8 } },
               h('div', { style: { display: 'flex', alignItems: 'center', gap: 6 } },
                 h(Btn, { onClick: () => commit((current) => updateNote(current, selectedNote.id, { midi: Math.max(0, selectedNote.midi - 1) })) }, '−'),
@@ -1857,8 +1965,8 @@ export function SingRoll({
                   'Double-click a note to write its lyric; an empty lyric holds the previous syllable. Drag either end to resize.')))
             : h('div', { style: { display: 'flex', flexDirection: 'column', gap: 8 } },
               h('p', { style: { ...descStyle, fontSize: 12, margin: 0, lineHeight: 1.7 } },
-                tr('双击钢琴网格的空白新增音符，双击音符填词。单击任意时间轴空白（含波形）定位；拖动改时间和音高，拖两端改长短。',
-                  'Double-click empty space in the piano grid to add a note, double-click a note to write its lyric. Click any blank timeline area (waveform included) to seek; drag to change time and pitch, drag either end to resize.')),
+                tr('在钢琴网格的空白处拖动框选多个音，拖选中的任一音可整组移动时间和音高；Delete 删除所选。双击空白新增音符，双击音符填词。单击任意时间轴空白（含波形）定位；拖动单个音改时间和音高，拖两端改长短。',
+                  'Drag across empty piano-grid space to select notes; drag any selected note to move the group in time and pitch, or press Delete to remove them. Double-click empty space in the piano grid to add a note, double-click a note to write its lyric. Click any blank timeline area (waveform included) to seek; drag a single note to change time and pitch, drag either end to resize.')),
               dirty ? h(Notice, null, changeSummary) : null,
               pendingPlay ? h('p', { 'data-roll-waiting-note': true, style: { ...descStyle, fontSize: 11, margin: 0 } },
                 tr(
@@ -1888,8 +1996,8 @@ export function SingRoll({
           ),
           info?.estimated ? tr('　（估算谱）', '  (estimated score)') : ''),
         h('p', { style: { ...descStyle, fontSize: 11, margin: 0, lineHeight: 1.6 } },
-        tr('空格播放 / 暂停；歌词框里直接输入空格；音符区滚轮横向、琴键区滚轮纵向，Shift+滚轮缩放；Esc 退出。',
-            'Space plays/pauses; type spaces directly in a lyric; wheel scrolls the grid sideways and the keys vertically; Shift+wheel zooms; Esc leaves.'))) : null),
+        tr('空格播放 / 暂停；歌词框里直接输入空格；空白处拖动框选多个音，Delete 删除；音符区滚轮横向、琴键区滚轮纵向，Shift+滚轮缩放；Esc 退出。',
+            'Space plays/pauses; type spaces directly in a lyric; drag across empty grid space to select notes, Delete removes them; wheel scrolls the grid sideways and the keys vertically; Shift+wheel zooms; Esc leaves.'))) : null),
 
     notice ? h('div', {
       style: {

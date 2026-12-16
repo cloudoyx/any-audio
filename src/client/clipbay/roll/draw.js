@@ -24,6 +24,8 @@ export const DARK = {
   noteSelected: '#ffcf83',
   noteSelectedText: '#352208',
   noteHover: '#8fe8dc',
+  marquee: 'rgba(255,207,131,0.16)',
+  marqueeEdge: '#ffcf83',
   noteEdge: 'rgba(255,255,255,0.28)',
   playhead: '#ff7a7a',
   loop: 'rgba(113,159,255,0.16)',
@@ -47,6 +49,8 @@ export const LIGHT = {
   noteSelected: '#d98a1f',
   noteSelectedText: '#ffffff',
   noteHover: '#3fb8a6',
+  marquee: 'rgba(217,138,31,0.14)',
+  marqueeEdge: '#d98a1f',
   noteEdge: 'rgba(255,255,255,0.7)',
   playhead: '#d64545',
   loop: 'rgba(60,110,230,0.12)',
@@ -126,7 +130,8 @@ function drawPlayhead(ctx, layout, color, { withHandle = false } = {}) {
 /**
  * 画钢琴网格。`gridStepSec` 是主网格间隔；`phrases` 是显示用分句（停顿处淡色）。
  */
-export function drawRoll(ctx, { layout, editor, selection, hover, playheadSec, loop, colors = DARK, gridStepSec = 1, window: clipWindow, phrases = [] }) {
+export function drawRoll(ctx, { layout, editor, selection, selectionIds, marquee, hover, playheadSec, loop, colors = DARK, gridStepSec = 1, window: clipWindow, phrases = [] }) {
+  const selectedIds = selectionIds instanceof Set ? selectionIds : selection ? new Set([selection]) : new Set()
   const c = colors
   const view = viewOf(layout)
   ctx.clearRect(0, 0, layout.width, layout.height)
@@ -189,7 +194,7 @@ export function drawRoll(ctx, { layout, editor, selection, hover, playheadSec, l
   for (const note of editor?.notes ?? []) {
     const rect = layout.noteRect(note)
     if (rect.x > layout.width + 1 || rect.x + rect.width < -1) continue
-    const selected = note.id === selection
+    const selected = selectedIds.has(note.id)
     const hovered = note.id === hover
     roundedRect(ctx, rect.x + 0.5, rect.y + 0.5, Math.max(2, rect.width - 1), Math.max(2, rect.height - 1), 4)
     ctx.fillStyle = selected ? c.noteSelected : hovered ? c.noteHover : c.note
@@ -210,6 +215,17 @@ export function drawRoll(ctx, { layout, editor, selection, hover, playheadSec, l
       ctx.fillText(text, rect.x + 4, rect.y + rect.height / 2)
       ctx.restore()
     }
+  }
+
+  if (marquee && marquee.width > 0 && marquee.height > 0) {
+    ctx.save()
+    ctx.fillStyle = c.marquee
+    ctx.fillRect(marquee.x, marquee.y, marquee.width, marquee.height)
+    ctx.strokeStyle = c.marqueeEdge
+    ctx.lineWidth = 1
+    ctx.setLineDash?.([4, 3])
+    ctx.strokeRect(marquee.x + 0.5, marquee.y + 0.5, Math.max(0, marquee.width - 1), Math.max(0, marquee.height - 1))
+    ctx.restore()
   }
 
   // 播放线。

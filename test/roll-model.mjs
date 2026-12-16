@@ -9,7 +9,7 @@
 import assert from 'node:assert/strict'
 import {
   addNote, canMerge, changedDiff, changedSpan, clipWindow, createEditor, deleteNote, displayPhrases,
-  draftKey, isDirty, legatoNote, mergeWithNext, moveNote, neighbours, pitchRange, projectToScore,
+  draftKey, isDirty, legatoNote, mergeWithNext, moveNote, moveNotes, deleteNotes, neighbours, pitchRange, projectToScore,
   restoreDraft, rollMentionPayload, scoreForDraft, scoreToProject, splitNote, toSingNotes, updateNote,
 } from '../src/client/clipbay/roll/model.js'
 
@@ -197,6 +197,65 @@ test('deleting the last note is allowed and leaves an empty editable draft', () 
   assert.equal(value.notes.length, 0)
   assert.ok(isDirty(value))
   assert.deepEqual(neighbours(value, 'n1'), { prev: null, next: null, index: -1 })
+})
+
+test('moving a selected group shifts time and pitch together without touching other notes', () => {
+  const value = editor()
+  const moved = moveNotes(value, ['n1', 'n2'], { deltaSec: 0.25, deltaMidi: 2 })
+  assert.deepEqual(moved.notes.map((note) => note.id), ['n1', 'n2', 'n3'])
+  assert.deepEqual(moved.notes.map((note) => note.start), [1.25, 2.25, 5])
+  assert.deepEqual(moved.notes.map((note) => note.midi), [62, 64, 64])
+  assert.deepEqual(moved.notes.map((note) => note.dur), [1, 0.5, 0.5])
+  assert.deepEqual(moved.notes.map((note) => note.lyric), ['一', '二', '三'])
+  assert.ok(isDirty(moved))
+  assert.equal(value.notes[0].start, 1, 'source editor stays untouched')
+})
+
+test('group move stops at unselected neighbours, score edges and MIDI limits', () => {
+  const value = editor()
+  assert.equal(moveNotes(value, ['n1'], { deltaSec: 0, deltaMidi: 0 }), value)
+  assert.equal(moveNotes(value, ['missing'], { deltaSec: 1, deltaMidi: 1 }), value)
+  const touching = moveNotes(value, ['n1', 'n2'], { deltaSec: 1, deltaMidi: 0 })
+  assert.equal(touching.notes.find((note) => note.id === 'n1').start, 2)
+  assert.equal(touching.notes.find((note) => note.id === 'n2').start, 3)
+  assert.equal(touching.notes.find((note) => note.id === 'n3').start, 5)
+  const left = moveNotes(value, ['n1', 'n2'], { deltaSec: -4, deltaMidi: 0 })
+  assert.equal(left.notes.find((note) => note.id === 'n1').start, 0)
+  assert.equal(left.notes.find((note) => note.id === 'n2').start, 1)
+  const right = moveNotes(value, ['n1', 'n2'], { deltaSec: 100, deltaMidi: 0 })
+  assert.equal(right.notes.find((note) => note.id === 'n2').start + 0.5, 5, 'group ends at the next note')
+  assert.ok(Math.abs(right.notes.find((note) => note.id === 'n1').start - 3.5) < 1e-9)
+  const trailing = moveNotes(value, ['n2', 'n3'], { deltaSec: 100, deltaMidi: 0 })
+  assert.ok(Math.abs(trailing.notes.find((note) => note.id === 'n2').start - 6.5) < 1e-9)
+  assert.ok(Math.abs(trailing.notes.find((note) => note.id === 'n3').start - 9.5) < 1e-9, 'the group respects the score end')
+  assert.equal(trailing.notes.find((note) => note.id === 'n1').start, 1, 'the note before the group stays fixed')
+  const outside = moveNotes(value, ['n3'], { deltaSec: -100, deltaMidi: 0 })
+  assert.ok(Math.abs(outside.notes.find((note) => note.id === 'n3').start - 2.5) < 1e-9, 'an unselected neighbour blocks the move')
+  assert.equal(outside.notes.find((note) => note.id === 'n2').start, 2)
+  const skipped = moveNotes(value, ['n1', 'n3'], { deltaSec: 1, deltaMidi: 0 })
+  assert.equal(skipped.notes.find((note) => note.id === 'n2').start, 2, 'an unselected note between selected notes stays put')
+  assert.equal(skipped.notes.find((note) => note.id === 'n3').start, 5, 'a selected note cannot jump over an unselected neighbour')
+  assert.equal(skipped.notes.find((note) => note.id === 'n1').start, 1)
+  const skippedLeft = moveNotes(value, ['n1', 'n3'], { deltaSec: -1, deltaMidi: 0 })
+  assert.equal(skippedLeft.notes.find((note) => note.id === 'n1').start, 0)
+  assert.equal(skippedLeft.notes.find((note) => note.id === 'n3').start, 4)
+  assert.equal(skippedLeft.notes.find((note) => note.id === 'n2').start, 2)
+  const low = moveNotes(value, ['n1'], { deltaMidi: -100 })
+  assert.equal(low.notes.find((note) => note.id === 'n1').midi, 0)
+  const high = moveNotes(value, ['n1'], { deltaMidi: 100 })
+  assert.equal(high.notes.find((note) => note.id === 'n1').midi, 127)
+  assert.throws(() => moveNotes(value, ['n1'], { deltaSec: NaN }), /有效的偏移量/)
+})
+
+test('deleting selected notes is one edit and leaves the unselected notes unchanged', () => {
+  const value = editor()
+  assert.equal(deleteNotes(value, ['missing']), value)
+  const next = deleteNotes(value, ['n1', 'n3'])
+  assert.deepEqual(next.notes.map((note) => note.id), ['n2'])
+  assert.deepEqual(next.notes[0], value.notes[1])
+  assert.equal(changedDiff(next).deleted.length, 2)
+  assert.deepEqual(changedSpan(next), { start: 1, end: 5.5 })
+  assert.ok(isDirty(next))
 })
 
 test('the mention payload carries the clip and the selected syllable in project time', () => {

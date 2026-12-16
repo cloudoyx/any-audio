@@ -218,6 +218,32 @@ export function hitTest(editor, layout, x, y, { edgePx = NOTE_EDGE_PX } = {}) {
   return { kind: 'empty', sec: layout.secOf(x), midi: layout.midiOf(y) }
 }
 
+/** 框选矩形（两角）与音符矩形的相交判断。 */
+export function notesInRect(editor, layout, a, b) {
+  const viewLeft = Math.max(0, Number(layout?.keyWidth) || 0)
+  const viewRight = Number(layout?.width) || 0
+  const viewBottom = Number(layout?.height) || 0
+  const left = Math.max(viewLeft, Math.min(Number(a?.x) || 0, Number(b?.x) || 0))
+  const right = Math.min(viewRight, Math.max(Number(a?.x) || 0, Number(b?.x) || 0))
+  const top = Math.max(0, Math.min(Number(a?.y) || 0, Number(b?.y) || 0))
+  const bottom = Math.min(viewBottom, Math.max(Number(a?.y) || 0, Number(b?.y) || 0))
+  if (!(right > left && bottom > top)) return []
+  return (editor?.notes ?? []).filter((note) => {
+    const rect = layout.noteRect(note)
+    return rect.x < right && rect.x + rect.width > left && rect.y < bottom && rect.y + rect.height > top
+  }).map((note) => note.id)
+}
+
+/** 把任意两个点收成规范矩形（左上与右下），给选框绘制和命中判断共用。 */
+export function selectionRect(a, b) {
+  return {
+    x: Math.min(Number(a?.x) || 0, Number(b?.x) || 0),
+    y: Math.min(Number(a?.y) || 0, Number(b?.y) || 0),
+    width: Math.abs((Number(b?.x) || 0) - (Number(a?.x) || 0)),
+    height: Math.abs((Number(b?.y) || 0) - (Number(a?.y) || 0)),
+  }
+}
+
 /** 标尺上的循环选区：拖动时给出两个端点，拖动结束保留。 */
 export function loopFromDrag(fromSec, toSec, durationSec) {
   const from = Math.max(0, Math.min(Number(fromSec), Number(toSec)))

@@ -187,6 +187,44 @@ export function moveNote(editor, id, { start, midi }) {
   }
 }
 
+/** 把一组选中的音整体平移：时间同加一个偏移，音高同移若干半音。 */
+export function moveNotes(editor, ids, { deltaSec = 0, deltaMidi = 0 } = {}) {
+  const wanted = new Set(ids)
+  const moving = editor.notes.filter((note) => wanted.has(note.id))
+  if (!moving.length) return editor
+  if (!isFiniteNumber(deltaSec) || !isFiniteNumber(deltaMidi)) fail('移动需要有效的偏移量')
+  const from = Math.min(...moving.map((note) => note.start))
+  const to = Math.max(...moving.map(endOf))
+  const low = Math.min(...moving.map((note) => note.midi))
+  const high = Math.max(...moving.map((note) => note.midi))
+  // 未选中的邻音是固定边界：整组平移不能压到它们身上，也不能越过它们。
+  let minDx = -from
+  let maxDx = Math.max(0, editor.durationSec - to)
+  for (const note of moving) {
+    for (const other of editor.notes) {
+      if (wanted.has(other.id)) continue
+      // 逐对求可平移范围：组内跨越未选中的音也不能被压住或越过。
+      if (endOf(note) <= other.start + EPS) maxDx = Math.min(maxDx, Math.max(0, other.start - endOf(note)))
+      else if (note.start >= endOf(other) - EPS) minDx = Math.max(minDx, Math.min(0, endOf(other) - note.start))
+    }
+  }
+  const dx = clamp(round6(deltaSec), minDx, maxDx)
+  const semis = clamp(Math.round(deltaMidi), -low, 127 - high)
+  if (Math.abs(dx) <= EPS && semis === 0) return editor
+  return {
+    ...editor,
+    notes: sortNotes(editor.notes.map((entry) => (wanted.has(entry.id)
+      ? { ...entry, start: round6(entry.start + dx), midi: entry.midi + semis }
+      : entry))),
+  }
+}
+
+export function deleteNotes(editor, ids) {
+  const wanted = new Set(ids)
+  if (!editor.notes.some((note) => wanted.has(note.id))) return editor
+  return { ...editor, notes: editor.notes.filter((note) => !wanted.has(note.id)) }
+}
+
 /** 拖动两端：改起点会改时长，终点被下一音截住。 */
 export function resizeNote(editor, id, { edge, toSec }) {
   const note = noteById(editor, id)
