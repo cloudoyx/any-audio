@@ -2,6 +2,7 @@
 // 数据仍然走 /api/dsh-any-audio/*，所以面板代码一行都不用改。
 import { createElement } from 'react';
 import { createRoot } from 'react-dom/client';
+import '../../../src/client/clipbay/roll/register.js';
 import { ClipBayPanel } from '../../../src/client/clipbay/panel.js';
 
 const meta = (name) => document.querySelector(`meta[name="${name}"]`)?.content ?? '';
