@@ -27,7 +27,7 @@ import {
   splitNote, updateNote,
 } from './model.js'
 import {
-  DEFAULT_VIEW_SEC, KEY_WIDTH, MIN_VIEW_SEC, defaultView, dragDeltaToNote, followView, fullView,
+  DEFAULT_VIEW_SEC, KEY_WIDTH, MIN_ROW_HEIGHT, MIN_VIEW_SEC, defaultView, dragDeltaToNote, followView, fullView,
   gridStep, hitTest, layoutRoll, loopFromDrag, normalizeView, panView, pitchName, viewThumb, zoomView,
 } from './geometry.js'
 import { DARK, LIGHT, drawRoll, drawRuler, drawWaveform } from './draw.js'
@@ -39,6 +39,19 @@ import { tr } from '../copy.js'
 const RULER_HEIGHT = 24
 const WAVE_HEIGHT = 56
 const SCROLLBAR_HEIGHT = 12
+
+// 纵向滚动条实际占的宽度：量一次就够，标尺/波形/网格按它让出同样的宽度。
+let measuredScrollbarWidth = null
+function scrollbarWidth() {
+  if (measuredScrollbarWidth !== null) return measuredScrollbarWidth
+  if (typeof document === 'undefined') return 0
+  const probe = document.createElement('div')
+  probe.style.cssText = 'width:100px;height:100px;overflow-y:scroll;position:absolute;top:-9999px'
+  document.body.appendChild(probe)
+  measuredScrollbarWidth = probe.offsetWidth - probe.clientWidth
+  probe.remove()
+  return measuredScrollbarWidth
+}
 const DEFAULT_GRID_HEIGHT = 300
 
 function isDarkSurface(color) {
@@ -289,6 +302,12 @@ export function SingRoll({
   const gridCanvasRef = useRef(null)
   const waveCanvasRef = useRef(null)
   const rulerCanvasRef = useRef(null)
+  const bodyScrollRef = useRef(null)
+  const keysColumnRef = useRef(null)
+  const centeredRef = useRef('')
+  const centeredNodeRef = useRef(null)
+  const centerFrameRef = useRef(0)
+  const centerTokenRef = useRef(0)
   const fileInputRef = useRef(null)
   const playTokenRef = useRef(0)
   const draftLoadedRef = useRef(false)
@@ -861,10 +880,17 @@ export function SingRoll({
   const gridHeight = gridSize.height > 40
     ? Math.max(120, gridSize.height - RULER_HEIGHT - WAVE_HEIGHT - SCROLLBAR_HEIGHT - 4)
     : DEFAULT_GRID_HEIGHT
-  const gridWidth = gridSize.width > 80 ? Math.max(200, gridSize.width - KEY_WIDTH - 1) : 900
+  // 行高有下限：音域超过一屏时纵向滚动，滚动条会吃掉一点宽度，标尺/波形/网格
+  // 用同一份宽度才对得齐。
+  const rowHeightFloor = MIN_ROW_HEIGHT
+  const pitchRows = Math.max(1, pitch.high - pitch.low + 1)
+  const fitsOneScreen = (gridHeight - 12) / pitchRows >= rowHeightFloor
+  const scrollbarW = fitsOneScreen ? 0 : scrollbarWidth()
+  const gridWidth = (gridSize.width > 80 ? Math.max(200, gridSize.width - KEY_WIDTH - 1) : 900) - scrollbarW
   const layout = useMemo(() => layoutRoll({
     width: gridWidth,
     height: gridHeight,
+    minRowHeight: rowHeightFloor,
     durationSec: scoreDuration,
     low: pitch.low,
     high: pitch.high,
@@ -910,6 +936,59 @@ export function SingRoll({
     }
   }, [scoreDuration])
 
+  // 纵向需要滚动时，打开就停在主要音符那一带，而不是顶端的最高音。
+  // 用回调 ref：节点挂上时尺寸已经可量，不依赖 React 的副作用时机。
+  const centerBody = useCallback((node) => {
+    bodyScrollRef.current = node
+    // 新一次挂载/布局变化：旧的那串重试立刻作废，不能再和新布局抢 scrollTop。
+    centerTokenRef.current += 1
+    if (centerFrameRef.current) {
+      cancelAnimationFrame(centerFrameRef.current)
+      centerFrameRef.current = 0
+    }
+    if (!node || !editor) return
+    // 容器被重建（loading → ready 换分支）时要重新定位，旧节点的位置不算数。
+    if (centeredNodeRef.current !== node) {
+      centeredNodeRef.current = node
+      centeredRef.current = ''
+    }
+    const key = `${pitch.low}-${pitch.high}-${Math.round(layout.viewportHeight || 0)}`
+    if (centeredRef.current === key) return
+    // 一屏放得下：本来就没什么可滚，标记一次就结束，不再排重试帧。
+    if (node.scrollHeight - node.clientHeight <= 1) {
+      centeredRef.current = key
+      return
+    }
+    // 按音高排序取中位音，而不是按时间取中间那个音：后者可能正好在最上面。
+    const midis = editor.notes.map((note) => note.midi).sort((a, b) => a - b)
+    const midi = midis.length ? midis[Math.floor(midis.length / 2)] : (pitch.low + pitch.high) / 2
+    let tries = 0
+    const place = () => {
+      // 刚挂上时可能还没排版（高度为 0），量不到就等下一帧。
+      const maxTop = node.scrollHeight - node.clientHeight
+      if (maxTop <= 1) return false
+      const y = layout.yOf(midi)
+      const target = Math.max(0, Math.min(maxTop, y - node.clientHeight / 2))
+      node.scrollTop = target
+      // 布局还没落定时浏览器会把 scrollTop 夹回 0，这一帧不算数。
+      if (Math.abs(node.scrollTop - target) > 1) return false
+      centeredRef.current = key
+      return true
+    }
+    if (place()) return
+    const token = centerTokenRef.current
+    const tick = () => {
+      if (centerTokenRef.current !== token) return
+      tries += 1
+      if (place() || tries > 30) {
+        centerFrameRef.current = 0
+        return
+      }
+      centerFrameRef.current = requestAnimationFrame(tick)
+    }
+    centerFrameRef.current = requestAnimationFrame(tick)
+  }, [editor, pitch.low, pitch.high, layout])
+
   // 播放时自动翻页：播放线留在窗口里，越到右侧才翻，不每帧都动。
   followRef.current = (scoreSec) => {
     const next = followView(viewRef.current, scoreSec, { durationSec: scoreDuration })
@@ -925,13 +1004,25 @@ export function SingRoll({
     const node = mainColumnRef.current
     if (!node) return undefined
     const onWheel = (event) => {
-      const canvas = gridCanvasRef.current
-      const rect = canvas?.getBoundingClientRect()
-      if (!rect || event.clientX < rect.left || event.clientX > rect.right) return
+      const nodeRect = node.getBoundingClientRect()
+      if (event.clientX < nodeRect.left || event.clientX > nodeRect.right) return
+      // Ctrl/⌘/Alt 留给浏览器与系统（页面缩放、快捷键），不抢。
+      if (event.ctrlKey || event.metaKey || event.altKey) return
+      const gridRect = gridCanvasRef.current?.getBoundingClientRect()
+      const keysRect = keysColumnRef.current?.getBoundingClientRect()
+      const overKeys = Boolean(keysRect)
+        && event.clientX >= keysRect.left && event.clientX <= keysRect.right
+        && event.clientY >= keysRect.top && event.clientY <= keysRect.bottom
       event.preventDefault()
       if (event.shiftKey) {
-        const anchor = layoutRef.current?.secOf(event.clientX - rect.left)
+        const anchor = gridRect ? layoutRef.current?.secOf(event.clientX - gridRect.left) : undefined
         zoomAround(anchor, Math.exp(event.deltaY * 0.0015))
+        return
+      }
+      // 左侧琴键：纵向滚动；音符区/时间尺/波形：横向滚动。
+      if (overKeys) {
+        const body = bodyScrollRef.current
+        if (body) body.scrollTop += event.deltaY
         return
       }
       // 触控板的横向手势（deltaX 为主）也按前后滚动处理。
@@ -1633,8 +1724,15 @@ export function SingRoll({
               },
             }))),
         editable
-          ? h('div', { style: { display: 'flex', flex: 1, minHeight: 120, overflow: 'hidden', alignItems: 'flex-start' } },
+          ? h('div', {
+            ref: centerBody,
+            'data-roll-body': true,
+            style: { flex: 1, minHeight: 120, overflowY: 'auto', overflowX: 'hidden' },
+          },
+          h('div', { style: { display: 'flex', alignItems: 'flex-start', minHeight: layout.height } },
           h('div', {
+            ref: keysColumnRef,
+            'data-roll-keys': true,
             style: {
               width: KEY_WIDTH, height: layout.height, flex: 'none', overflow: 'hidden',
               borderRight: `1px solid ${C.border}`, paddingTop: layout.padTop, boxSizing: 'border-box',
@@ -1680,7 +1778,7 @@ export function SingRoll({
             !editor ? h('div', { style: { position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', color: mutedText, fontSize: 12, padding: 16, textAlign: 'center' } },
               load.status === 'loading'
                 ? tr('读取谱…', 'Reading score…')
-                : (info?.reason || tr('这段演唱没有可编辑的谱', 'This take has no editable score'))) : null))
+                : (info?.reason || tr('这段演唱没有可编辑的谱', 'This take has no editable score'))) : null)))
           : h('div', { style: { flex: 1, minHeight: 160, overflow: 'auto', display: 'flex', justifyContent: 'center' } },
             h(LegacyPanel, {
               info,
@@ -1697,7 +1795,7 @@ export function SingRoll({
           onPointerMove: onScrollPointerMove,
           onPointerUp: endScrollDrag,
           onPointerCancel: endScrollDrag,
-      title: tr('拖动横向滚动；滚轮前后滚动，Shift+滚轮缩放', 'Drag to scroll; wheel scrolls, Shift+wheel zooms'),
+      title: tr('拖动横向滚动；音符区滚轮前后滚动，琴键区滚轮上下滚动，Shift+滚轮缩放', 'Drag to scroll; wheel scrolls the grid sideways, the keys vertically; Shift+wheel zooms'),
           style: {
             height: SCROLLBAR_HEIGHT, flex: 'none', position: 'relative', marginTop: 4, marginLeft: KEY_WIDTH,
             borderRadius: 6, background: C.border, cursor: 'pointer', touchAction: 'none',
@@ -1726,7 +1824,7 @@ export function SingRoll({
             ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 8 } },
               h('div', { style: { display: 'flex', alignItems: 'center', gap: 6 } },
                 h(Btn, { onClick: () => commit((current) => updateNote(current, selectedNote.id, { midi: Math.max(0, selectedNote.midi - 1) })) }, '−'),
-                h('b', { style: { flex: 1, textAlign: 'center', fontSize: 16 } }, pitchName(selectedNote.midi)),
+                h('b', { 'data-roll-pitch': true, style: { flex: 1, textAlign: 'center', fontSize: 16 } }, pitchName(selectedNote.midi)),
                 h(Btn, { onClick: () => commit((current) => updateNote(current, selectedNote.id, { midi: Math.min(127, selectedNote.midi + 1) })) }, '＋')),
               h('span', { style: { fontSize: 11, color: mutedText } }, tr('移调', 'Transpose')),
               h(LyricField, {
@@ -1790,8 +1888,8 @@ export function SingRoll({
           ),
           info?.estimated ? tr('　（估算谱）', '  (estimated score)') : ''),
         h('p', { style: { ...descStyle, fontSize: 11, margin: 0, lineHeight: 1.6 } },
-        tr('空格播放 / 暂停；歌词框里直接输入空格；滚轮前后滚动，Shift+滚轮缩放；Esc 退出。',
-            'Space plays/pauses; type spaces directly in a lyric; wheel scrolls, Shift+wheel zooms; Esc leaves.'))) : null),
+        tr('空格播放 / 暂停；歌词框里直接输入空格；音符区滚轮横向、琴键区滚轮纵向，Shift+滚轮缩放；Esc 退出。',
+            'Space plays/pauses; type spaces directly in a lyric; wheel scrolls the grid sideways and the keys vertically; Shift+wheel zooms; Esc leaves.'))) : null),
 
     notice ? h('div', {
       style: {

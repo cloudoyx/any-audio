@@ -11,6 +11,11 @@
 export const KEY_WIDTH = 58
 export const NOTE_EDGE_PX = 6
 export const MIN_NOTE_PX = 3
+/**
+ * 行高下限：音域跨度大时不再把每个音压成一条线，低于这个高度字和音都点不准。
+ * 装不下就纵向滚动，装得下（小音域）仍然一屏显示。
+ */
+export const MIN_ROW_HEIGHT = 22
 
 /**
  * 打开长曲时默认显示多长。
@@ -142,19 +147,23 @@ export function viewThumb(view, durationSec) {
 }
 
 /** 一屏布局。`width` 是整个卷帘窗宽度（含键盘），`height` 是网格高度。 */
-export function layoutRoll({ width, height, durationSec, low, high, keyWidth = KEY_WIDTH, padTop = 6, padBottom = 6, view = null }) {
+export function layoutRoll({ width, height, durationSec, low, high, keyWidth = KEY_WIDTH, padTop = 6, padBottom = 6, view = null, minRowHeight = 0 }) {
   const safeDuration = Math.max(0.1, Number(durationSec) || 0.1)
   const window = normalizeView(view, safeDuration, { minSpanSec: 0.05 })
   const fromSec = window.fromSec
   const toSec = window.toSec
   const rows = Math.max(1, Number(high) - Number(low) + 1)
   const usableWidth = Math.max(1, Number(width) - keyWidth)
-  const rowHeight = Math.max(2, (Number(height) - padTop - padBottom) / rows)
+  const natural = (Number(height) - padTop - padBottom) / rows
+  const rowHeight = Math.max(2, minRowHeight > 0 ? Math.max(minRowHeight, natural) : natural)
+  // 画布按真实内容高度铺：装得下时等于视口，装不下时更高，由外层滚动。
+  const contentHeight = padTop + rows * rowHeight + padBottom
   const pxPerSec = usableWidth / window.spanSec
   const clampSec = (sec) => Math.max(fromSec, Math.min(toSec, Number(sec) || 0))
   const layout = {
     width: Number(width),
-    height: Number(height),
+    height: contentHeight,
+    viewportHeight: Number(height),
     durationSec: safeDuration,
     low: Number(low),
     high: Number(high),

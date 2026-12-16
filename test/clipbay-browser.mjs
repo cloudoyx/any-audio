@@ -61,6 +61,7 @@ const project = {
         { id: 'i2', material: 'm2', startSec: 0, inSec: 0, outSec: DURATION, gainDb: 0, pan: 0, fadeInSec: 0, fadeOutSec: 0, muted: false, label: '片段乙', fx: [] },
       ],
     },
+
   ],
 }
 const materials = [
@@ -300,6 +301,98 @@ await test('片段与裁剪手柄不触发定位（不冒泡到轨道）', async
 })
 
 await page.screenshot({ path: join(outDir, 'clipbay-zoom-final.png') })
+
+// ---- 滚轮分区：轨道头竖向，其余横向 ----
+const scrollOf = (target) => target.evaluate(() => {
+  let node = document.querySelector('[data-track-body]')
+  while (node && getComputedStyle(node).overflowX !== 'auto' && getComputedStyle(node).overflow !== 'auto') node = node.parentElement
+  return {
+    top: node.scrollTop, left: node.scrollLeft,
+    maxTop: node.scrollHeight - node.clientHeight,
+    maxLeft: node.scrollWidth - node.clientWidth,
+    rect: node.getBoundingClientRect().toJSON(),
+  }
+})
+
+await test('滚轮：轨道内空白与下方空白都横向，触控板横向一致', async () => {
+  await page.getByRole('button', { name: '放大', exact: true }).click()
+  await page.getByRole('button', { name: '放大', exact: true }).click()
+  await page.waitForTimeout(300)
+  const start = await scrollOf(page)
+  assert.ok(start.maxLeft > 200, `需要横向余量（${start.maxLeft}）`)
+
+  const laneX = start.rect.x + 148 + 240
+  const laneY = start.rect.y + 60
+  await page.mouse.move(laneX, laneY)
+  await page.mouse.wheel(0, 240)
+  await page.waitForTimeout(200)
+  const afterLane = await scrollOf(page)
+  assert.ok(afterLane.left > start.left + 40, `轨道空白应横向滚动（${start.left} → ${afterLane.left}）`)
+
+  const blank = await page.locator('[data-timeline-blank]').boundingBox()
+  assert.ok(blank && blank.height > 40, '两轨时下方应有空白画布')
+  await page.mouse.move(blank.x + blank.width * 0.4, blank.y + blank.height / 2)
+  const beforeBlank = await scrollOf(page)
+  await page.mouse.wheel(0, 200)
+  await page.waitForTimeout(200)
+  const afterBlank = await scrollOf(page)
+  assert.ok(afterBlank.left > beforeBlank.left + 20, '下方空白应横向滚动')
+
+  // 触控板横向（deltaX 为主）
+  await page.mouse.move(laneX, laneY)
+  const beforePad = await scrollOf(page)
+  await page.mouse.wheel(160, 0)
+  await page.waitForTimeout(200)
+  const afterPad = await scrollOf(page)
+  assert.ok(afterPad.left > beforePad.left + 20, '触控板横向手势应横向滚动')
+
+})
+
+await test('滚轮：轨道头区域竖向滚动，不横向', async () => {
+  const manyTracks = {
+    ...project,
+    tracks: [
+      ...project.tracks,
+      ...Array.from({ length: 18 }, (_, index) => ({
+        id: `tx${index}`, name: `轨道 ${index + 3}`, category: 'other', muted: false, solo: false, items: [],
+      })),
+    ],
+  }
+  const tallPage = await browser.newPage({ viewport: { width: 1400, height: 800 } })
+  tallPage.setDefaultTimeout(15000)
+  await tallPage.route('**/api/dsh-any-audio/**', (route) => {
+    const url = new URL(route.request().url())
+    const suffix = url.pathname.replace('/api/dsh-any-audio', '')
+    const json = (body) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) })
+    if (suffix.startsWith('/clipbay/peaks')) {
+      return json({
+        ok: true, bucketsPerSecond: 50,
+        min: Array.from({ length: 400 }, (_, i) => -Math.abs(Math.sin(i / 7)) * 0.6),
+        max: Array.from({ length: 400 }, (_, i) => Math.abs(Math.sin(i / 7)) * 0.6),
+      })
+    }
+    return json({ ok: true })
+  })
+  await tallPage.setContent('<!doctype html><base href="http://ui.test/"><meta charset="utf-8"><style>html,body{margin:0;height:100%;background:#15181e;color:#ecedf2}#root{width:1400px;height:760px;background:#15181e;overflow:hidden}</style><div id="root"></div>')
+  await tallPage.addScriptTag({ content: `window.__FIXTURE = ${JSON.stringify({ project: manyTracks, materials, duration: DURATION })};` })
+  await tallPage.addScriptTag({ content: script })
+  await tallPage.getByRole('button', { name: '放大', exact: true }).waitFor()
+  await tallPage.waitForTimeout(500)
+  await tallPage.getByRole('button', { name: '放大', exact: true }).click()
+  await tallPage.waitForTimeout(300)
+  const before = await scrollOf(tallPage)
+  assert.ok(before.maxTop > 40, `需要纵向余量（${before.maxTop}）`)
+  assert.ok(before.maxLeft > 200, `需要横向余量（${before.maxLeft}）`)
+  // 轨道头区域：x 在轨头宽度内
+  await tallPage.mouse.move(before.rect.x + 30, before.rect.y + 60)
+  await tallPage.mouse.wheel(0, 240)
+  await tallPage.waitForTimeout(250)
+  const after = await scrollOf(tallPage)
+  assert.ok(after.top > before.top + 40, `轨道头应竖向滚动（${before.top} → ${after.top}）`)
+  assert.ok(Math.abs(after.left - before.left) < 2, '轨道头区域不应横向滚动')
+  await tallPage.screenshot({ path: join(outDir, 'clipbay-wheel-heads.png') })
+  await tallPage.close()
+})
 
 // ---- 完整面板：列表 → 打开工程 → 点适应 ----
 // 这一段挂的是真正的 ClipBayPanel（含 loading 分支），专门防止 hook 顺序回归：

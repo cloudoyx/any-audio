@@ -1225,6 +1225,173 @@ try {
     await writeFile(join(root, 'test', 'out', 'roll-audio.json'), JSON.stringify(measurements, null, 2))
     await audioPage.close()
   })
+  await test('wide pitch range: readable rows scroll vertically, keys follow the grid', async () => {
+    const wideNotes = []
+    let at = 0.6
+    for (let index = 0; index < 48; index++) {
+      wideNotes.push({
+        id: `n${index + 1}`, start: Number(at.toFixed(3)), dur: 0.4,
+        midi: 45 + ((index * 3) % 37), lyric: '啊',
+      })
+      at += 0.5
+    }
+    const wideScore = { ...score, materialId: 'mat_sing', durationSec: 25, notes: wideNotes, phrases: [] }
+    const wideFixture = {
+      ...defaultFixture,
+      item: { ...defaultFixture.item, outSec: 25 },
+      materials: defaultFixture.materials.map((entry) => (entry.id === 'mat_sing' ? { ...entry, durationSec: 25 } : entry)),
+    }
+    const widePage = await browser.newPage({ viewport: { width: 1200, height: 700 } })
+    widePage.setDefaultTimeout(10000)
+    const wideErrors = []
+    widePage.on('pageerror', (error) => wideErrors.push(error.message))
+    await widePage.route('**/api/dsh-any-audio/**', async (route) => {
+      const request = route.request()
+      const url = new URL(request.url())
+      const suffix = url.pathname.replace('/api/dsh-any-audio', '')
+      const json = (body) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) })
+      if (suffix === '/clipbay/score' && request.method() === 'GET') return json(wideScore)
+      if (suffix === '/clipbay/score/draft') {
+        return request.method() === 'GET' ? json({ ok: true, drafts: {} }) : json({ ok: true })
+      }
+      if (suffix === '/clipbay/peaks') return json(peaks)
+      if (suffix === '/clipbay/media') return route.fulfill({ status: 200, contentType: 'audio/wav', body: mediaBytes })
+      return json({ ok: true })
+    })
+    await widePage.setContent('<!doctype html><base href="http://roll.test/"><meta charset="utf-8"><style>html,body{margin:0;height:100%;background:#15181e;color:#ecedf2} #root{position:relative;width:100%;height:675px;background:#15181e;color:#ecedf2;overflow:hidden}</style><div id="root"></div>')
+    await mountRoll(widePage, wideFixture)
+    await widePage.getByText('48 个音').waitFor({ timeout: 8000 })
+    await widePage.waitForTimeout(400)
+
+    const metrics = await widePage.evaluate(() => {
+      const body = document.querySelector('[data-roll-body]')
+      const keys = document.querySelector('[data-roll-keys]')
+      const canvas = document.querySelector('[data-roll-canvas]')
+      const keyEls = keys ? [...keys.querySelectorAll('[data-roll-key]')] : []
+      return {
+        scrollHeight: body.scrollHeight,
+        clientHeight: body.clientHeight,
+        rowHeight: keyEls.length ? keyEls[0].getBoundingClientRect().height : 0,
+        scrollTop: body.scrollTop,
+        sharesOneScroller: body.contains(keys) && body.contains(canvas),
+        keysHeight: keys.getBoundingClientRect().height,
+        canvasHeight: canvas.getBoundingClientRect().height,
+      }
+    })
+    assert.ok(metrics.scrollHeight > metrics.clientHeight + 20,
+      `音域超过一屏时应有纵向滚动（${metrics.scrollHeight} vs ${metrics.clientHeight}）`)
+    assert.ok(metrics.rowHeight >= 21.5, `行高下限 22px，实际 ${metrics.rowHeight.toFixed(1)}`)
+    assert.ok(Math.abs(metrics.keysHeight - metrics.canvasHeight) <= 2, '琴键与网格同高')
+    assert.ok(metrics.sharesOneScroller, '琴键与网格在同一个滚动容器里')
+    assert.ok(metrics.scrollTop > 0, '打开时应停在主要音符附近，而不是最高音')
+
+    const scrollTop = () => widePage.evaluate(() => document.querySelector('[data-roll-body]').scrollTop)
+
+    // 琴键区：普通滚轮纵向
+    const bodyBox = await widePage.locator('[data-roll-body]').boundingBox()
+    await widePage.mouse.move(bodyBox.x + 12, bodyBox.y + 60)
+    const beforeKeys = await scrollTop()
+    await widePage.mouse.wheel(0, 240)
+    await widePage.waitForTimeout(250)
+    const afterKeys = await scrollTop()
+    assert.ok(afterKeys > beforeKeys + 30, `琴键区滚轮应纵向滚动（${beforeKeys} → ${afterKeys}）`)
+
+    // 音符区：先 Shift+滚轮缩放（此时整曲都在窗口里，平移没有余量）
+    const gridPointX = bodyBox.x + 260
+    const gridPointY = bodyBox.y + 80
+    await widePage.mouse.move(gridPointX, gridPointY)
+    const zoomBefore = await readView(widePage)
+    await widePage.keyboard.down('Shift')
+    await widePage.mouse.wheel(0, -400)
+    await widePage.keyboard.up('Shift')
+    await widePage.waitForTimeout(250)
+    const zoomAfter = await readView(widePage)
+    assert.ok(zoomAfter.spanSec < zoomBefore.spanSec - 0.2, `Shift+滚轮应缩放（${zoomBefore.spanSec} → ${zoomAfter.spanSec}）`)
+
+    // 音符区：普通滚轮横向（时间平移），纵向不动
+    await widePage.mouse.move(gridPointX, gridPointY)
+    const viewBefore = await readView(widePage)
+    const topBefore = await scrollTop()
+    await widePage.mouse.wheel(0, 240)
+    await widePage.waitForTimeout(250)
+    const viewAfter = await readView(widePage)
+    const topAfter = await scrollTop()
+    assert.ok(viewAfter.fromSec > viewBefore.fromSec + 0.1, `音符区滚轮应横向平移（${viewBefore.fromSec} → ${viewAfter.fromSec}）`)
+    assert.ok(Math.abs(topAfter - topBefore) < 2, '音符区滚轮不应纵向滚动')
+
+    // 琴键与网格同步：滚动后两者位移完全一致
+    const topsBefore = await widePage.evaluate(() => ({
+      keys: document.querySelector('[data-roll-keys]').getBoundingClientRect().top,
+      canvas: document.querySelector('[data-roll-canvas]').getBoundingClientRect().top,
+    }))
+    await widePage.mouse.move(bodyBox.x + 12, bodyBox.y + 220)
+    await widePage.mouse.wheel(0, -120)
+    await widePage.waitForTimeout(250)
+    const topsAfter = await widePage.evaluate(() => ({
+      keys: document.querySelector('[data-roll-keys]').getBoundingClientRect().top,
+      canvas: document.querySelector('[data-roll-canvas]').getBoundingClientRect().top,
+    }))
+    assert.ok(topsAfter.keys > topsBefore.keys + 40, '琴键区滚轮应向上滚动')
+    assert.ok(Math.abs((topsBefore.keys - topsAfter.keys) - (topsBefore.canvas - topsAfter.canvas)) < 1,
+      '琴键与网格必须同步滚动')
+
+    // 滚动之后拖动音符：向上拖一行 = 升高一个半音（命中测试跟着滚动走）
+    const viewNow = await readView(widePage)
+    const canvasBox = await widePage.locator('[data-roll-canvas]').boundingBox()
+    const bodyRect = await widePage.locator('[data-roll-body]').boundingBox()
+    const pxPerSec = canvasBox.width / viewNow.spanSec
+    let target = null
+    for (const note of wideNotes) {
+      const keyBox = await widePage.locator(`[data-roll-key="${note.midi}"]`).boundingBox()
+      if (!keyBox) continue
+      if (keyBox.y < bodyRect.y + 12 || keyBox.y + keyBox.height > bodyRect.y + bodyRect.height - 12) continue
+      const center = canvasBox.x + (note.start - viewNow.fromSec) * pxPerSec + Math.max(2, (note.dur * pxPerSec) / 2)
+      if (center < canvasBox.x + 6 || center > canvasBox.x + canvasBox.width - 6) continue
+      target = { note, x: center, y: keyBox.y + keyBox.height / 2, rowH: keyBox.height }
+      break
+    }
+    assert.ok(target, '应能在可见区域里找到一个音符')
+    const NAMES = ['C', 'C♯', 'D', 'D♯', 'E', 'F', 'F♯', 'G', 'G♯', 'A', 'A♯', 'B']
+    const pitchName = (midi) => `${NAMES[((midi % 12) + 12) % 12]}${Math.floor(midi / 12) - 1}`
+    await widePage.mouse.move(target.x, target.y)
+    await widePage.mouse.down()
+    await widePage.mouse.move(target.x, target.y - target.rowH, { steps: 8 })
+    await widePage.mouse.up()
+    await widePage.waitForTimeout(300)
+    const pitchAfter = await widePage.locator('[data-roll-pitch]').innerText()
+    assert.equal(pitchAfter.trim(), pitchName(target.note.midi + 1),
+      `向上拖一行应升高一个半音：${pitchName(target.note.midi)} → ${pitchAfter.trim()}`)
+
+    // 窗口变化后：琴键与网格仍然同高、同宽、行高不塌
+    await widePage.setViewportSize({ width: 980, height: 620 })
+    await widePage.waitForTimeout(500)
+    const resized = await widePage.evaluate(() => {
+      const body = document.querySelector('[data-roll-body]')
+      const keys = document.querySelector('[data-roll-keys]')
+      const canvas = document.querySelector('[data-roll-canvas]')
+      const keyEls = [...keys.querySelectorAll('[data-roll-key]')]
+      return {
+        keysH: keys.getBoundingClientRect().height,
+        canvasH: canvas.getBoundingClientRect().height,
+        keysW: keys.getBoundingClientRect().width,
+        canvasW: canvas.getBoundingClientRect().width,
+        leftGap: canvas.getBoundingClientRect().left - keys.getBoundingClientRect().right,
+        rowH: keyEls[0].getBoundingClientRect().height,
+        scrollTop: body.scrollTop,
+        maxTop: body.scrollHeight - body.clientHeight,
+      }
+    })
+    assert.ok(Math.abs(resized.keysH - resized.canvasH) <= 2,
+      `窗口变化后琴键与网格应同高（${resized.keysH} vs ${resized.canvasH}）`)
+    assert.ok(Math.abs(resized.leftGap) <= 1, `琴键与网格左右应当紧挨着（差 ${resized.leftGap}px）`)
+    assert.ok(Math.abs(resized.rowH - 22) < 0.6, `行高仍应是 22px 左右，实际 ${resized.rowH.toFixed(1)}`)
+    assert.ok(resized.scrollTop <= resized.maxTop + 1, '滚动位置仍在范围内')
+
+    assert.equal(wideErrors.length, 0, wideErrors.join(' / '))
+    await widePage.locator('[data-roll-overlay]').screenshot({ path: join(root, 'test', 'out', 'roll-wide-scroll.png') })
+    await widePage.close()
+  })
+
 } finally {
   await browser.close()
 }

@@ -668,6 +668,28 @@ export function Timeline({ root, projectId, project, materials, transport, onEdi
     return () => observer.disconnect()
   }, [rowHeight, headWidth, scale, onVisibleSpan])
 
+  // 滚轮分区：左侧轨道头竖向滚动；时间尺、片段、轨道内空白、下方空白一律
+  // 横向滚动（与卷帘窗同向：向下滚=往后）。触控板横向手势照旧，修饰键留给
+  // 浏览器，外层页面不会被带着滚。
+  useEffect(() => {
+    const node = scrollerRef.current
+    if (!node) return undefined
+    const onWheel = (event) => {
+      if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return
+      const rect = node.getBoundingClientRect()
+      if (event.clientX < rect.left || event.clientX > rect.right) return
+      event.preventDefault()
+      if (event.clientX < rect.left + headWidth) {
+        node.scrollTop += event.deltaY
+        return
+      }
+      const delta = Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY
+      node.scrollLeft += delta
+    }
+    node.addEventListener('wheel', onWheel, { passive: false })
+    return () => node.removeEventListener('wheel', onWheel)
+  }, [headWidth])
+
   return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6, flex: 1, minHeight: 0 } },
     // The transport moved into the panel's tool row (交互稿 二稿 §3: 标题行只放
     // 返回、工程名、保存、撤销重做、添加到对话、导出；播放与缩放归工具栏). What is
