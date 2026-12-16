@@ -301,6 +301,46 @@ function noteName(midi) {
  */
 const TOOL_BTN = { display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 5, lineHeight: 1.2 }
 
+// 时间轴缩放：像素/秒。下限要低到能装下整本有声书——4 分钟的曲子只需约
+// 4.4 px/s 才能一屏放下，原来的 10 px/s 把「适应」和「缩小」都卡死了。
+const MIN_SCALE = 0.01
+const MAX_SCALE = 600
+
+/**
+ * 「适应」的缩放：可见宽 ÷ 工程总长，刚好放满一屏。
+ *
+ * 长工程要的缩放可以远低于 10 px/s（4 分钟约 4.4，20 分钟约 0.9），所以下限
+ * 必须很低；返回 null 表示还没量到可用宽度，调用方保持原样。
+ */
+export function fitScale(visibleSpan, scale, contentEnd) {
+  const widthPx = visibleSpan * scale
+  if (!(widthPx > 0) || !(contentEnd > 0)) return null
+  return Math.min(MAX_SCALE, Math.max(MIN_SCALE, widthPx / contentEnd))
+}
+
+/** 时间轴的缩放区：显示 缩小 放大 适应（与卷帘窗同一套字）。 */
+export function ZoomControls({ setScale, fitAll }) {
+  const step = { padding: '0 7px', fontSize: 12, lineHeight: 1.6 }
+  return h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, whiteSpace: 'nowrap' } },
+    h('span', { style: { fontSize: 11, color: C.muted, whiteSpace: 'nowrap' } }, tr('显示', 'Show')),
+    h(Btn, {
+      onClick: () => setScale((value) => Math.max(MIN_SCALE, value / 1.5)),
+      title: tr('缩小：一屏看更多时间', 'Zoom out: show more time'),
+      style: step,
+    }, tr('缩小', 'Out')),
+    h(Btn, {
+      onClick: () => setScale((value) => Math.min(MAX_SCALE, value * 1.5)),
+      title: tr('放大：看清单个片段', 'Zoom in: see each clip'),
+      style: step,
+    }, tr('放大', 'In')),
+    h(Btn, {
+      onClick: fitAll,
+      title: tr('适应：把整个工程放进一屏', 'Fit: the whole project on one screen'),
+      style: step,
+    }, tr('适应', 'Fit')),
+  )
+}
+
 function Glyph({ d, size = 16, title }) {
   return h('svg', {
     width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
@@ -551,6 +591,8 @@ function ProjectShell({ root, projectId, onBack, inputActions, useInput, setting
   // Zoom followed the transport out of the timeline, because the tool row owns
   // both now.
   const [scale, setScale] = useState(60)
+  // 「适应」之后让时间轴回到最左边：先看到开头，末尾在右边界上。
+  const [fitToken, setFitToken] = useState(0)
   // How much time the timeline currently shows, measured by the timeline itself.
   // The readout says this instead of a pixels-per-second figure nobody reads.
   const [visibleSpan, setVisibleSpan] = useState(0)
@@ -897,6 +939,20 @@ function ProjectShell({ root, projectId, onBack, inputActions, useInput, setting
   const contentEnd = Math.max(1, contentEndSec(project))
   const transportError = transport?.error ?? ''
 
+  // 适应：把整个工程放进一屏。可见像素宽由时间轴量出来（visibleSpan × 当前
+  // 缩放），除以工程总长就是刚好放下全曲的缩放；量不到时保持原样。
+  // 普通函数，不是 hook：它定义在 loading/error 的提前返回之后，如果用
+  // useCallback，工程从"读取中"变成"就绪"时 hook 数量会变，整块面板直接抛
+  // React #310（列表→打开工程必崩）。
+  const fitAll = () => {
+    const next = fitScale(visibleSpan, scale, contentEnd)
+    if (next === null) return
+    // 长工程（比如 4 分钟的曲子）需要 4~5 px/s 才放得下，不能卡在 10 px/s
+    // 的下限上；适应以"刚好放满"为准，回到水平起点，末尾一定看得见。
+    setScale(next)
+    setFitToken((value) => value + 1)
+  }
+
   // The panel fills the view area and handles its own scrolling, so the header,
   // the preview row and the transport stay put while only the tracks scroll
   // (improvement plan 01, I-05).
@@ -1080,17 +1136,7 @@ function ProjectShell({ root, projectId, onBack, inputActions, useInput, setting
       h('span', { style: { ...S.mono, fontSize: 12, minWidth: 108 } },
         `${clockLabel(transport?.positionSec ?? 0)} / ${clockLabel(contentEnd)}`),
       h('span', { style: { width: 1, height: 18, background: C.border, margin: '0 2px' } }),
-      h(Btn, { onClick: () => setScale((value) => Math.max(10, value / 1.5)), title: t('缩小'), style: { padding: '0 7px', fontSize: 12, lineHeight: 1.6 } }, '−'),
-      h('span', {
-        role: 'status',
-        'aria-live': 'polite',
-        'aria-label': visibleSpan > 0
-          ? `${tr('时间轴可见时长', 'Visible timeline span')} ${clockLabel(visibleSpan)}`
-          : tr('时间轴可见时长', 'Visible timeline span'),
-        title: tr('当前时间轴能看到的时长；缩放会改变它', 'How much time the timeline shows; zoom changes it'),
-        style: { ...S.mono, fontSize: 10, minWidth: 72, textAlign: 'center' },
-      }, visibleSpan > 0 ? `${tr('可见', 'Visible')} ${clockLabel(visibleSpan)}` : '—'),
-      h(Btn, { onClick: () => setScale((value) => Math.min(600, value * 1.5)), title: t('放大'), style: { padding: '0 7px', fontSize: 12, lineHeight: 1.6 } }, '+'),
+      h(ZoomControls, { setScale, fitAll }),
       h('span', { style: { flex: 1 } }),
       h(Btn, {
         onClick: () => setDensity(density === 'compact' ? 'standard' : 'compact'),
@@ -1158,6 +1204,7 @@ function ProjectShell({ root, projectId, onBack, inputActions, useInput, setting
           onClearSelection: clearSelection,
           scale,
           onScale: setScale,
+          fitToken,
           onVisibleSpan: setVisibleSpan,
           rowHeight: density === 'compact' ? TRACK_HEIGHT_COMPACT : TRACK_HEIGHT,
         }),

@@ -919,7 +919,7 @@ export function SingRoll({
     }
   }
 
-  // 滚轮：上/下缩放（围着鼠标下的时间点），Shift 或横向滚动条手势是平移。
+  // 滚轮：普通滚轮前后滚动时间轴；Shift+滚轮围着鼠标下的时间点缩放。
   // 原生监听才能 preventDefault；React 的 onWheel 在根节点上是 passive 的。
   useEffect(() => {
     const node = mainColumnRef.current
@@ -929,14 +929,14 @@ export function SingRoll({
       const rect = canvas?.getBoundingClientRect()
       if (!rect || event.clientX < rect.left || event.clientX > rect.right) return
       event.preventDefault()
-      const horizontal = event.shiftKey || Math.abs(event.deltaX) > Math.abs(event.deltaY)
-      if (horizontal) {
-        const delta = (event.deltaX || event.deltaY) / 100
-        panBy(delta * viewRef.current.spanSec * 0.3)
+      if (event.shiftKey) {
+        const anchor = layoutRef.current?.secOf(event.clientX - rect.left)
+        zoomAround(anchor, Math.exp(event.deltaY * 0.0015))
         return
       }
-      const anchor = layoutRef.current?.secOf(event.clientX - rect.left)
-      zoomAround(anchor, Math.exp(event.deltaY * 0.0015))
+      // 触控板的横向手势（deltaX 为主）也按前后滚动处理。
+      const delta = (Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY) / 100
+      panBy(delta * viewRef.current.spanSec * 0.3)
     }
     node.addEventListener('wheel', onWheel, { passive: false })
     return () => node.removeEventListener('wheel', onWheel)
@@ -1535,13 +1535,6 @@ export function SingRoll({
         disabled: view.spanSec >= scoreDuration - 1e-3,
         title: tr('把整曲放进一屏（歌词会变小，可再放大）', 'Fit the whole song (lyrics get small; zoom back in)'),
       }, tr('适应', 'Fit')),
-      h('span', {
-        'data-roll-span': true,
-        title: tr('一屏显示的时间长度；滚轮缩放，Shift+滚轮横向滚动', 'Time shown on screen; wheel zooms, Shift+wheel scrolls'),
-        style: { fontSize: 11, color: mutedText, minWidth: 54, whiteSpace: 'nowrap' },
-      }, view.spanSec >= scoreDuration - 1e-3
-        ? tr('全曲', 'Whole song')
-        : tr(`${view.spanSec.toFixed(1)} 秒`, `${view.spanSec.toFixed(1)} s`)),
       h('span', { style: { width: 1, height: 18, background: C.border } }),
       editable ? h(Segment, {
         value: mode,
@@ -1704,7 +1697,7 @@ export function SingRoll({
           onPointerMove: onScrollPointerMove,
           onPointerUp: endScrollDrag,
           onPointerCancel: endScrollDrag,
-          title: tr('拖动横向滚动；滚轮缩放，Shift+滚轮平移', 'Drag to scroll; wheel zooms, Shift+wheel pans'),
+      title: tr('拖动横向滚动；滚轮前后滚动，Shift+滚轮缩放', 'Drag to scroll; wheel scrolls, Shift+wheel zooms'),
           style: {
             height: SCROLLBAR_HEIGHT, flex: 'none', position: 'relative', marginTop: 4, marginLeft: KEY_WIDTH,
             borderRadius: 6, background: C.border, cursor: 'pointer', touchAction: 'none',
@@ -1797,8 +1790,8 @@ export function SingRoll({
           ),
           info?.estimated ? tr('　（估算谱）', '  (estimated score)') : ''),
         h('p', { style: { ...descStyle, fontSize: 11, margin: 0, lineHeight: 1.6 } },
-          tr('空格播放 / 暂停；歌词框里直接输入空格；滚轮缩放，Shift+滚轮横向滚动；Esc 退出。',
-            'Space plays/pauses; type spaces directly in a lyric; wheel zooms, Shift+wheel scrolls; Esc leaves.'))) : null),
+        tr('空格播放 / 暂停；歌词框里直接输入空格；滚轮前后滚动，Shift+滚轮缩放；Esc 退出。',
+            'Space plays/pauses; type spaces directly in a lyric; wheel scrolls, Shift+wheel zooms; Esc leaves.'))) : null),
 
     notice ? h('div', {
       style: {

@@ -310,7 +310,13 @@ function TrackRow({ track, peaksById, scale, active, headWidth, rowHeight, style
     style: { display: 'flex', borderBottom: `1px solid ${C.border}` },
   },
     h(TrackHead, { track, active, audible, height, headWidth, levelDb, surface, style, compact, showScoreEntry, onSelect, onEdit, onOpenScore }),
-    h('div', { style: { position: 'relative', height, flex: 1, overflow: 'hidden' }, 'data-track-body': true },
+    // 空白的轨道区域就是框选/定位面：事件挂在轨道体本身，因为它在无片段处
+    // 才是真正被点到的元素；片段自己会 stopPropagation，不会误触发。
+    h('div', {
+      style: { position: 'relative', height, flex: 1, overflow: 'hidden' },
+      'data-track-body': true,
+      onPointerDown: (event) => onRangeStart(event, track),
+    },
       track.items.map((item) => h(Clip, {
         key: item.id,
         item,
@@ -343,17 +349,11 @@ function TrackRow({ track, peaksById, scale, active, headWidth, rowHeight, style
           },
         })
         : null,
-      // The empty part of a track is the range-drag surface; clips keep their own
-      // pointer handling above it.
-      h('div', {
-        style: { position: 'absolute', inset: 0, zIndex: -1 },
-        onPointerDown: (event) => onRangeStart(event, track),
-      }),
     ),
   )
 }
 
-export function Timeline({ root, projectId, project, materials, transport, onEdit, selection, onSelect, onClipOpen, onOpenScore, onMentionPayload, refreshMaterials, onUndo, onRedo, range, onRange, onClearSelection, scale = 60, onScale, rowHeight = TRACK_HEIGHT, onVisibleSpan, keyboardSuspended = false }) {
+export function Timeline({ root, projectId, project, materials, transport, onEdit, selection, onSelect, onClipOpen, onOpenScore, onMentionPayload, refreshMaterials, onUndo, onRedo, range, onRange, onClearSelection, scale = 60, onScale, fitToken = 0, rowHeight = TRACK_HEIGHT, onVisibleSpan, keyboardSuspended = false }) {
   const [activeTrackId, setActiveTrackId] = useState(project.tracks[0]?.id ?? null)
   const [headWidth, setHeadWidth] = useState(HEAD_WIDTH)
   const peaksById = usePeaks(root, projectId, materials)
@@ -379,6 +379,10 @@ export function Timeline({ root, projectId, project, materials, transport, onEdi
     return loudest
   }
   const duration = Math.max(contentEndSec(project), 1)
+  // 标尺、轨道空白、轨道下方空白画布共用同一个定位入口（播放中定位不暂停）。
+  const seekTo = useCallback((seconds) => {
+    transport?.seek?.(Math.max(0, Math.min(duration, seconds)))
+  }, [transport, duration])
   const positionSec = transport?.positionSec ?? 0
 
   // The track heads and the sticky ruler must be opaque, and their colour has
@@ -422,7 +426,7 @@ export function Timeline({ root, projectId, project, materials, transport, onEdi
       ?? event.currentTarget?.getBoundingClientRect?.()
     if (!box) return
     const at = Math.max(0, Math.min(duration, (event.clientX - box.left) / scale))
-    rangeRef.current = { trackId: track.id, anchorSec: at, pointerId: event.pointerId }
+    rangeRef.current = { trackId: track.id, anchorSec: at, pointerId: event.pointerId, startX: event.clientX }
     setRangeDrag(true)
     onRange?.({ trackId: track.id, fromSec: at, toSec: at })
   }, [duration, scale, onRange])
@@ -482,17 +486,18 @@ export function Timeline({ root, projectId, project, materials, transport, onEdi
         toSec: Math.max(current.anchorSec, at),
       })
     }
-    const finish = () => {
+    const finish = (event) => {
       const current = rangeRef.current
       rangeRef.current = null
       setRangeDrag(false)
       if (!current) return
-      // A click on empty track space clears the range and the clip selection
-      // rather than leaving a zero-width one: clicking away from a clip is the
-      // mouse equivalent of Escape.
-      if (range && range.toSec - range.fromSec < 0.05) {
+      // 按"指针有没有移动"区分单击和框选：单击空白既清掉选择（等于 Esc），
+      // 又和标尺一样在那个横坐标定位；真的拖动框选就只留范围，不做定位。
+      const moved = Math.abs((event?.clientX ?? current.startX) - current.startX) > 3
+      if (event?.type === 'pointerup' && !moved) {
         onRange?.(null)
         onClearSelection?.()
+        seekTo(current.anchorSec)
       }
     }
     window.addEventListener('pointermove', move)
@@ -503,7 +508,7 @@ export function Timeline({ root, projectId, project, materials, transport, onEdi
       window.removeEventListener('pointerup', finish)
       window.removeEventListener('pointercancel', finish)
     }
-  }, [rangeDrag, scale, duration, onRange, range, onClearSelection])
+  }, [rangeDrag, scale, duration, onRange, range, onClearSelection, seekTo])
 
   const onCommit = useCallback((deltaSec, payload) => {
     onEdit?.({ kind: payload.kind, deltaSec, trackId: payload.trackId, itemId: payload.itemId, edge: payload.edge })
@@ -598,10 +603,6 @@ export function Timeline({ root, projectId, project, materials, transport, onEdi
     return () => window.removeEventListener('keydown', onKey)
   }, [selection, onEdit, onUndo, onRedo, onClearSelection, keyboardSuspended])
 
-  const seekTo = useCallback((seconds) => {
-    transport?.seek?.(Math.max(0, Math.min(duration, seconds)))
-  }, [transport, duration])
-
   useEffect(() => {
     if (keyboardSuspended) return
     const onKey = (event) => {
@@ -630,18 +631,31 @@ export function Timeline({ root, projectId, project, materials, transport, onEdi
 
   const dragPreview = drag ? { trackId: drag.trackId, itemId: drag.itemId, deltaSec: drag.deltaSec } : null
   const playheadX = positionSec * scale
+  // 视口高度（像素）：轨道下方那块空白要一直铺到横向滚动条，得知道它有多高。
+  const [viewportHeight, setViewportHeight] = useState(0)
+  // 空白画布上的按下点，用来区分"单击定位"和"拖动"（拖动不跳）。
+  const blankDownRef = useRef(null)
+  // 最后一条轨道下方到横向滚动条之间的空白：点它和点标尺是同一个横坐标定位。
+  const blankHeight = Math.max(0, viewportHeight - RULER_HEIGHT - project.tracks.length * rowHeight)
   // How many whole rows the person can actually see. The answer is measured, not
   // guessed: the view height depends on the host's composer, the dock and the
   // window, and 方案 §3 asks for at least nine standard rows in the reference
   // window — a number only worth printing if it is the real one.
   const scrollerRef = useRef(null)
   const [visibleRows, setVisibleRows] = useState(0)
+  // 适应之后横向回到起点：时间轴可能仍然比视口宽（超长工程触到缩放下限），
+  // 这时浏览器不会自己归零，必须显式滚回最左边。
+  useEffect(() => {
+    const node = scrollerRef.current
+    if (node) node.scrollLeft = 0
+  }, [fitToken])
   useEffect(() => {
     const node = scrollerRef.current
     if (!node) return undefined
     const read = () => {
       const height = node.clientHeight - RULER_HEIGHT
       setVisibleRows(Math.max(0, Math.floor(height / rowHeight)))
+      setViewportHeight(node.clientHeight)
       // The time window the timeline actually shows: the scrolling width minus
       // the track heads, divided by the current scale. The zoom readout prints
       // this instead of a pixels-per-second figure only a programmer reads.
@@ -739,6 +753,25 @@ export function Timeline({ root, projectId, project, materials, transport, onEdi
             surface,
             onRangeStart: startRange,
           })),
+        // 轨道下方整块空白也是定位面：从轨道头右边界开始，到时间轴右边界、
+        // 一直到横向滚动条。按下位置记下来，抬起时没移动才算单击，拖动不跳。
+        blankHeight > 0 ? h('div', {
+          'data-timeline-blank': true,
+          style: { marginLeft: headWidth, height: blankHeight, cursor: 'pointer' },
+          onPointerDown: (event) => {
+            if (event.button !== 0) return
+            blankDownRef.current = { x: event.clientX, pointerId: event.pointerId }
+          },
+          onPointerUp: (event) => {
+            const start = blankDownRef.current
+            blankDownRef.current = null
+            if (!start || start.pointerId !== event.pointerId) return
+            if (Math.abs(event.clientX - start.x) > 3) return
+            const box = event.currentTarget.getBoundingClientRect()
+            seekTo((event.clientX - box.left) / scale)
+            onClearSelection?.()
+          },
+        }) : null,
         h('div', {
           style: {
             position: 'absolute', top: 0, bottom: 0, width: 1, zIndex: 1,

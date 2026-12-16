@@ -53,6 +53,13 @@ const titleRow = (() => {
   return panel.slice(start, end)
 })()
 
+const zoomRow = (() => {
+  const start = panel.indexOf('export function ZoomControls')
+  const end = panel.indexOf('function Glyph', start)
+  assert.ok(start > 0 && end > start, 'the zoom control is where the test expects it')
+  return panel.slice(start, end)
+})()
+
 const toolRow = (() => {
   const start = panel.indexOf('// The tool row:')
   const end = panel.indexOf("// The studio: the tracks take every pixel")
@@ -113,13 +120,17 @@ test('the tool row owns the transport, the zoom and the three ways into the colu
   assert.match(toolRow, /transport\?\.playing \? transport\.pause\(\) : transport\?\.play\?\.\(\)/, '播放 / 暂停')
   assert.match(toolRow, /transport\?\.seek\?\.\(0\)/, '停止 returns to the start')
   assert.match(toolRow, /clockLabel\(contentEnd\)/, 'the clock shows the position against the content end')
-  assert.match(toolRow, /setScale\(\(value\) => Math\.max\(10, value \/ 1\.5\)\)/, 'zoom out')
-  assert.match(toolRow, /setScale\(\(value\) => Math\.min\(600, value \* 1\.5\)\)/, 'zoom in')
-  // The readout is what the person sees, not a unit only a programmer reads:
-  // "40 px/s" became "可见 0:16.7", measured by the timeline itself.
+  assert.match(toolRow, /h\(ZoomControls, \{ setScale, fitAll \}\)/, 'the zoom control is the shared component')
+  // 缩放区与卷帘窗同一套字：显示 缩小 放大 适应，不再印"可见 X 秒"。
+  assert.match(zoomRow, /tr\('显示', 'Show'\)/, 'the zoom row is labelled like the score window')
+  assert.match(zoomRow, /onClick: fitAll/, '适应 fits the whole project')
+  assert.match(zoomRow, /Math\.max\(MIN_SCALE, value \/ 1\.5\)/, 'zoom out shares the lower bound')
+  assert.match(zoomRow, /Math\.min\(MAX_SCALE, value \* 1\.5\)/, 'zoom in shares the upper bound')
+  assert.equal(/可见/.test(zoomRow), false, 'the visible-span readout is gone')
   assert.equal(/px\/s/.test(toolRow), false, 'no pixels-per-second figure in the tool row')
-  assert.match(toolRow, /clockLabel\(visibleSpan\)/, 'the zoom readout prints the visible span as time')
-  assert.match(toolRow, /tr\('可见', 'Visible'\)/, 'and names it in plain language')
+  assert.match(panel, /export function fitScale/, 'fit is a measured formula, not a guess')
+  assert.match(panel, /visibleSpan \* scale/, 'from the visible width the timeline reports')
+  assert.match(panel, /const MIN_SCALE = 0\.01/, 'the floor is low enough for a four-minute song')
   assert.match(panel, /onVisibleSpan: setVisibleSpan/, 'the span comes from the measured timeline')
   assert.match(toolRow, /h\(Slider,/, 'the bus fader still uses the shared slider')
   assert.match(toolRow, /setDockView\('bin'\)/, '素材箱 opens the column')

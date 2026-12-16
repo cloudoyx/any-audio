@@ -865,24 +865,43 @@ try {
     await longPage.waitForTimeout(200)
     await longPage.locator('[data-roll-overlay]').screenshot({ path: join(root, 'test', 'out', 'roll-long-lyrics.png') })
 
-    // 适应 puts the whole song on one screen, and the button then reports the
-    // whole song instead of a number of seconds.
+    // 适应 puts the whole song on one screen.
     await longPage.getByRole('button', { name: '适应', exact: true }).click()
     await longPage.waitForTimeout(150)
     const fitted = await readView(longPage)
     assert.equal(Math.round(fitted.spanSec), 240)
-    assert.equal(await longPage.locator('[data-roll-span]').innerText(), '全曲')
+    assert.equal(await longPage.locator('[data-roll-span]').count(), 0, 'no visible seconds readout')
 
-    // Wheel zoom keeps the second under the pointer in place.
+    // 放大一次，让窗口短于全曲，才好看出普通滚轮的平移。
+    await longPage.getByRole('button', { name: '放大', exact: true }).click()
+    await longPage.waitForTimeout(150)
+
+    // 普通滚轮：横向前后滚动，窗口长度不变。
     const gridBox = await longPage.locator('[data-roll-canvas]').boundingBox()
     await longPage.mouse.move(gridBox.x + gridBox.width * 0.25, gridBox.y + 30)
-    const beforeWheel = await readView(longPage)
+    const beforePan = await readView(longPage)
+    await longPage.mouse.wheel(0, 400)
+    await longPage.waitForTimeout(200)
+    const afterPan = await readView(longPage)
+    assert.ok(Math.abs(afterPan.spanSec - beforePan.spanSec) < 0.05,
+      `plain wheel must not zoom (${beforePan.spanSec} → ${afterPan.spanSec})`)
+    assert.ok(afterPan.fromSec > beforePan.fromSec + 0.5,
+      `plain wheel scrolls forward (${beforePan.fromSec} → ${afterPan.fromSec})`)
+
+    // Shift+滚轮：围着鼠标下的时间点缩放，那一秒停在指针下。
+    await longPage.getByRole('button', { name: '适应', exact: true }).click()
+    await longPage.getByRole('button', { name: '放大', exact: true }).click()
+    await longPage.waitForTimeout(200)
+    await longPage.mouse.move(gridBox.x + gridBox.width * 0.25, gridBox.y + 30)
     await longPage.evaluate(() => { window.__wheel = null })
+    const beforeWheel = await readView(longPage)
+    await longPage.keyboard.down('Shift')
     await longPage.mouse.wheel(0, -600)
+    await longPage.keyboard.up('Shift')
     await longPage.waitForTimeout(200)
     const afterWheel = await readView(longPage)
     const wheel = await longPage.evaluate(() => window.__wheel)
-    assert.ok(afterWheel.spanSec < beforeWheel.spanSec - 20, `wheel up zooms in (${afterWheel.spanSec})`)
+    assert.ok(afterWheel.spanSec < beforeWheel.spanSec - 20, `shift+wheel up zooms in (${afterWheel.spanSec})`)
     // Use the exact x the product received, not the requested 25%: the browser
     // may round a pointer coordinate, and that is not a zoom error.
     const fraction = wheel.x / wheel.width
