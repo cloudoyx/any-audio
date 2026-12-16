@@ -25,6 +25,14 @@ SONORANTS = {"m", "n", "l", "r", "y", "w"}
 MIDI_NAMES = ("C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B")
 LEADING_REST_SEC = 0.15
 GAP_EPS = 1e-3
+# 停顿里的字头位置。字头（清声母）本来要借前一个音符的末尾，好让元音落在
+# 拍点上；但如果中间隔着一段真停顿，字头就会被搬到前一个字的结尾，按停顿
+# 长度隔开，听成"上一个字带了下一个字的声母、下一个字丢了声母"。
+# 够长的停顿改为在末尾单独留一小段给下一个字的字头：字头仍贴着本字发，
+# 又不占本字的时长。太短的停顿装不下字头（会被压没），保持原来的连唱做法。
+ONSET_HOST_MIN = 0.12   # 短于这个长度的停顿不接管字头
+ONSET_HOST_LEN = 0.22   # 接管时给字头的长度（实测清声母 0.14~0.25 秒）
+ONSET_HOST_TAIL = 0.02  # 字头段前面至少留的静音
 # 复合词拆分的最小粒度：两段都要是成词的分量，三个字母起。
 MIN_SPLIT_PART = 3
 MAX_SPLIT_PARTS = 4
@@ -303,6 +311,48 @@ class ScoreConverter:
     def _has_sung(syllables):
         return any(not s["rest"] for s in syllables)
 
+    def _place_hosts(self, syllables):
+        """给停顿后面那个字的清声母安排落脚点。
+
+        只处理字头确实要转移的停顿：英文、浊响音、没有声母的音节一律不碰，
+        模型输入保持原样。连续多个休止（含空词延音）当一整段静音看，字头落在
+        整段末尾，避免末尾那段太短或没有归属时字头被挤回前一个字。
+        段首留白不在这里处理，仍由句首机制负责。
+        """
+        placed, i, sung, total_count = [], 0, False, len(syllables)
+        while i < total_count:
+            syl = syllables[i]
+            if not syl["rest"]:
+                placed.append(syl)
+                sung = True
+                i += 1
+                continue
+            j = i
+            while j < total_count and syllables[j]["rest"]:
+                j += 1
+            run = syllables[i:j]
+            nxt = syllables[j] if j < total_count else None
+            movable = bool(
+                sung and nxt and nxt["onset"]
+                and not all(self.is_sonorant(p) for p in nxt["onset"])
+            )
+            span = round(sum(d for rest in run for _, d in rest["notes"]), 6)
+            if not movable or span < ONSET_HOST_MIN + ONSET_HOST_TAIL:
+                placed.extend(run)
+                i = j
+                continue
+            host = round(min(ONSET_HOST_LEN, span - ONSET_HOST_TAIL), 6)
+            silence = round(span - host, 6)
+            hosted = self._rest(host)
+            hosted["host"] = True
+            if silence > 0:
+                diagnostic = next((r.get("diagnostic") for r in run if r.get("diagnostic")), None)
+                at = next((r.get("at") for r in run if r.get("at") is not None), None)
+                placed.append(self._rest(silence, diagnostic, at))
+            placed.append(hosted)
+            i = j
+        syllables[:] = placed
+
     def _syllables(self, items, reading_at, dropped=None, strict=True):
         """第一遍：拆音节。一个音节 = 一个词，可能跨多个音符（拖腔）。
 
@@ -397,6 +447,9 @@ class ScoreConverter:
         reading_at = self._readings_by_index(items)
         syllables, text, has_latin = self._syllables(items, reading_at, dropped, strict)
 
+        # 停顿末尾给下一个字的清声母留位置（只动确实要转移的地方）。
+        self._place_hosts(syllables)
+
         # 首字的清声母前面补一个短休止，否则它会挤占第一个音符的时长；
         # 浊响音本身带音高，留在本音符开头即可。
         first = next((i for i, s in enumerate(syllables) if not s["rest"]), None)
@@ -412,15 +465,38 @@ class ScoreConverter:
             syllables.insert(first, leading)
 
         # 第二遍：每个词 = 自己的韵母 + 下一个字的清声母（浊响音留在下一个字开头）
+        #
+        # 字头只借给紧挨着的下一个音节。中间隔着够长的停顿时不借，改由那段停顿
+        # 末尾留出的位置（_gap_rests 的 host）唱歌头；否则字头会被搬到上一个字的
+        # 结尾，隔着停顿听起来像串到前一句，本字反而丢了声母。短停顿仍然是跨过去
+        # 借，保持连唱。
+        sung_so_far = False
         for i, syl in enumerate(syllables):
             word = ["SP"] if syl["rest"] else list(syl["onset"]) + list(syl["final"])
+            if syl["rest"]:
+                # 段首留白（预卷 / 调用方给的静音）和句首休止照旧接管首字声母；
+                # 段内普通休止不接管，只有停顿末尾的专用位置可以。
+                may_take = bool(syl.get("leading") or syl.get("host") or not sung_so_far)
+            else:
+                sung_so_far = True
+                may_take = True
+            if not may_take:
+                syl["word"] = word
+                continue
+            target = None
             for nxt in syllables[i + 1:]:
                 if nxt["rest"]:
+                    if syl["rest"] or nxt.get("host"):
+                        break
+                    # 短停顿：维持原来的连唱做法，跨过去借字头。
                     continue
-                if nxt["onset"] and not all(self.is_sonorant(p) for p in nxt["onset"]):
-                    word = word + nxt["onset"]
-                    nxt["onset"] = []
+                target = nxt
                 break
+            if target is not None and target["onset"] and not all(
+                self.is_sonorant(p) for p in target["onset"]
+            ):
+                word = word + target["onset"]
+                target["onset"] = []
             syl["word"] = word
 
         # 第三遍：铺成音符。一个音节跨多个音符时只有第一个带音素，其余标连音。

@@ -47,3 +47,6 @@ jobs:
       # real voicebank and diffsinger_utau, so plain Python is enough here.
       - name: singing engine
         run: python -X utf8 test/singing-score.py
+      # 停顿里的字头归属：连唱、微隙、长停顿、连续休止、句首留白。
+      - name: singing onsets
+        run: python -X utf8 test/singing-onsets.py
