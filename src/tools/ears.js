@@ -19,13 +19,21 @@ import { basename, isAbsolute, join, resolve } from 'node:path'
 import { readConfig } from '../config.js'
 import { EARS_TASKS, runEarsJob } from '../audio/ears-process.js'
 import { earsStatus } from '../audio/ears-install.js'
+import { runCheckup, CheckupError } from '../audio/ears-checkup.js'
 import { earsJobNameOfDir, loadEarsScore, summarizeEarsScore } from '../audio/ears-score-ref.js'
 import { findFfmpeg, finalizeTool, relativeToWorkspace, textRenderer, workspaceRootOf } from './shared.js'
+
+// The three model tasks stay exactly as they were; the check-up is a fourth
+// entry that needs no model at all. Listing it separately keeps the default
+// (all three) unchanged for every existing caller.
+const CHECKUP_TASK = 'checkup'
+const ALL_TASKS = [...EARS_TASKS, CHECKUP_TASK]
 
 const TASK_LABEL = {
   separate: '人声与其余声音分轨',
   transcribe: '听写（带时间）',
   score: '识谱与挂词',
+  checkup: '声音体检',
 }
 const STEP_LABEL = {
   fingerprint: '核验',
@@ -135,15 +143,169 @@ function transcribeSummary(result) {
  * able to name the folder the person can retry in. A retry that does not name a
  * folder is a new task and starts over.
  */
-function jobDirFor(workspaceRoot, source, requested) {
+function jobDirFor(workspaceRoot, source, requested, { suffix = '' } = {}) {
   const value = typeof requested === 'string' ? requested.trim() : ''
   if (value) return isAbsolute(value) ? value : resolve(workspaceRoot, value)
   const stem = basename(source).replace(/\.[^.]+$/, '') || 'job'
-  return join(workspaceRoot, '.anyaudio', 'ears', `${stem}-${Date.now()}`)
+  return join(workspaceRoot, '.anyaudio', 'ears', `${stem}${suffix}-${Date.now()}`)
+}
+
+/**
+ * The bounded half of a check-up: the numbers worth saying out loud and the
+ * eight places worth a re-listen. The per-100 ms series and every finding stay
+ * in the job folder's checkup.json, and `report` points at the readable one.
+ */
+function summarizeCheckup(result) {
+  if (!result) return null
+  const metrics = result.analysis.metrics
+  const longestSilence = [...(metrics.silence ?? [])].sort((left, right) => right.seconds - left.seconds)[0] ?? null
+  return {
+    label: result.analysis.label,
+    origin: result.analysis.origin,
+    timeOrigin: result.analysis.timeOrigin,
+    timeOriginLabel: result.analysis.timeOriginLabel,
+    range: { fromSec: metrics.fromSec, toSec: metrics.toSec },
+    durationSec: metrics.durationSec,
+    loudness: {
+      integratedLufs: metrics.integratedLufs,
+      ungatedLufs: metrics.ungatedLufs,
+      shortTermMaxLufs: metrics.shortTermMaxLufs,
+      shortTermMaxAtSec: metrics.shortTermMaxAtSec,
+    },
+    peaks: {
+      samplePeakDb: metrics.samplePeakDb,
+      samplePeakAtSec: metrics.samplePeakAtSec,
+      truePeakDb: metrics.truePeakDb,
+      truePeakMethod: metrics.truePeakMethod,
+      clipRuns: metrics.clipRunTotal,
+      firstClipAtSec: metrics.clipRuns?.[0]?.startSec ?? null,
+    },
+    rmsDb: metrics.rmsDb,
+    channels: metrics.channels,
+    balance: metrics.balance,
+    silence: {
+      count: metrics.silenceTotal,
+      seconds: Number((metrics.silence ?? []).reduce((sum, run) => sum + run.seconds, 0).toFixed(2)),
+      longest: longestSilence,
+    },
+    transients: (metrics.transients ?? []).slice(0, 6),
+    findings: (result.analysis.findings ?? []).slice(0, 8),
+    project: result.analysis.project
+      ? {
+        id: result.analysis.project.id,
+        name: result.analysis.project.name,
+        modifiedAt: result.analysis.project.modifiedAt,
+        hasDraft: result.analysis.project.hasDraft,
+        soloActive: result.analysis.project.soloActive,
+        selection: result.analysis.project.selection,
+        tracks: result.analysis.project.tracks.map((track) => ({
+          id: track.id, name: track.name, muted: track.muted, solo: track.solo, audible: track.audible,
+        })),
+      }
+      : null,
+    file: result.analysis.file ?? null,
+    comparison: result.comparison
+      ? {
+        otherLabel: result.comparison.otherLabel,
+        comparable: result.comparison.comparable,
+        reason: result.comparison.reason ?? null,
+        overlap: result.comparison.overlap ?? null,
+        differences: result.comparison.differences ?? [],
+        conditions: result.comparison.conditions ?? [],
+        limits: result.comparison.limits ?? [],
+        findings: result.comparison.findings ?? [],
+      }
+      : null,
+    warnings: result.warnings ?? [],
+    report: result.report,
+    data: result.data,
+    outDir: result.outDir,
+    reused: Boolean(result.reused),
+    slice: Boolean(result.slice),
+    seconds: result.seconds,
+  }
 }
 
 function displayPath(workspaceRoot, path) {
   return path ? relativeToWorkspace(workspaceRoot, path) ?? path : undefined
+}
+
+function listArgs(value) {
+  return Array.isArray(value) ? value.map((item) => String(item).trim()).filter(Boolean) : []
+}
+
+function rangeArgs(value) {
+  if (!value || typeof value !== 'object') return null
+  const startSec = Number(value.startSec ?? value.fromSec)
+  const endSec = Number(value.endSec ?? value.toSec)
+  if (!Number.isFinite(startSec) || !Number.isFinite(endSec)) return null
+  return { startSec, endSec }
+}
+
+function compareArgs(value) {
+  if (!value || typeof value !== 'object') return null
+  const input = typeof value.input === 'string' ? value.input.trim() : ''
+  const project = typeof value.project === 'string' ? value.project.trim() : ''
+  if (!input && !project) return null
+  return {
+    ...(input ? { input } : {}),
+    ...(project ? { project } : {}),
+    ...(listArgs(value.tracks).length ? { tracks: listArgs(value.tracks) } : {}),
+    ...(listArgs(value.clips).length ? { clips: listArgs(value.clips) } : {}),
+    ...(rangeArgs(value.range) ? { range: rangeArgs(value.range) } : {}),
+  }
+}
+
+function checkupLines(checkup) {
+  const lines = []
+  const metric = (value, unit = '') => (value === null || value === undefined ? '—' : `${value}${unit}`)
+  const origin = checkup.timeOrigin === 'project' ? '工程秒' : '文件秒'
+  lines.push(`声音体检：${checkup.label}`)
+  lines.push(`分析范围：${checkup.range.fromSec}s – ${checkup.range.toSec}s（${origin}；${checkup.timeOriginLabel}）`)
+  lines.push(`响度：${metric(checkup.loudness.integratedLufs, ' LUFS')}（ITU-R BS.1770-4；最响 100 毫秒 ${metric(checkup.loudness.shortTermMaxLufs, ' LUFS')} @ ${checkup.loudness.shortTermMaxAtSec}s）；RMS 仅作参考 ${metric(checkup.rmsDb, ' dBFS')}`)
+  lines.push(`峰值：采样 ${metric(checkup.peaks.samplePeakDb, ' dBFS')}，真峰值 ${metric(checkup.peaks.truePeakDb, ' dBTP')}（${checkup.peaks.truePeakMethod}）；贴顶 ${checkup.peaks.clipRuns} 处${checkup.peaks.firstClipAtSec !== null ? `（首次 ${checkup.peaks.firstClipAtSec}s）` : ''}`)
+  const channelText = (checkup.channels ?? []).map((channel) => `${channel.name} 峰值 ${channel.peakDb} / RMS ${channel.rmsDb} dBFS`).join('，')
+  if (channelText) lines.push(`声道：${channelText}`)
+  if (checkup.balance) {
+    lines.push(`左右：差 ${checkup.balance.balanceDb} dB（${checkup.balance.silentChannel ? `${checkup.balance.silentChannel} 声道几乎无声` : checkup.balance.louder === 'balanced' ? '基本平衡' : `${checkup.balance.louder} 侧更响`}）；相关系数 ${metric(checkup.balance.correlation)}`)
+  }
+  lines.push(`静音：${checkup.silence.count} 段，合计 ${checkup.silence.seconds} 秒${checkup.silence.longest ? `（最长 ${checkup.silence.longest.startSec}–${checkup.silence.longest.endSec}s）` : ''}；孤立尖峰 ${checkup.transients.length} 处`)
+  if (checkup.project) {
+    const audible = checkup.project.tracks.filter((track) => track.audible).map((track) => track.name)
+    const silent = checkup.project.tracks.filter((track) => !track.audible).map((track) => track.name)
+    lines.push(`工程：${checkup.project.name}（${checkup.project.id}），已保存版本修改于 ${checkup.project.modifiedAt}`)
+    lines.push(`参与渲染：${audible.join('、') || '无'}${silent.length ? `；未参与：${silent.join('、')}` : ''}`)
+    if (checkup.project.selection.explicitClips) lines.push(`片段起点：工程 ${checkup.project.selection.clipStartSec}s`)
+  } else if (checkup.file) {
+    lines.push(`文件：${checkup.file.name}，${checkup.file.sampleRate ?? '—'} Hz，${checkup.file.channels ?? '—'} 声道${checkup.file.downmixed ? '（已下混立体声）' : ''}`)
+  }
+  if (checkup.findings.length) {
+    lines.push(checkup.reused ? '疑点（沿用已存下的体检）：' : '疑点（可直接复听）：')
+    for (const finding of checkup.findings.slice(0, 6)) {
+      const replay = finding.replay ? `（复听 ${finding.replay.fromSec}–${finding.replay.toSec}s）` : ''
+      lines.push(`- ${finding.atSec}s ${finding.fact}${replay}`)
+      if (finding.doubt) lines.push(`  疑点：${finding.doubt}`)
+    }
+  } else {
+    lines.push('没有发现需要复听的问题；这只是"没测到已知异常"。')
+  }
+  if (checkup.comparison) {
+    const comparison = checkup.comparison
+    if (!comparison.comparable) {
+      lines.push(`版本对照：无法对照（${comparison.reason}）`)
+    } else {
+      lines.push(`版本对照：与 ${comparison.otherLabel} 比 ${comparison.overlap.fromSec}–${comparison.overlap.toSec}s`)
+      for (const difference of comparison.differences.slice(0, 6)) {
+        if (difference.delta === null || difference.delta === undefined) continue
+        lines.push(`- ${difference.name}：${difference.a}${difference.unit} → ${difference.b}${difference.unit}（${difference.delta > 0 ? '+' : ''}${difference.delta}）`)
+      }
+      const mismatched = comparison.conditions.filter((condition) => !condition.same)
+      if (mismatched.length) lines.push(`可比条件不一致：${mismatched.map((condition) => condition.condition).join('、')}`)
+    }
+  }
+  for (const warning of checkup.warnings ?? []) lines.push(`注意：${warning}`)
+  if (checkup.report) lines.push(`完整报告：${checkup.report}${checkup.data ? `（明细 ${checkup.data}）` : ''}`)
+  return lines
 }
 
 function timingLine(timings) {
@@ -225,23 +387,68 @@ function failureMessage({ error, status, outDir, workspaceRoot, separated, vocal
 export const earsToolDefinition = finalizeTool({
   name: 'anyaudio_ears',
   description:
-    'Analyse local audio. Choose tasks independently or combine them in order: separate (vocal and backing stems), transcribe (timed words), score (vocal notes with lyrics, phrase boundaries and alignment flags). Results are local files and timing data. No project or voicebank is required. ' +
+    'Analyse local audio. Choose tasks independently or combine them in order: separate (vocal and backing stems), transcribe (timed words), score (vocal notes with lyrics, phrase boundaries and alignment flags), checkup (levels, loudness, clipping, silence, spikes, channels, plus an A/B comparison). Results are local files and timing data. No project or voicebank is required. ' +
     'For a vocal score from a mixed song run all three. For a dry vocal use transcribe + score. For dialogue or timed words use transcribe only. For stems alone use separate. ' +
+    'checkup is the only task that takes a saved project: pass project:"<id>" with optional tracks, clips, range (seconds) and compareWith (a second file or project) to hear the committed arrangement, a single clip, or just 34–36 s. It renders the saved project.json, so trims, offsets, speed, effects, mute and solo are included; an unsaved draft is reported, never substituted. It needs no model and never edits the project. Loudness is LUFS (ITU-R BS.1770-4), reported apart from RMS; every doubt comes with a time to re-listen. ' +
     'Use language:"zh" for Chinese or "en" for English, "auto" if unknown. Chinese is read by FunASR and English by Whisper Medium. A leftover Whisper small is a compatibility fallback. The result identifies the engine that actually read the words. The upgrade hint applies only when the old small ran. ' +
-    'Default workspace jobs return product paths and, for a score, earsJob and a compact handoff with note ranges, unmatched words and warnings. The reference is accepted by anyaudio_sing. Check analysis for the actual signal used. To retry the same input pass retry.outDir as outDir. Missing components are named under Settings → AnyAudio → 耳朵. Never download models yourself.',
+    'Default workspace jobs return product paths and, for a score, earsJob and a compact handoff with note ranges, unmatched words and warnings. The reference is accepted by anyaudio_sing. Check analysis for the actual signal used. To retry the same input pass retry.outDir as outDir; for a follow-up about a narrower range, pass that outDir too and the stored check-up answers without rendering again. Missing components are named under Settings → AnyAudio → 耳朵. Never download models yourself.',
   parameters: {
     type: 'object',
     properties: {
       input: {
         type: 'string',
-        description: 'Local audio to listen to: absolute path, or a path relative to the workspace.',
+        description: 'Local audio to listen to: absolute path, or a path relative to the workspace. Not needed for a project check-up.',
+      },
+      project: {
+        type: 'string',
+        description:
+          'Saved project id for a check-up (from anyaudio_project read). Analyses the committed project.json by rendering it, '
+          + 'so clip trims, offsets, speed/pitch effects, chains, mute and solo apply. Only the checkup task accepts a project.',
+      },
+      tracks: {
+        type: 'array',
+        items: { type: 'string' },
+        description: 'Project tracks to include (ids or names). Omit for the whole mix. A muted track stays muted; a solo track still wins.',
+      },
+      clips: {
+        type: 'array',
+        items: { type: 'string' },
+        description: 'Project clips to analyse on their own (ids). The clip keeps its gain, fades, effects and place in project time.',
+      },
+      range: {
+        type: 'object',
+        description:
+          'Only listen to part of it: {"startSec":34,"endSec":36}. Times are project seconds for a project and file seconds for a file; '
+          + 'the answer states which origin was used.',
+        properties: {
+          startSec: { type: 'number' },
+          endSec: { type: 'number' },
+        },
+        required: ['startSec', 'endSec'],
+      },
+      compareWith: {
+        type: 'object',
+        description:
+          'A second version to compare against the input/project: another file or another saved project, with its own optional range. '
+          + 'Both sides are measured with the same settings and only the overlapping time range is compared.',
+        properties: {
+          input: { type: 'string' },
+          project: { type: 'string' },
+          tracks: { type: 'array', items: { type: 'string' } },
+          clips: { type: 'array', items: { type: 'string' } },
+          range: {
+            type: 'object',
+            properties: { startSec: { type: 'number' }, endSec: { type: 'number' } },
+          },
+        },
       },
       tasks: {
         type: 'array',
-        items: { type: 'string', enum: EARS_TASKS },
+        items: { type: 'string', enum: ALL_TASKS },
         description:
-          'Default: all three in order. For a mixed song select separate alone for stems or all three for a vocal score. ' +
-          'A dry vocal needs transcribe + score. Dialogue needs transcribe only. Selecting score alone runs transcription as needed.',
+          'Default: the three model tasks in order. For a mixed song select separate alone for stems or all three for a vocal score. '
+          + 'A dry vocal needs transcribe + score. Dialogue needs transcribe only. Selecting score alone runs transcription as needed. '
+          + 'checkup measures levels without any model and may be combined with the others when the input is a file.',
       },
       language: {
         type: 'string',
@@ -270,7 +477,7 @@ export const earsToolDefinition = finalizeTool({
           'This is also how to confirm which vocal the score came from; a retry that omits it starts a new job.',
       },
     },
-    required: ['input'],
+    required: [],
   },
   output: {
     schema: {
@@ -353,6 +560,14 @@ export const earsToolDefinition = finalizeTool({
           ],
         },
         timings: { type: 'object', additionalProperties: true, description: 'Seconds per stage plus the total.' },
+        checkup: {
+          oneOf: [{ type: 'object', additionalProperties: true }, { type: 'null' }],
+          description:
+            'Sound check-up: what was analysed (saved project, clip, tracks, range, time origin), loudness in LUFS with RMS kept separate, '
+            + 'peaks and suspected clipping, silence runs, isolated spikes, channel balance, findings that each carry a time to re-listen, '
+            + 'an optional A/B comparison over the overlapping range, and the paths of the full local report (checkup.md / checkup.json). '
+            + 'reused:true means the answer came from an earlier stored measurement instead of a new render.',
+        },
         reuse: { oneOf: [{ type: 'object', additionalProperties: true }, { type: 'null' }], description: 'What was reused: the separation and/or the transcript.' },
         retry: {
           type: 'object',
@@ -369,6 +584,7 @@ export const earsToolDefinition = finalizeTool({
     },
     render: textRenderer((args, value) => {
       const lines = []
+      if (value.checkup) lines.push(...checkupLines(value.checkup))
       if (value.analysis) {
         const how = value.analysis.reused ? '（复用已有分轨）' : value.analysis.kind === 'vocal' ? '（本次分离）' : ''
         lines.push(`分析来源：${value.analysis.label}${how}`)
@@ -422,16 +638,27 @@ export const earsToolDefinition = finalizeTool({
     // input resolves anyway.
     const workspaceRoot = (await workspaceRootOf(exec)) ?? process.cwd()
     const input = typeof args.input === 'string' ? args.input.trim() : ''
-    if (!input) throw new Error('anyaudio_ears needs "input": a local audio file path')
-    const sourcePath = isAbsolute(input) ? input : resolve(workspaceRoot, input)
-    // The folder is decided here so a failure can name the folder to retry in.
-    const jobDir = jobDirFor(workspaceRoot, sourcePath, args.outDir)
+    const projectRef = typeof args.project === 'string' ? args.project.trim() : ''
+    if (!input && !projectRef) {
+      throw new Error('anyaudio_ears 需要 input（本地音频文件路径）或 project（已保存工程 id）之一。')
+    }
+    const sourcePath = input ? (isAbsolute(input) ? input : resolve(workspaceRoot, input)) : ''
 
-    const tasks = Array.isArray(args.tasks) && args.tasks.length
-      ? args.tasks.filter((task) => EARS_TASKS.includes(task))
+    const requested = Array.isArray(args.tasks) && args.tasks.length
+      ? args.tasks.filter((task) => ALL_TASKS.includes(task))
       : [...EARS_TASKS]
-    if (tasks.length === 0) {
-      throw new Error(`anyaudio_ears: "tasks" must contain at least one of ${EARS_TASKS.join(', ')}`)
+    if (requested.length === 0) {
+      throw new Error(`anyaudio_ears: "tasks" 需要一个以上：${ALL_TASKS.join(', ')}`)
+    }
+    const wantsCheckup = requested.includes(CHECKUP_TASK)
+    const tasks = requested.filter((task) => EARS_TASKS.includes(task))
+    if (projectRef && tasks.length) {
+      throw new Error(
+        '工程只能做体检：带 project 时 tasks 只能是 ["checkup"]。分轨、听写、识谱需要具体音频，请用 input 指定素材文件。',
+      )
+    }
+    if (!input && tasks.length) {
+      throw new Error('anyaudio_ears 需要 input（本地音频文件路径）才能分轨、听写或识谱。')
     }
     // A score needs words. Asking for a score without a transcript would fail
     // later with a confusing message, so transcription is pulled in here and
@@ -445,6 +672,57 @@ export const earsToolDefinition = finalizeTool({
     const language = args.language ?? config.ears?.language ?? 'auto'
     const status = await earsStatus()
     const ffmpeg = findFfmpeg()
+
+    const checkupOnly = wantsCheckup && sortedTasks.length === 0
+    // The folder is decided here so a failure can name the folder to retry in.
+    const jobDir = jobDirFor(workspaceRoot, sourcePath || projectRef, args.outDir, { suffix: checkupOnly ? '-check' : '' })
+
+    let checkup = null
+    if (wantsCheckup) {
+      try {
+        checkup = await runCheckup({
+          workspaceRoot,
+          input: sourcePath,
+          project: projectRef || undefined,
+          compareWith: compareArgs(args.compareWith),
+          range: rangeArgs(args.range),
+          tracks: listArgs(args.tracks),
+          clips: listArgs(args.clips),
+          ffmpeg,
+          jobDir,
+          // A follow-up naming the same folder may be answered from the stored
+          // measurement instead of rendering the project again.
+          reuseDir: checkupOnly && args.outDir ? jobDir : null,
+        })
+      } catch (error) {
+        if (error?.name === 'CheckupError') {
+          const failure = new Error(error.message)
+          failure.code = error.code
+          throw failure
+        }
+        throw error
+      }
+    }
+
+    if (checkupOnly) {
+      const shown = (path) => displayPath(workspaceRoot, path)
+      return {
+        ok: true,
+        project: projectRef || null,
+        input: sourcePath ? relativeToWorkspace(workspaceRoot, sourcePath) : undefined,
+        outDir: shown(checkup.outDir),
+        tasks: [CHECKUP_TASK],
+        seconds: checkup.seconds,
+        checkup: summarizeCheckup(checkup),
+        warnings: checkup.warnings ?? [],
+        retry: {
+          outDir: shown(checkup.outDir),
+          separated: false,
+          note: '追问更小的区间：把 outDir 原样传回并带 range，已存下的体检结果会直接回答，不重新渲染。',
+        },
+        workspaceRoot,
+      }
+    }
 
     let result
     try {
@@ -577,6 +855,7 @@ export const earsToolDefinition = finalizeTool({
       handoff,
       warnings,
       analysis,
+      checkup: summarizeCheckup(checkup),
       timings: result.timings,
       reuse: result.reuse,
       retry,

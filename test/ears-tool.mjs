@@ -65,8 +65,14 @@ function fakeResult(extra = {}) {
 
 await step('the schema asks only for what is needed and names the tasks', () => {
   assert.equal(schema.type, 'object')
-  assert.deepEqual(schema.required, ['input'])
-  assert.deepEqual(schema.properties.tasks.items.enum, EARS_TASKS)
+  // 0.7.3 added the model-free check-up, which can take a saved project instead
+  // of a file, so neither is required by the schema alone; the tool refuses a
+  // call that names neither.
+  assert.deepEqual(schema.required, [])
+  assert.deepEqual(schema.properties.tasks.items.enum, [...EARS_TASKS, 'checkup'])
+  assert.ok(schema.properties.project, 'a saved project can be the target of a check-up')
+  assert.ok(schema.properties.range, 'a time range can narrow the analysis')
+  assert.ok(schema.properties.compareWith, 'a second version can be compared')
   assert.ok(schema.properties.language.enum.includes('auto'), 'language can be detected')
   assert.ok(/anyaudio_sing/.test(definition.description), 'the description says where the notes go')
   // d64d589 moved the long guidance into the skill; the description now states
