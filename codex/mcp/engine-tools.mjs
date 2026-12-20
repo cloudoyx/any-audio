@@ -117,16 +117,21 @@ export function engineTools() {
         }
       }
 
-      // 耳朵只在整个环境都没装时挡一下：基础环境在、只差某一项时，工具自己会
-      // 点名这次任务缺哪一项，比这一层猜得准。
+      // 耳朵只在这个调用真的要模型时才挡：体检不需要任何环境，挡了就等于把
+      // 能做的事实测量也说成"没装"。基础环境在、只差某一项时，工具自己会点名
+      // 这次任务缺哪一项，比这一层猜得准。
       if (definition.name === 'anyaudio_ears') {
-        const ready = await readiness();
-        const ears = ready.items.ears;
-        if (ears?.state === 'missing') {
+        const requestedTasks = Array.isArray(args?.tasks) && args.tasks.length
+          ? args.tasks
+          : ['separate', 'transcribe', 'score'];
+        const needsModels = requestedTasks.some((task) => task !== 'checkup');
+        const ready = needsModels ? await readiness() : null;
+        const ears = ready?.items?.ears;
+        if (needsModels && ears?.state === 'missing') {
           return {
             ok: false,
             code: 'ears_missing_environment',
-            message: '耳朵的运行环境还没装，分轨、听写、识谱都还做不了。',
+            message: '耳朵的运行环境还没装，分轨、听写、识谱都还做不了。体检不需要它：用 tasks:["checkup"] 可以测量已保存的工程。',
             missing: ears.missing,
             next: NEXT,
             settingsUrl: await settingsLink(root),

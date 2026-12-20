@@ -449,8 +449,16 @@ export async function decodeSource(described, { workspaceRoot, range = null, scr
       // Every track silenced (muted, or excluded by another track's solo) is a
       // real answer to "listen to this", not a failure: measure the silence and
       // say why it is silent.
-      if (/no audible clips/i.test(error.message)) {
-        const durationSec = contentEndSec(project)
+      // Every track silenced (muted, or excluded by another track's solo) is a
+      // real answer to "listen to this", not a failure: measure the silence and
+      // say why it is silent.
+      if (/project is empty/i.test(error.message)) {
+        throw new CheckupError(
+          '这个工程的时间轴上还没有片段，没有声音可以体检。先把素材放到轨道上，或直接指定素材文件（input）。',
+          { code: 'EMPTY_PROJECT' },
+        )
+      }
+      if (/no audible clips/i.test(error.message)) {        const durationSec = contentEndSec(project)
         const frames = Math.max(1, Math.round(durationSec * project.sampleRate))
         const clamped = clampRange(range, durationSec, { originLabel: '这个工程的已保存版本' })
         return {

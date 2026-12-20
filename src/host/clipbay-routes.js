@@ -38,12 +38,14 @@ import {
 import { importGeneratedMaterial } from '../project/import.js'
 import { earsStatus } from '../audio/ears-install.js'
 import { loadEarsScore } from '../audio/ears-score-ref.js'
-import { earsToolDefinition } from '../tools/ears.js'
+import { runCheckup } from '../audio/ears-checkup.js'
+import { summarizeCheckup, earsToolDefinition } from '../tools/ears.js'
+import { isToolEnabled, readToolSwitches } from '../tools/switches.js'
 import { exportProject } from '../project/render.js'
 import { exportProjectMidi } from '../audio/midi-export.js'
 import { exportProjectRpp } from '../project/rpp-export.js'
 import { deleteDraft, listProjects, projectExists, readDraft, readMaterialIndex, readProject, saveProject, writeDraft } from '../project/store.js'
-import { outputDir } from '../tools/shared.js'
+import { findFfmpeg, outputDir } from '../tools/shared.js'
 import { describeError, json, readJsonBody, serveFile } from './http.js'
 
 /** Host service keys for the workspace registry, newest first (matches mnemon / agent-teams). */
@@ -808,6 +810,51 @@ async function handle(req, res, { url, method, path, ctx }) {
     throw new RouteError(405, 'method not allowed')
   }
 
+  if (path === '/clipbay/ears/checkup') {
+    // 耳朵体检 from the editing surface. It reads the saved project (the renderer
+    // is the only honest reader of trims, offsets, speed and chains), writes its
+    // report under the ears job folder, and never touches project.json.
+    if (method !== 'POST') throw new RouteError(405, 'method not allowed')
+    const root = workspaceRootOf(ctx, url)
+    const projectId = projectIdOf(url, 'project')
+    await requireProject(root, projectId)
+    // The switch is the person's: a tool turned off must not be reachable from
+    // the UI either.
+    if (!isToolEnabled(readToolSwitches(), 'ears')) {
+      throw new RouteError(409, '耳朵在「设置 → 高级 → 工具开关」里被关掉了。打开后再试；这里不会绕过开关。')
+    }
+    const body = await readJsonBody(req)
+    const tracks = Array.isArray(body?.tracks) ? body.tracks.map((value) => String(value)) : []
+    const clips = Array.isArray(body?.clips) ? body.clips.map((value) => String(value)) : []
+    const range = body?.range && typeof body.range === 'object'
+      ? { startSec: Number(body.range.startSec), endSec: Number(body.range.endSec) }
+      : null
+    let compareWith = null
+    const compareMaterialId = typeof body?.compareMaterial === 'string' ? body.compareMaterial.trim() : ''
+    if (compareMaterialId) {
+      const material = await materialFor(root, projectId, compareMaterialId)
+      compareWith = {
+        input: await materialPath(root, projectId, compareMaterialId),
+        label: material.label || material.file || compareMaterialId,
+      }
+    }
+    try {
+      const result = await withRenderQueue(`ears-checkup:${projectId}`, () => runCheckup({
+        workspaceRoot: root,
+        project: projectId,
+        tracks,
+        clips,
+        range,
+        compareWith,
+        ffmpeg: findFfmpeg(),
+      }))
+      return json(res, 200, { ok: true, checkup: summarizeCheckup(result) })
+    } catch (error) {
+      if (error?.name === 'CheckupError') throw new RouteError(400, error.message)
+      throw error
+    }
+  }
+
   if (path === '/clipbay/media') {
     if (method !== 'GET') throw new RouteError(405, 'method not allowed')
     const root = workspaceRootOf(ctx, url)
@@ -962,7 +1009,7 @@ export function needsClientHeader(path) {
     path === '/clipbay/rpp' || path === '/clipbay/material' || path === '/clipbay/score' ||
     path === '/clipbay/score/import' || path === '/clipbay/score/render' ||
     path === '/clipbay/score/apply' || path === '/clipbay/score/draft' ||
-    path === '/clipbay/score/recognize'
+    path === '/clipbay/score/recognize' || path === '/clipbay/ears/checkup'
 }
 
 /**

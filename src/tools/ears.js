@@ -155,8 +155,7 @@ function jobDirFor(workspaceRoot, source, requested, { suffix = '' } = {}) {
  * eight places worth a re-listen. The per-100 ms series and every finding stay
  * in the job folder's checkup.json, and `report` points at the readable one.
  */
-function summarizeCheckup(result) {
-  if (!result) return null
+export function summarizeCheckup(result) {  if (!result) return null
   const metrics = result.analysis.metrics
   const longestSilence = [...(metrics.silence ?? [])].sort((left, right) => right.seconds - left.seconds)[0] ?? null
   return {

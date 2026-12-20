@@ -1552,6 +1552,7 @@ function EarsTab({ state, reload, notify }) {
             ? h('div', { style: S.desc }, t('这台机器上还留着旧的 Whisper small（兼容用）：能出词，但它不是达标配置——中文应为 FunASR，英文应为 Whisper Medium。'))
             : null,
           status.paths?.root ? h('div', { style: S.mono }, t('存放位置：{0}', status.paths.root)) : null,
+          h('div', { style: S.desc }, t('声音体检不需要任何模型：装好插件就能对已保存工程做响度、峰值、静音、尖峰和声道检查，并在剪辑台标题栏点「体检」。分轨、听写、识谱才需要下面这些组件。')),
           freeGb ? h('div', { style: S.desc }, t('该磁盘可用约 {0} GB', freeGb)) : null,
           status.base?.runtimeInstalled && !status.base?.depsReady
             ? h('div', { style: S.desc }, t('运行环境在，但依赖没装完：请重新安装「耳朵基础环境」。'))

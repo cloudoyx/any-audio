@@ -415,6 +415,25 @@ await step('the stored report is a complete local file that can be read later', 
   assert.ok(Array.isArray(data.analysis.metrics.series.blockEnergy) && data.analysis.metrics.series.blockEnergy.length > 0)
 })
 
+await step('a speed effect is applied, and the report shows the played-through tail', async () => {
+  const plain = await makeProject({ items: [{ startSec: 0, inSec: 0, outSec: 2, gainDb: 0 }], sourceSeconds: 4 })
+  const plainResult = await runCheckup({ workspaceRoot, project: plain.project.id, ffmpeg, jobDir: join(workspaceRoot, 'job-speed-a') })
+  const fast = await makeProject({
+    items: [{ startSec: 0, inSec: 0, outSec: 2, gainDb: 0, fx: [{ type: 'pitch', rate: 2, pitchSemitones: 0, preservePitch: false }] }],
+    sourceSeconds: 4,
+  })
+  const fastResult = await runCheckup({ workspaceRoot, project: fast.project.id, ffmpeg, jobDir: join(workspaceRoot, 'job-speed-b') })
+  assert.ok(Math.abs(plainResult.analysis.metrics.toSec - 2) < 0.01)
+  // A varispeed clip keeps its slot on the timeline (the renderer preserves the
+  // clip length), so the same two seconds now hold one second of sound followed
+  // by one second of silence — and the report shows that, rather than pretending
+  // the clip got shorter.
+  assert.ok(Math.abs(fastResult.analysis.metrics.toSec - 2) < 0.05, `the slot is still 2s: ${fastResult.analysis.metrics.toSec}`)
+  const trailing = fastResult.analysis.metrics.silence.find((run) => run.startSec > 0.8)
+  assert.ok(trailing, `the played-through part is followed by silence: ${JSON.stringify(fastResult.analysis.metrics.silence)}`)
+  assert.ok(plainResult.analysis.metrics.silence.length === 0, 'without the effect there is no silent tail')
+})
+
 await step('the tool keeps the three old tasks unchanged and adds checkup', async () => {
   const schema = earsToolDefinition.parameters
   assert.deepEqual(schema.properties.tasks.items.enum, ['separate', 'transcribe', 'score', 'checkup'])
@@ -452,3 +471,4 @@ await step('the tool keeps the three old tasks unchanged and adds checkup', asyn
 await rm(workspaceRoot, { recursive: true, force: true }).catch(() => {})
 console.log(`\n${passed} passed, ${failed} failed`)
 process.exit(failed ? 1 : 0)
+
