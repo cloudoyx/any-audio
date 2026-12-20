@@ -434,8 +434,12 @@ function sincWeight(distance) {
  * `thresholdDb` is the only interpretation knob: digital zeros and a quiet room
  * both count as silence here, and the report states the threshold instead of
  * calling the second one "nothing".
+ *
+ * The bridge between two quiet stretches is deliberately tiny: it exists so a
+ * single stray frame does not split one silence in two. Anything longer is real
+ * sound — a 200 ms burst inside silence must not disappear into it.
  */
-export function findSilenceRuns(peaks, { thresholdDb = -60, minSec = 0.5, mergeGapSec = 0.25, frameSec = FRAME_SEC } = {}) {
+export function findSilenceRuns(peaks, { thresholdDb = -60, minSec = 0.5, mergeGapSec = 0.03, frameSec = FRAME_SEC } = {}) {
   const threshold = Math.pow(10, thresholdDb / 20)
   const runs = []
   let current = null

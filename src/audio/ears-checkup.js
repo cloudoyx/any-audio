@@ -21,7 +21,7 @@
  */
 import { createHash } from 'node:crypto'
 import { closeSync, existsSync, openSync, readSync, statSync as statSyncNative } from 'node:fs'
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { basename, dirname, extname, isAbsolute, join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import { parseWav } from './wav.js'
@@ -459,7 +459,12 @@ export async function describeSource({
         materials,
       },
       parts: selection,
-      totalDurationSec: null,
+      // Known without rendering, so an impossible range is refused before the
+      // expensive step and before any stored answer is considered.
+      totalDurationSec: (() => {
+        const end = contentEndSec(project)
+        return end > 0 ? round(end, 3) : null
+      })(),
     }
   }
 
@@ -521,16 +526,14 @@ export async function decodeSource(described, { workspaceRoot, range = null, scr
       // Every track silenced (muted, or excluded by another track's solo) is a
       // real answer to "listen to this", not a failure: measure the silence and
       // say why it is silent.
-      // Every track silenced (muted, or excluded by another track's solo) is a
-      // real answer to "listen to this", not a failure: measure the silence and
-      // say why it is silent.
       if (/project is empty/i.test(error.message)) {
         throw new CheckupError(
           '这个工程的时间轴上还没有片段，没有声音可以体检。先把素材放到轨道上，或直接指定素材文件（input）。',
           { code: 'EMPTY_PROJECT' },
         )
       }
-      if (/no audible clips/i.test(error.message)) {        const durationSec = contentEndSec(project)
+      if (/no audible clips/i.test(error.message)) {
+        const durationSec = contentEndSec(project)
         const frames = Math.max(1, Math.round(durationSec * project.sampleRate))
         const clamped = clampRange(range, durationSec, { originLabel: '这个工程的已保存版本' })
         return {
@@ -539,6 +542,9 @@ export async function decodeSource(described, { workspaceRoot, range = null, scr
           durationSec,
           range: clamped,
           totalDurationSec: durationSec,
+          // A rendered project always starts at project 0, so the buffer's first
+          // sample is project 0 and every time in it is already project time.
+          bufferStartSec: 0,
           mutedOut: true,
           rendered: { clipCount: 0, trackCount: derived.tracks.length, appliedGainDb: 0, peakDb: null },
         }
@@ -552,6 +558,7 @@ export async function decodeSource(described, { workspaceRoot, range = null, scr
       durationSec: rendered.durationSec,
       range: clamped,
       totalDurationSec: rendered.durationSec,
+      bufferStartSec: 0,
       rendered: {
         clipCount: rendered.clipCount,
         trackCount: rendered.trackCount,
@@ -585,6 +592,9 @@ export async function decodeSource(described, { workspaceRoot, range = null, scr
       durationSec: decoded.frames / decoded.sampleRate,
       range: clamped,
       totalDurationSec: decoded.totalDurationSec,
+      // The window read starts at `fromSec`, so the buffer's first sample is at
+      // that file time. Measuring has to know this or it would skip the window.
+      bufferStartSec: clamped.fromSec,
       file: {
         sampleRate: decoded.sampleRate,
         channels: decoded.channels.length,
@@ -612,6 +622,7 @@ export async function decodeSource(described, { workspaceRoot, range = null, scr
     durationSec,
     range: { ...clamped, toSec: round(clamped.fromSec + durationSec, 3) },
     totalDurationSec: knownDuration ?? (truncated ? null : round(clamped.fromSec + durationSec, 3)),
+    bufferStartSec: clamped.fromSec,
     file: {
       sampleRate: decoded.sampleRate,
       channels: decoded.channels.length,
@@ -636,18 +647,27 @@ function downmixToStereo(channels) {
 /** Measure a decoded signal over its range and turn the numbers into findings. */
 export function analyzeSignal(described, decoded) {
   const { fromSec, toSec } = decoded.range
-  const measured = measureChannels(decoded.channels, decoded.sampleRate, { fromSec, toSec })
+  // `fromSec` is in the source's own time; the buffer may start later than 0
+  // (a decoded window), so the measurement window is taken relative to it while
+  // every reported time stays in source time.
+  const bufferStartSec = decoded.bufferStartSec ?? 0
+  const bufferEndSec = bufferStartSec + (decoded.channels[0]?.length ?? 0) / decoded.sampleRate
+  const relFrom = Math.max(0, fromSec - bufferStartSec)
+  const relTo = Math.max(relFrom, Math.min(bufferEndSec - bufferStartSec, toSec - bufferStartSec))
+  const measured = measureChannels(decoded.channels, decoded.sampleRate, { fromSec: relFrom, toSec: relTo })
   const truePeak = estimateTruePeak(decoded.channels, decoded.sampleRate, { samplePeak: measured.samplePeak })
+  const winFrom = round(bufferStartSec + relFrom, 3)
+  const winTo = round(bufferStartSec + relTo, 3)
   const silence = findSilenceRuns(measured.envelope, { thresholdDb: -60, minSec: 0.5 })
-    .map((run) => ({ ...run, startSec: round(run.startSec + fromSec, 2), endSec: round(run.endSec + fromSec, 2) }))
+    .map((run) => ({ ...run, startSec: round(run.startSec + winFrom, 2), endSec: round(run.endSec + winFrom, 2) }))
   const transients = findTransients(measured.envelope)
-    .map((item) => ({ ...item, atSec: round(item.atSec + fromSec, 3) }))
+    .map((item) => ({ ...item, atSec: round(item.atSec + winFrom, 3) }))
   const balance = describeChannels(measured)
   const channelPowers = (measured.channels ?? []).map((channel) => Math.pow(10, (channel.rmsDb ?? -120) / 10))
   const metrics = {
-    fromSec: round(fromSec, 3),
-    toSec: round(toSec, 3),
-    durationSec: measured.durationSec,
+    fromSec: winFrom,
+    toSec: winTo,
+    durationSec: round(winTo - winFrom, 3),
     sampleRate: measured.sampleRate,
     channelCount: measured.channelCount,
     integratedLufs: measured.integratedLufs,
@@ -656,9 +676,9 @@ export function analyzeSignal(described, decoded) {
     blocks: measured.blocks,
     blocksKept: measured.blocksKept,
     shortTermMaxLufs: measured.shortTermMaxLufs,
-    shortTermMaxAtSec: round((measured.shortTermMaxAtSec ?? 0) + fromSec, 2),
+    shortTermMaxAtSec: round((measured.shortTermMaxAtSec ?? 0) + winFrom, 2),
     samplePeakDb: measured.samplePeakDb,
-    samplePeakAtSec: round((measured.samplePeakAtSec ?? 0) + fromSec, 3),
+    samplePeakAtSec: round((measured.samplePeakAtSec ?? 0) + winFrom, 3),
     truePeakDb: truePeak.truePeakDb,
     truePeakMethod: truePeak.method,
     rmsDb: channelPowers.length
@@ -666,17 +686,17 @@ export function analyzeSignal(described, decoded) {
       : null,
     channels: (measured.channels ?? []).map((channel) => ({
       ...channel,
-      peakAtSec: round((channel.peakAtSec ?? 0) + fromSec, 3),
+      peakAtSec: round((channel.peakAtSec ?? 0) + winFrom, 3),
     })),
     balance,
-    clipRuns: measured.clipRuns.slice(0, 40).map((run) => ({ ...run, startSec: round(run.startSec + fromSec, 3) })),
+    clipRuns: measured.clipRuns.slice(0, 40).map((run) => ({ ...run, startSec: round(run.startSec + winFrom, 3) })),
     clipRunTotal: measured.clipRuns.length,
     silence: silence.slice(0, 40),
     silenceTotal: silence.length,
     transients,
     series: {
       hopSec: measured.hopSec,
-      fromSec: round(fromSec, 3),
+      fromSec: winFrom,
       momentaryLufs: measured.momentaryLufs,
       channelRmsDb: measured.channelRmsDb,
       blockEnergy: measured.blockEnergy,
@@ -805,46 +825,15 @@ function findingsFor(described, metrics, { mutedOut = false } = {}) {
   return findings
 }
 
-function comparableRange(main, other) {
-  const from = Math.max(main.metrics.fromSec, other.metrics.fromSec)
-  const to = Math.min(main.metrics.toSec, other.metrics.toSec)
-  if (to - from < MIN_RANGE_SEC) return null
-  return { fromSec: round(from, 3), toSec: round(to, 3) }
-}
-
-/** Loudness over a stored block range, re-gated exactly as the first pass was. */
-export function loudnessOfBlocks(blockEnergy) {
-  const use = (blockEnergy ?? []).filter((energy) => energy > 0)
-  if (!use.length) return null
-  const absolute = use.filter((energy) => -0.691 + 10 * Math.log10(energy) > -70)
-  if (!absolute.length) return null
-  const mean = absolute.reduce((sum, energy) => sum + energy, 0) / absolute.length
-  const gate = -0.691 + 10 * Math.log10(mean) - 10
-  const kept = absolute.filter((energy) => -0.691 + 10 * Math.log10(energy) > gate)
-  if (!kept.length) return null
-  return round(-0.691 + 10 * Math.log10(kept.reduce((sum, energy) => sum + energy, 0) / kept.length), 1)
-}
-
 /**
- * Compare two measured signals.
+ * Compare two responses measured over the same window.
  *
- * The comparison only covers the overlap and says which conditions did not
- * match. A loudness difference between two versions is a fact; whether it is a
- * problem is not this function's call.
+ * Both sides arrive already measured on equal-length windows starting at each
+ * side's own window start; this function never touches a whole-range number.
+ * A loudness difference between two versions is a fact; whether it is a problem
+ * is not this function's call.
  */
-export function compareSignals(main, other) {
-  const overlap = comparableRange(main, other)
-  if (!overlap) {
-    return {
-      comparable: false,
-      reason: '两个版本没有重叠的时间范围，无法对照；可分别看各自的报告。',
-      overlap: null,
-      differences: [],
-      conditions: [],
-      limits: ['时间范围不重叠。'],
-      findings: [],
-    }
-  }
+export function compareSignals(main, other, { window, alignment }) {
   const a = main.metrics
   const b = other.metrics
   const differences = []
@@ -873,40 +862,63 @@ export function compareSignals(main, other) {
   })
 
   const conditions = [
-    { condition: '时间原点', a: main.timeOriginLabel, b: other.timeOriginLabel, same: main.timeOrigin === other.timeOrigin },
-    { condition: '采样率', a: main.sampleRate, b: other.sampleRate, same: main.sampleRate === other.sampleRate },
-    { condition: '分析范围', a: `${a.fromSec}–${a.toSec}s`, b: `${b.fromSec}–${b.toSec}s`, same: a.fromSec === b.fromSec && a.toSec === b.toSec },
-    { condition: '声道数', a: main.channelCount, b: other.channelCount, same: main.channelCount === other.channelCount },
+    {
+      condition: '时间对齐',
+      a: `${main.described.timeOriginLabel} ${window.main.fromSec}s 起`,
+      b: `${other.described.timeOriginLabel} ${window.other.fromSec}s 起`,
+      same: alignment.sameOrigin,
+    },
+    { condition: '对照窗口', a: `${window.seconds}s`, b: `${window.seconds}s`, same: true },
+    { condition: '采样率', a: a.sampleRate, b: b.sampleRate, same: a.sampleRate === b.sampleRate },
+    { condition: '声道数', a: a.channelCount, b: b.channelCount, same: a.channelCount === b.channelCount },
   ]
-  if (main.origin === 'project' && other.origin === 'project') {
-    conditions.push({ condition: '工程', a: main.project.id, b: other.project.id, same: main.project.id === other.project.id })
+  if (main.described.origin === 'project' && other.described.origin === 'project') {
+    const mainProject = main.described.project
+    const otherProject = other.described.project
+    conditions.push({ condition: '工程', a: mainProject.id, b: otherProject.id, same: mainProject.id === otherProject.id })
     conditions.push({
       condition: '参与轨道',
-      a: (main.project.selection.trackIds ?? []).join(','),
-      b: (other.project.selection.trackIds ?? []).join(','),
-      same: (main.project.selection.trackIds ?? []).join(',') === (other.project.selection.trackIds ?? []).join(','),
+      a: (mainProject.selection.trackIds ?? []).join(',') || '全部',
+      b: (otherProject.selection.trackIds ?? []).join(',') || '全部',
+      same: (mainProject.selection.trackIds ?? []).join(',') === (otherProject.selection.trackIds ?? []).join(','),
     })
   }
-  const limits = []
-  if (overlap.fromSec > Math.min(a.fromSec, b.fromSec) || overlap.toSec < Math.max(a.toSec, b.toSec)) {
-    limits.push(`只对照了 ${overlap.fromSec}–${overlap.toSec}s 这一段；两侧范围之外的差异没有算进来。`)
+
+  const limits = [
+    `只对照对齐窗口内的 ${window.seconds} 秒（主版本 ${window.main.fromSec}–${window.main.toSec}s，`
+    + `对照版本 ${window.other.fromSec}–${window.other.toSec}s）；这一窗口之外的差异没有算进来。`,
+  ]
+  if (!alignment.sameOrigin) limits.push(alignment.note)
+  if (a.sampleRate !== b.sampleRate) limits.push('两个版本采样率不同，电平指标仍可比，频率响应细节不可直接对照。')
+  if (main.described.origin !== other.described.origin) {
+    limits.push('两边的来源不同（工程/素材/文件），其中一个可能是导出后又处理过的副本，未必与另一个一致。')
   }
-  if (main.sampleRate !== other.sampleRate) limits.push('两个版本采样率不同，电平指标仍可比，频率响应细节不可直接对照。')
-  if (main.origin !== other.origin) limits.push('一个来自已保存工程、一个来自本地文件：文件可能是导出后被处理过的副本，未必与工程一致。')
-  if (main.project?.soloActive || other.project?.soloActive) limits.push('渲染时有轨道处于独奏状态，听到的不是完整混音。')
+  if (main.described.project?.soloActive || other.described.project?.soloActive) {
+    limits.push('渲染时有轨道处于独奏状态，听到的不是完整混音。')
+  }
   limits.push('响度、峰值、静音的变化说明"声音变了"，不能说明"变得更好"；好不好要人耳判断。')
-  return { comparable: true, overlap, differences, conditions, limits, findings: compareFindings(main, other, differences) }
+
+  return {
+    comparable: true,
+    window,
+    alignment,
+    differences,
+    conditions,
+    limits,
+    findings: compareFindings(main, differences),
+  }
 }
 
-function compareFindings(main, other, differences) {
+function compareFindings(main, differences) {
   const findings = []
+  const atSec = main.metrics.fromSec
   const loudness = differences.find((item) => item.name === '积分响度')
   if (loudness && loudness.delta !== null && Math.abs(loudness.delta) >= 1) {
     findings.push({
       kind: 'loudness-change',
       severity: 'info',
-      atSec: main.metrics.fromSec,
-      fact: `对照版本比主版本响 ${Math.abs(loudness.delta)} LU（${loudness.a} → ${loudness.b} LUFS）。`,
+      atSec,
+      fact: `在这个对照窗口里，对照版本比主版本响 ${Math.abs(loudness.delta)} LU（${loudness.a} → ${loudness.b} LUFS）。`,
       doubt: '如果这次只想改内容，响度变了说明音量也被带动了；如果是刻意调母带，这属于预期。',
     })
   }
@@ -915,8 +927,8 @@ function compareFindings(main, other, differences) {
     findings.push({
       kind: 'clipping-change',
       severity: 'concern',
-      atSec: main.metrics.fromSec,
-      fact: `对照版本新增 ${clip.delta} 处贴顶（${clip.a} → ${clip.b}）。`,
+      atSec,
+      fact: `对照窗口里，对照版本新增 ${clip.delta} 处贴顶（${clip.a} → ${clip.b}）。`,
       doubt: '常见于提高音量或加限幅之后；也可能是有意做满。复听峰值段落确认是否发硬。',
     })
   }
@@ -925,8 +937,8 @@ function compareFindings(main, other, differences) {
     findings.push({
       kind: 'silence-change',
       severity: 'doubt',
-      atSec: main.metrics.fromSec,
-      fact: `对照版本静音总长变化 ${silence.delta} 秒（${silence.a}s → ${silence.b}s）。`,
+      atSec,
+      fact: `对照窗口里，对照版本静音总长变化 ${silence.delta} 秒（${silence.a}s → ${silence.b}s）。`,
       doubt: '可能是编排变短，也可能是素材没排上或被静音；要看具体位置。',
     })
   }
@@ -950,6 +962,10 @@ export function fingerprintOf(sides) {
       ? { path: side.sourceVersion.path, size: side.sourceVersion.size, mtimeMs: side.sourceVersion.mtimeMs }
       : null,
     selection: side.project?.selection ?? null,
+    // A draft appearing or disappearing changes what the person thinks they are
+    // looking at, so it is part of the identity even though the audio is the
+    // saved version either way.
+    draft: side.project ? { hasDraft: side.project.hasDraft === true, modifiedAt: side.project.modifiedAt ?? null } : null,
     sampleRate: side.sampleRate ?? null,
   }))
   return sha256(JSON.stringify({ version: CHECKUP_VERSION, sides: parts }))
@@ -1035,8 +1051,15 @@ export function renderReportMarkdown(payload) {
     lines.push(`- 对照对象：${comparison.otherLabel}`)
     if (!comparison.comparable) {
       lines.push(`- 无法对照：${comparison.reason}`)
+      if (comparison.limits?.length) {
+        lines.push('')
+        lines.push('局限：')
+        for (const limit of comparison.limits) lines.push(`- ${limit}`)
+      }
     } else {
-      lines.push(`- 对照范围：${comparison.overlap.fromSec}s – ${comparison.overlap.toSec}s（只对照重叠部分）`)
+      lines.push(`- 对照窗口：${comparison.window.seconds} 秒；主版本 ${comparison.window.main.fromSec}–${comparison.window.main.toSec}s，`
+        + `对照版本 ${comparison.window.other.fromSec}–${comparison.window.other.toSec}s。两边都**只测这一段**，窗口之外的峰值和静音没有算进来。`)
+      lines.push(`- 对齐方式：${comparison.alignment.note}`)
       lines.push('')
       lines.push('| 指标 | 主版本 | 对照版本 | 差 | 说明 |')
       lines.push('|---|---|---|---|---|')
@@ -1080,9 +1103,11 @@ function displayPathOf(workspaceRoot, path) {
 /**
  * Run one check-up: describe, decode, measure, optionally compare, write files.
  *
- * `reuseDir` is a previous job folder. When the source is unchanged and the
- * requested range is already covered, the stored report answers instead of a new
- * render; when it has changed, the result says why the old one could not be used.
+ * Reuse is deliberately narrow: only a request that is *identical* — same
+ * sources at the same state, same range, same comparison, same draft situation —
+ * is answered from the stored report. Anything else is measured again, because
+ * reusing a report across a different range would hand back peaks, silence and
+ * comparisons that belong to a different stretch of audio.
  */
 export async function runCheckup({
   workspaceRoot,
@@ -1100,7 +1125,11 @@ export async function runCheckup({
 } = {}) {
   const started = Date.now()
   const mainDescribed = await describeSource({ workspaceRoot, input, project, tracks, clips, materials, role: 'main', ffmpeg })
+  // The range is checked before any reuse or render: an impossible range must
+  // fail, not fall back to an older answer.
+  const mainRange = validateRangeEarly(range, mainDescribed.totalDurationSec)
   let otherDescribed = null
+  let otherRange = null
   if (compareWith && (compareWith.input || compareWith.project)) {
     otherDescribed = await describeSource({
       workspaceRoot,
@@ -1114,12 +1143,28 @@ export async function runCheckup({
     // A caller that knows what the second version is called (a material, a
     // take) says so; otherwise the source names itself.
     if (compareWith.label) otherDescribed.label = String(compareWith.label).slice(0, 120)
+    otherRange = validateRangeEarly(compareWith.range ?? null, otherDescribed.totalDurationSec)
   }
 
-  // A follow-up about a slice of what was already measured needs no render.
-  const storedFingerprint = fingerprintOf([mainDescribed, ...(otherDescribed ? [otherDescribed] : [])])
+  const fingerprint = fingerprintOf([mainDescribed, ...(otherDescribed ? [otherDescribed] : [])])
+  const requestKey = requestKeyOf({
+    fingerprint,
+    mainRange,
+    otherRange,
+    compare: otherDescribed
+      ? {
+        origin: otherDescribed.origin,
+        projectId: otherDescribed.project?.id ?? null,
+        materialId: otherDescribed.material?.id ?? null,
+        path: otherDescribed.sourceVersion?.path ?? null,
+        label: otherDescribed.label,
+      }
+      : null,
+  })
+
+  let staleNote = null
   if (reuseDir) {
-    const stored = await readStoredCheckup(reuseDir, { fingerprint: storedFingerprint, range })
+    const stored = await readStoredCheckup(reuseDir, { fingerprint, requestKey })
     if (stored && !stored.stale) {
       return {
         ...stored.payload,
@@ -1129,168 +1174,286 @@ export async function runCheckup({
         report: displayPathOf(workspaceRoot, join(reuseDir, 'checkup.md')),
         data: displayPathOf(workspaceRoot, join(reuseDir, 'checkup.json')),
         reused: true,
-        outsideStoredRange: Boolean(stored.outside),
-        seconds: round((Date.now() - started) / 1, 1),
+        seconds: round((Date.now() - started) / 1000, 1),
       }
+    }
+    if (stored?.reason === 'source') {
+      staleNote = '这个任务目录里的体检对应的是改动前的版本（工程、素材、选择或草稿状态变过），本次重新测量。'
+    } else if (stored?.reason === 'request') {
+      staleNote = '这次的时间范围或对照与这个目录里已有的体检不同，所以重新测量：上一段的峰值、静音和对照不能挪用到这一段。'
+    } else if (stored?.reason === 'version') {
+      staleNote = '这个目录里的体检是旧版检查项做的，不再复用，本次重新测量。'
     }
   }
 
   const targetDir = jobDir ?? reuseDir ?? join(workspaceRoot, '.anyaudio', 'ears', `check-${basename(String(input ?? project ?? 'job')).replace(/\.[^.]+$/, '')}-${Date.now()}`)
+  assertInsideWorkspace(workspaceRoot, targetDir)
   await mkdir(targetDir, { recursive: true })
-  const scratchDir = await mkdtemp(join(tmpdir(), 'anyaudio-check-'))
-  let staleNote = null
-  if (reuseDir) {
-    const stored = await readStoredCheckup(reuseDir, { fingerprint: storedFingerprint, range: null })
-    if (stored?.stale) staleNote = '这个任务目录里已有的体检结果对应的是改动前的版本（工程、素材或选择变过），本次重新测量。'
-    else if (stored && stored.payload) {
-      const covered = stored.payload.analysis?.metrics
-      if (covered && range && (Number(range.startSec ?? range.fromSec) < covered.fromSec || Number(range.endSec ?? range.toSec) > covered.toSec)) {
-        staleNote = `已有体检只覆盖 ${covered.fromSec}–${covered.toSec}s，这次问的范围更大，所以重新测量。`
+  return withJobLock(targetDir, async () => {
+    const scratchDir = await mkdtemp(join(tmpdir(), 'anyaudio-check-'))
+    try {
+      const mainDecoded = await decodeSource(mainDescribed, {
+        workspaceRoot, range: mainRange?.range ?? null, scratchDir, ffmpeg, signal,
+      })
+      mainDescribed.sampleRate = mainDecoded.sampleRate
+      mainDescribed.channelCount = mainDecoded.channels.length
+      const mainAnalysis = analyzeSignal(mainDescribed, mainDecoded)
+
+      let comparison = null
+      if (otherDescribed) {
+        const otherDecoded = await decodeSource(otherDescribed, {
+          workspaceRoot, range: otherRange?.range ?? mainRange?.range ?? null, scratchDir, ffmpeg, signal,
+        })
+        otherDescribed.sampleRate = otherDecoded.sampleRate
+        otherDescribed.channelCount = otherDecoded.channels.length
+        comparison = compareOverSameWindow({
+          main: { described: mainDescribed, decoded: mainDecoded, metrics: mainAnalysis.metrics },
+          other: { described: otherDescribed, decoded: otherDecoded },
+        })
       }
+
+      const payload = {
+        version: CHECKUP_VERSION,
+        createdAt: new Date().toISOString(),
+        fingerprint,
+        requestKey,
+        request: {
+          range: mainRange?.range ?? null,
+          compareRange: otherRange?.range ?? null,
+          tracks: listOf(tracks),
+          clips: listOf(clips),
+          materials: listOf(materials),
+        },
+        label: mainDescribed.label,
+        analysis: {
+          label: mainDescribed.label,
+          origin: mainDescribed.origin,
+          timeOrigin: mainDescribed.timeOrigin,
+          timeOriginLabel: mainDescribed.timeOriginLabel,
+          project: mainDescribed.project ?? null,
+          file: mainDescribed.file
+            ? { ...mainDescribed.file, ...(mainDecoded.file ?? {}) }
+            : null,
+          sourceVersion: mainDescribed.sourceVersion,
+          material: mainDescribed.material ?? null,
+          truncated: Boolean(mainDecoded.truncated),
+          rendered: mainDecoded.rendered ?? null,
+          metrics: mainAnalysis.metrics,
+          findings: mainAnalysis.findings,
+        },
+        comparison,
+        warnings: [],
+        seconds: null,
+      }
+      if (mainDecoded.range.clamped) {
+        payload.warnings.push(`要分析的结束时间超出了长度，已按到 ${mainDecoded.range.toSec}s 截止。`)
+      }
+      if (mainDecoded.truncated) {
+        payload.warnings.push(`文件可能超过 ${MAX_ANALYZE_SEC / 60} 分钟，只测了前 ${MAX_ANALYZE_SEC / 60} 分钟；要听别处请用 range。`)
+      }
+      if (staleNote) payload.warnings.push(staleNote)
+      if (mainDescribed.project?.hasDraft) {
+        payload.warnings.push('剪辑台里有未保存草稿；这次分析的是已保存版本，草稿里的改动没有被分析。')
+      }
+      if (mainDescribed.project?.soloActive) {
+        payload.warnings.push('渲染时有轨道处于独奏状态，听到的不是完整混音。')
+      }
+      if (mainDescribed.origin === 'material') {
+        payload.warnings.push('这是素材原始文件：片段上的裁剪、增益、淡入淡出和效果都没有应用。要听处理后的声音，用 clips 指定片段。')
+      }
+      payload.seconds = round((Date.now() - started) / 1000, 1)
+      const reportPath = join(targetDir, 'checkup.md')
+      const dataPath = join(targetDir, 'checkup.json')
+      await writeAtomic(dataPath, `${JSON.stringify(payload, null, 2)}\n`)
+      await writeAtomic(reportPath, `${renderReportMarkdown(payload)}\n`)
+      return {
+        ...payload,
+        outDir: targetDir,
+        reportPath,
+        dataPath,
+        report: displayPathOf(workspaceRoot, reportPath),
+        data: displayPathOf(workspaceRoot, dataPath),
+        reused: false,
+        seconds: payload.seconds,
+      }
+    } finally {
+      await rm(scratchDir, { recursive: true, force: true }).catch(() => {})
+    }
+  })
+}
+
+function listOf(value) {
+  return Array.isArray(value) ? value.map((item) => String(item)) : []
+}
+
+/**
+ * Turn a requested range into the range that will actually be measured.
+ *
+ * Errors here are final: a range that starts past the end, or is shorter than a
+ * blink, is refused before anything is rendered or reused.
+ */
+export function validateRangeEarly(range, durationSec) {
+  if (!range) return null
+  if (durationSec !== null && Number.isFinite(durationSec)) {
+    return { range: clampRange(range, durationSec, { originLabel: '这段音频' }) }
+  }
+  const from = Number(range.startSec ?? range.fromSec)
+  const to = Number(range.endSec ?? range.toSec)
+  if (!Number.isFinite(from) || !Number.isFinite(to)) {
+    throw new CheckupError('range 需要 startSec 和 endSec 两个秒数，例如 {"startSec":34,"endSec":36}。', { code: 'BAD_RANGE' })
+  }
+  if (from < 0) throw new CheckupError('range.startSec 不能是负数。', { code: 'BAD_RANGE' })
+  if (to <= from) throw new CheckupError(`range 的结束（${to}s）必须晚于开始（${from}s）。`, { code: 'BAD_RANGE' })
+  if (to - from < MIN_RANGE_SEC) {
+    throw new CheckupError(`要分析的区间只有 ${round(to - from, 3)} 秒，太短；至少 ${MIN_RANGE_SEC} 秒。`, { code: 'BAD_RANGE' })
+  }
+  return { range: { fromSec: round(from, 3), toSec: round(to, 3), clamped: false } }
+}
+
+/** The complete identity of one request: who was heard, over which window, against what. */
+export function requestKeyOf({ fingerprint, mainRange, otherRange = null, compare = null }) {
+  return sha256(JSON.stringify({
+    fingerprint,
+    range: mainRange?.range ?? null,
+    compareRange: otherRange?.range ?? null,
+    compare,
+  }))
+}
+
+/**
+ * Both sides are measured over the same length of audio, starting at each side's
+ * own window start. Aligning by content start is the only honest choice when one
+ * side is a project (time 0 = timeline) and the other is a material (time 0 =
+ * file start): the report says so instead of calling them the same instant.
+ */
+export function compareOverSameWindow({ main, other }) {
+  const mainFrom = main.metrics.fromSec
+  const mainTo = main.metrics.toSec
+  const otherFrom = other.decoded.range.fromSec
+  const otherTo = other.decoded.range.toSec
+  const windowSec = round(Math.min(mainTo - mainFrom, otherTo - otherFrom), 3)
+  if (!(windowSec >= MIN_RANGE_SEC)) {
+    return {
+      comparable: false,
+      reason: `两边没有足够长的重叠内容可比（主版本 ${round(mainTo - mainFrom, 2)} 秒，对照版本 ${round(otherTo - otherFrom, 2)} 秒）。`,
+      window: null,
+      alignment: null,
+      differences: [],
+      conditions: [],
+      limits: ['两边时长太短，无法按同一窗口对照。'],
+      findings: [],
+      otherLabel: other.described.label,
     }
   }
-  try {
-    const mainDecoded = await decodeSource(mainDescribed, {
-      workspaceRoot, range, scratchDir, ffmpeg, signal,
-    })
-    mainDescribed.sampleRate = mainDecoded.sampleRate
-    const mainAnalysis = analyzeSignal(mainDescribed, mainDecoded)
-    mainDescribed.channelCount = mainDecoded.channels.length
-    let comparison = null
-    if (otherDescribed) {
-      const otherDecoded = await decodeSource(otherDescribed, {
-        workspaceRoot, range: compareWith?.range ?? range, scratchDir, ffmpeg, signal,
-      })
-      otherDescribed.sampleRate = otherDecoded.sampleRate
-      otherDescribed.channelCount = otherDecoded.channels.length
-      const otherAnalysis = analyzeSignal(otherDescribed, otherDecoded)
-      comparison = compareSignals(
-        { ...mainDescribed, metrics: mainAnalysis.metrics },
-        { ...otherDescribed, metrics: otherAnalysis.metrics },
-      )
-      comparison.otherLabel = otherDescribed.label
-      comparison.other = {
-        label: otherDescribed.label,
-        timeOriginLabel: otherDescribed.timeOriginLabel,
-        range: { fromSec: otherAnalysis.metrics.fromSec, toSec: otherAnalysis.metrics.toSec },
-        projectId: otherDescribed.project?.id ?? null,
-        file: otherDescribed.file ?? null,
-        metrics: {
-          integratedLufs: otherAnalysis.metrics.integratedLufs,
-          samplePeakDb: otherAnalysis.metrics.samplePeakDb,
-          truePeakDb: otherAnalysis.metrics.truePeakDb,
-        },
-      }
-    }
-    const payload = {
-      version: CHECKUP_VERSION,
-      createdAt: new Date().toISOString(),
-      fingerprint: storedFingerprint,
-      label: mainDescribed.label,
-      analysis: {
-        label: mainDescribed.label,
-        origin: mainDescribed.origin,
-        timeOrigin: mainDescribed.timeOrigin,
-        timeOriginLabel: mainDescribed.timeOriginLabel,
-        project: mainDescribed.project ?? null,
-        file: mainDescribed.file
-          ? { ...mainDescribed.file, ...(mainDecoded.file ?? {}) }
-          : null,
-        sourceVersion: mainDescribed.sourceVersion,
-        material: mainDescribed.material ?? null,
-        truncated: Boolean(mainDecoded.truncated),
-        rendered: mainDecoded.rendered ?? null,
-        metrics: mainAnalysis.metrics,
-        findings: mainAnalysis.findings,
-      },
-      comparison,
-      warnings: [],
-      seconds: null,
-    }
-    if (mainDecoded.range.clamped) {
-      payload.warnings.push(`要分析的结束时间超出了长度，已按到 ${mainDecoded.range.toSec}s 截止。`)
-    }
-    if (mainDecoded.truncated) {
-      payload.warnings.push(`文件可能超过 ${MAX_ANALYZE_SEC / 60} 分钟，只测了前 ${MAX_ANALYZE_SEC / 60} 分钟；要听别处请用 range。`)
-    }
-    if (staleNote) payload.warnings.push(staleNote)
-    if (mainDescribed.project?.hasDraft) {
-      payload.warnings.push('剪辑台里有未保存草稿；这次分析的是已保存版本，草稿里的改动没有被分析。')
-    }
-    if (mainDescribed.project?.soloActive) {
-      payload.warnings.push('渲染时有轨道处于独奏状态，听到的不是完整混音。')
-    }
-    if (mainDescribed.origin === 'material') {
-      payload.warnings.push('这是素材原始文件：片段上的裁剪、增益、淡入淡出和效果都没有应用。要听处理后的声音，用 clips 指定片段。')
-    }
-    payload.seconds = round((Date.now() - started) / 1000, 1)
-    const reportPath = join(targetDir, 'checkup.md')
-    const dataPath = join(targetDir, 'checkup.json')
-    await writeFile(dataPath, `${JSON.stringify(payload, null, 2)}\n`, 'utf8')
-    await writeFile(reportPath, `${renderReportMarkdown(payload)}\n`, 'utf8')
-    return {
-      ...payload,
-      outDir: targetDir,
-      reportPath,
-      dataPath,
-      report: displayPathOf(workspaceRoot, reportPath),
-      data: displayPathOf(workspaceRoot, dataPath),
-      reused: false,
-      seconds: payload.seconds,
-    }
-  } finally {
-    await rm(scratchDir, { recursive: true, force: true }).catch(() => {})
+  const mainWindow = { fromSec: round(mainFrom, 3), toSec: round(mainFrom + windowSec, 3) }
+  const otherWindow = { fromSec: round(otherFrom, 3), toSec: round(otherFrom + windowSec, 3) }
+  const mainWindowMetrics = analyzeSignal(main.described, { ...main.decoded, range: mainWindow }).metrics
+  const otherWindowMetrics = analyzeSignal(other.described, { ...other.decoded, range: otherWindow }).metrics
+  const sameOriginKind = main.described.timeOrigin === other.described.timeOrigin
+  const alignment = {
+    mode: 'start-aligned',
+    sameOrigin: sameOriginKind,
+    note: sameOriginKind
+      ? `两边按同一时间原点取同一段（${main.described.timeOrigin === 'project' ? '工程' : '文件'} ${mainWindow.fromSec}–${mainWindow.toSec} 秒）。`
+      : `两边时间原点不同：主版本从「${main.described.timeOrigin === 'project' ? '工程' : '文件'} ${mainWindow.fromSec} 秒」起，`
+        + `对照版本从「${other.described.timeOrigin === 'project' ? '工程' : '文件'} ${otherWindow.fromSec} 秒」起，按各自窗口起点对齐取 ${windowSec} 秒；`
+        + '对齐后的同一序号不等于同一条时间轴上的同一刻。',
+  }
+  const comparison = compareSignals(
+    { described: main.described, metrics: mainWindowMetrics, label: main.described.label },
+    { described: other.described, metrics: otherWindowMetrics, label: other.described.label },
+    { window: { seconds: windowSec, main: mainWindow, other: otherWindow }, alignment },
+  )
+  comparison.otherLabel = other.described.label
+  comparison.other = {
+    label: other.described.label,
+    timeOriginLabel: other.described.timeOriginLabel,
+    window: otherWindow,
+    projectId: other.described.project?.id ?? null,
+    file: other.described.file ?? null,
+    material: other.described.material ?? null,
+    metrics: {
+      integratedLufs: otherWindowMetrics.integratedLufs,
+      samplePeakDb: otherWindowMetrics.samplePeakDb,
+      truePeakDb: otherWindowMetrics.truePeakDb,
+    },
+  }
+  return comparison
+}
+
+/**
+ * Reports stay inside the workspace that owns the audio.
+ *
+ * A report is a file the Agent will quote back to the person; letting a caller
+ * point it at any absolute path would let it write anywhere the process can.
+ */
+export function assertInsideWorkspace(workspaceRoot, dir) {
+  const root = resolve(workspaceRoot)
+  const target = resolve(dir)
+  const relative = relativeFrom(root, target)
+  if (!relative || relative.startsWith('..') || isAbsolutePath(relative)) {
+    throw new CheckupError(
+      `体检结果只能写在工作区里面，不能写到 ${dir}。要换位置请把 outDir 指到工作区内。`,
+      { code: 'OUTSIDE_WORKSPACE' },
+    )
   }
 }
 
-/** Read a stored report back, narrowed to a time range when one is asked for. */
-export async function readStoredCheckup(jobDir, { fingerprint, range = null } = {}) {
+function relativeFrom(root, target) {
+  const a = root.replace(/\\/g, '/').toLowerCase()
+  const b = target.replace(/\\/g, '/').toLowerCase()
+  if (a === b) return ''
+  if (b.startsWith(`${a}/`)) return b.slice(a.length + 1)
+  return '..'
+}
+
+function isAbsolutePath(value) {
+  return value.startsWith('/') || /^[a-zA-Z]:/.test(value)
+}
+
+// One writer per job folder: two check-ups aimed at the same folder take turns,
+// so neither can leave the other's report half-written or mismatched.
+const jobLocks = new Map()
+function withJobLock(dir, task) {
+  const key = resolve(dir)
+  const previous = jobLocks.get(key) ?? Promise.resolve()
+  const run = previous.then(task, task)
+  const settled = run.then(() => {}, () => {})
+  jobLocks.set(key, settled)
+  settled.then(() => {
+    if (jobLocks.get(key) === settled) jobLocks.delete(key)
+  })
+  return run
+}
+
+async function writeAtomic(path, text) {
+  const temporary = `${path}.tmp-${process.pid}-${Math.random().toString(36).slice(2, 8)}`
+  await writeFile(temporary, text, 'utf8')
+  await rename(temporary, path)
+}
+
+/**
+ * Read a stored report back, but only for the identical request.
+ *
+ * A different range or comparison returns `stale` with the reason; the caller
+ * measures again. Nothing is ever cropped out of a wider report and presented as
+ * this range's peaks, silence or comparison.
+ */
+export async function readStoredCheckup(jobDir, { fingerprint, requestKey } = {}) {
   let raw
   try {
     raw = JSON.parse(await readFile(join(jobDir, 'checkup.json'), 'utf8'))
   } catch {
     return null
   }
-  if (!raw || raw.version !== CHECKUP_VERSION) return null
-  if (fingerprint && raw.fingerprint !== fingerprint) return { stale: true, payload: raw }
-  if (!range) return { stale: false, payload: raw }
-  const from = Number(range.startSec ?? range.fromSec)
-  const to = Number(range.endSec ?? range.toSec)
-  const metrics = raw.analysis.metrics
-  if (!Number.isFinite(from) || !Number.isFinite(to) || to <= from) return { stale: false, payload: raw }
-  const outside = from < metrics.fromSec || to > metrics.toSec
-  const series = metrics.series
-  const firstBlock = Math.max(0, Math.floor((from - series.fromSec) / series.hopSec))
-  const lastBlock = Math.min(series.blockEnergy.length, Math.ceil((to - series.fromSec) / series.hopSec))
-  const blockEnergy = series.blockEnergy.slice(firstBlock, lastBlock)
-  const findings = raw.analysis.findings.filter((finding) => {
-    const start = finding.atSec ?? 0
-    const end = finding.endSec ?? start
-    return end >= from && start <= to
-  })
-  return {
-    stale: false,
-    outside,
-    payload: {
-      ...raw,
-      analysis: {
-        ...raw.analysis,
-        findings,
-        metrics: {
-          ...metrics,
-          fromSec: round(from, 3),
-          toSec: round(to, 3),
-          durationSec: round(to - from, 3),
-          integratedLufs: loudnessOfBlocks(blockEnergy),
-          sliceNote: '这一段不是重新测量的，是从上次体检存下的分块数据里取的，门限与整段一致。',
-        },
-      },
-      slice: true,
-    },
-  }
+  if (!raw || raw.version !== CHECKUP_VERSION) return { stale: true, reason: 'version', payload: raw ?? null }
+  if (fingerprint && raw.fingerprint !== fingerprint) return { stale: true, reason: 'source', payload: raw }
+  if (requestKey && raw.requestKey !== requestKey) return { stale: true, reason: 'request', payload: raw }
+  return { stale: false, payload: raw }
 }
 
 export const __checkupTest = {
-  clampRange, comparableRange, findingsFor, displayPathOf, downmixToStereo, MIN_RANGE_SEC,
+  clampRange, findingsFor, displayPathOf, downmixToStereo, MIN_RANGE_SEC, validateRangeEarly, requestKeyOf,
 }
+
 

@@ -6,7 +6,8 @@
 // measurement runs. No model and no ears Python environment is involved.
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
+import { mkdtemp, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -294,37 +295,115 @@ await step('a draft is reported but never analysed', async () => {
   assert.ok(result.analysis.metrics.integratedLufs !== null, 'the saved version is still measured')
 })
 
-await step('a follow-up on a smaller range is answered from the stored report', async () => {
+await step('an identical request is answered from the stored report, and nothing else is', async () => {
   const { project } = await makeProject({ items: [{ startSec: 0, inSec: 0, outSec: 3, gainDb: 0 }] })
   const jobDir = join(workspaceRoot, 'job-reuse')
+  const request = { workspaceRoot, project: project.id, range: { startSec: 0.5, endSec: 2.5 }, ffmpeg, jobDir, reuseDir: jobDir }
+  const first = await runCheckup(request)
+  assert.equal(first.reused, false)
+  const same = await runCheckup(request)
+  assert.equal(same.reused, true, 'the identical request reused the stored measurement')
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(same.analysis.metrics)),
+    JSON.parse(JSON.stringify(first.analysis.metrics)),
+    'and every number came back unchanged',
+  )
+
+  const narrower = await runCheckup({ ...request, range: { startSec: 1, endSec: 1.5 } })
+  assert.equal(narrower.reused, false, 'a different range is measured again')
+  assert.ok(Math.abs(narrower.analysis.metrics.fromSec - 1) < 0.001)
+  assert.ok(Math.abs(narrower.analysis.metrics.toSec - 1.5) < 0.001)
+  assert.ok(narrower.warnings.some((warning) => warning.includes('重新测量')), 'the reason is stated')
+
+  // The stored report's own range is untouched: the follow-up wrote its own.
+  const stored = await readStoredCheckup(jobDir, { requestKey: 'not-the-same' })
+  assert.equal(stored.stale, true)
+})
+
+await step('a range change never recycles peaks or silence from the stored report', async () => {
+  const sampleRate = 48000
+  // A quiet 1.5 s, then a loud clipped burst at 3 s, then silence at 5 s.
+  const seconds = 6
+  const frames = Math.round(seconds * sampleRate)
+  const left = new Float32Array(frames)
+  const right = new Float32Array(frames)
+  for (let i = 0; i < frames; i++) {
+    const t = i / sampleRate
+    const amplitude = t < 1.5 ? 0.05 : t < 3 ? 0 : t < 3.2 ? 1.6 : 0
+    const value = amplitude === 0 ? 0 : amplitude * Math.sin((2 * Math.PI * 440 * i) / sampleRate)
+    left[i] = value
+    right[i] = value
+  }
+  const path = await writeWav('burst.wav', { sampleRate, channels: [left, right] })
+  const jobDir = join(workspaceRoot, 'job-no-carryover')
+  const narrow = await runCheckup({
+    workspaceRoot, input: path, range: { startSec: 0, endSec: 1.5 }, ffmpeg, jobDir, reuseDir: jobDir,
+  })
+  assert.equal(narrow.analysis.metrics.clipRunTotal, 0, 'the quiet opening has no clipping')
+  assert.equal(narrow.analysis.findings.length, 0)
+
+  // Asking again for a wider window must measure it, not inherit the quiet one.
+  const wide = await runCheckup({
+    workspaceRoot, input: path, range: { startSec: 0, endSec: 6 }, ffmpeg, jobDir, reuseDir: jobDir,
+  })
+  assert.equal(wide.reused, false, 'a wider range is a new measurement')
+  assert.ok(wide.analysis.metrics.clipRunTotal > 0, 'the burst inside the new range is found')
+  assert.ok(wide.analysis.findings.some((finding) => finding.kind === 'clipping'))
+  assert.ok(wide.analysis.metrics.silence.some((run) => run.startSec >= 3.15), 'the silence after the burst is found')
+
+  // And a narrower follow-up does not carry the burst's peak back in.
+  const again = await runCheckup({
+    workspaceRoot, input: path, range: { startSec: 0, endSec: 1.5 }, ffmpeg, jobDir, reuseDir: jobDir,
+  })
+  assert.equal(again.reused, false, 'coming back to the old range is measured, not reused from the wide report')
+  assert.equal(again.analysis.metrics.clipRunTotal, 0, 'no clipping in the quiet opening')
+  assert.equal(again.analysis.metrics.silence.length, 0, 'and no silence either')
+})
+
+await step('an invalid range of an existing job fails instead of answering from the old report', async () => {
+  const { project } = await makeProject({ items: [{ startSec: 0, inSec: 0, outSec: 2, gainDb: 0 }] })
+  const jobDir = join(workspaceRoot, 'job-bad-range')
+  await runCheckup({ workspaceRoot, project: project.id, ffmpeg, jobDir, reuseDir: jobDir })
+  await assert.rejects(
+    () => runCheckup({ workspaceRoot, project: project.id, range: { startSec: 9, endSec: 10 }, ffmpeg, jobDir, reuseDir: jobDir }),
+    (error) => error.code === 'BAD_RANGE',
+  )
+  await assert.rejects(
+    () => runCheckup({ workspaceRoot, project: project.id, range: { startSec: 1, endSec: 1 }, ffmpeg, jobDir, reuseDir: jobDir }),
+    (error) => error.code === 'BAD_RANGE',
+  )
+})
+
+await step('changing the draft state invalidates the stored report', async () => {
+  const { project } = await makeProject({ items: [{ startSec: 0, inSec: 0, outSec: 2, gainDb: 0 }] })
+  const jobDir = join(workspaceRoot, 'job-draft-stale')
+  await runCheckup({ workspaceRoot, project: project.id, ffmpeg, jobDir, reuseDir: jobDir })
+  // The clip bay writes a draft while the person edits; the saved audio is the
+  // same, but the answer's draft warning would now be wrong.
+  const draft = { ...(await readProject(workspaceRoot, project.id)) }
+  draft.tracks = []
+  await writeFile(join(projectDir(workspaceRoot, project.id), 'project.draft.json'), JSON.stringify(draft), 'utf8')
+  const after = await runCheckup({ workspaceRoot, project: project.id, ffmpeg, jobDir, reuseDir: jobDir })
+  assert.equal(after.reused, false, 'a draft appearing invalidates the stored answer')
+  assert.ok(after.warnings.some((warning) => warning.includes('草稿')))
+})
+
+await step('changing the comparison range invalidates the stored report', async () => {
+  const main = await writeWav('cmp-main.wav', tone({ seconds: 3, amplitude: 0.1 }))
+  const other = await writeWav('cmp-other.wav', tone({ seconds: 3, amplitude: 0.2 }))
+  const jobDir = join(workspaceRoot, 'job-cmp-stale')
   const first = await runCheckup({
-    workspaceRoot, project: project.id, range: { startSec: 0.5, endSec: 2.5 }, ffmpeg, jobDir, reuseDir: jobDir,
+    workspaceRoot, input: main, compareWith: { input: other, range: { startSec: 0, endSec: 2 } }, ffmpeg, jobDir, reuseDir: jobDir,
   })
   assert.equal(first.reused, false)
   const second = await runCheckup({
-    workspaceRoot, project: project.id, range: { startSec: 1, endSec: 1.5 }, ffmpeg, jobDir, reuseDir: jobDir,
+    workspaceRoot, input: main, compareWith: { input: other, range: { startSec: 0, endSec: 1.5 } }, ffmpeg, jobDir, reuseDir: jobDir,
   })
-  assert.equal(second.reused, true, 'the second call reused the stored measurement')
-  assert.ok(Math.abs(second.analysis.metrics.fromSec - 1) < 0.001)
-  assert.ok(Math.abs(second.analysis.metrics.toSec - 1.5) < 0.001)
-  assert.ok(second.analysis.metrics.integratedLufs !== null, 'a slice still has a loudness')
-  const stored = await readStoredCheckup(jobDir, { range: { startSec: 1, endSec: 1.5 } })
-  assert.ok(stored && stored.payload.slice === true)
+  assert.equal(second.reused, false, 'a different comparison window is measured again')
+  assert.ok(second.comparison.window.seconds === 1.5, `the window follows the new request: ${second.comparison.window.seconds}`)
 })
 
-await step('changing the project invalidates the stored report', async () => {
-  const { project } = await makeProject({ items: [{ startSec: 0, inSec: 0, outSec: 2, gainDb: 0 }] })
-  const jobDir = join(workspaceRoot, 'job-stale')
-  await runCheckup({ workspaceRoot, project: project.id, ffmpeg, jobDir, reuseDir: jobDir })
-  const changed = await readProject(workspaceRoot, project.id)
-  changed.tracks[0].items[0].gainDb = -12
-  await saveProject(workspaceRoot, changed, { by: 'user', note: 'gain' })
-  const after = await runCheckup({ workspaceRoot, project: project.id, ffmpeg, jobDir, reuseDir: jobDir })
-  assert.equal(after.reused, false)
-  assert.ok(after.warnings.some((warning) => warning.includes('重新测量')), 'the invalidation is explained')
-})
-
-await step('two versions are compared over their overlap, with conditions and limits', async () => {
+await step('two versions are compared over one equal window, with alignment and limits', async () => {
   const quiet = await writeWav('v1.wav', tone({ seconds: 3, amplitude: 0.1 }))
   const loud = await writeWav('v2.wav', tone({ seconds: 3, amplitude: 0.2 }))
   const result = await runCheckup({
@@ -336,12 +415,62 @@ await step('two versions are compared over their overlap, with conditions and li
     jobDir: join(workspaceRoot, 'job-compare'),
   })
   assert.ok(result.comparison.comparable)
-  assert.deepEqual(result.comparison.overlap, { fromSec: 0, toSec: 2 })
+  assert.deepEqual(result.comparison.window.main, { fromSec: 0, toSec: 2 })
+  assert.deepEqual(result.comparison.window.other, { fromSec: 0, toSec: 2 })
+  assert.equal(result.comparison.window.seconds, 2)
   const loudness = result.comparison.differences.find((item) => item.name === '积分响度')
   assert.ok(Math.abs(loudness.delta - 6) < 0.5, `loudness delta ${loudness.delta}`)
-  assert.ok(result.comparison.limits.some((limit) => limit.includes('只对照')), 'the comparison states its range limit')
-  assert.ok(result.comparison.conditions.length > 0)
+  assert.ok(result.comparison.limits.some((limit) => limit.includes('只对照对齐窗口')), 'the comparison states its window limit')
+  assert.ok(result.comparison.conditions.some((condition) => condition.condition === '对照窗口' && condition.same))
   assert.ok(result.comparison.otherLabel.includes('v2.wav'))
+})
+
+await step('a peak outside the comparison window does not leak into the comparison', async () => {
+  const sampleRate = 48000
+  // Both files are identical for 2 s; the second one has a huge burst at 2.5 s,
+  // outside the window the request asks for.
+  const base = tone({ seconds: 3, amplitude: 0.1 })
+  const burst = tone({ seconds: 3, amplitude: 0.1 })
+  for (let i = Math.round(2.5 * sampleRate); i < Math.round(2.8 * sampleRate); i++) {
+    burst.channels.forEach((channel) => { channel[i] = Math.sin((2 * Math.PI * 440 * i) / sampleRate) * 1.5 })
+  }
+  const a = await writeWav('win-a.wav', base)
+  const b = await writeWav('win-b.wav', burst)
+  const result = await runCheckup({
+    workspaceRoot,
+    input: a,
+    range: { startSec: 0, endSec: 2 },
+    compareWith: { input: b, range: { startSec: 0, endSec: 2 } },
+    ffmpeg,
+    jobDir: join(workspaceRoot, 'job-window-clean'),
+  })
+  const peak = result.comparison.differences.find((item) => item.name === '采样峰值')
+  const clip = result.comparison.differences.find((item) => item.name === '贴顶处')
+  assert.ok(Math.abs(peak.delta) < 0.2, `peaks are equal inside the window: ${peak.a} vs ${peak.b}`)
+  assert.equal(clip.delta, 0, 'the burst outside the window adds no clipping inside it')
+  assert.equal(result.comparison.findings.filter((finding) => finding.kind === 'clipping-change').length, 0)
+})
+
+await step('a project clip offset against a material is compared by window start, not by clock time', async () => {
+  const { project } = await makeProject({ items: [{ startSec: 5, inSec: 0, outSec: 2, gainDb: 0 }] })
+  const result = await runCheckup({
+    workspaceRoot,
+    project: project.id,
+    clips: ['itm_a'],
+    materials: [],
+    range: { startSec: 5, endSec: 7 },
+    compareWith: { project: project.id, materials: ['mat_a'], range: { startSec: 0, endSec: 2 } },
+    ffmpeg,
+    jobDir: join(workspaceRoot, 'job-offset-compare'),
+  })
+  const comparison = result.comparison
+  assert.ok(comparison.comparable)
+  assert.equal(comparison.alignment.sameOrigin, false, 'project seconds and material seconds are not the same clock')
+  assert.ok(comparison.alignment.note.includes('时间原点不同'))
+  assert.deepEqual(comparison.window.main, { fromSec: 5, toSec: 7 })
+  assert.deepEqual(comparison.window.other, { fromSec: 0, toSec: 2 })
+  assert.ok(comparison.limits.some((limit) => limit.includes('时间原点不同')), 'the limit is spelled out')
+  assert.ok(comparison.conditions.some((condition) => condition.condition === '时间对齐' && !condition.same))
 })
 
 await step('invalid inputs are refused with a usable message', async () => {
@@ -399,6 +528,35 @@ await step('concurrent check-ups finish cleanly and leave no temp folders', asyn
     windowsHide: true,
   }).stdout
   assert.equal(leftovers, '', `temp folders left: ${leftovers}`)
+})
+
+await step('two requests aimed at one job folder take turns and never mix', async () => {
+  const path = await writeWav('shared-job.wav', tone({ seconds: 3, amplitude: 0.2 }))
+  const jobDir = join(workspaceRoot, 'job-shared')
+  const [first, second] = await Promise.all([
+    runCheckup({ workspaceRoot, input: path, range: { startSec: 0, endSec: 1 }, ffmpeg, jobDir, reuseDir: jobDir }),
+    runCheckup({ workspaceRoot, input: path, range: { startSec: 2, endSec: 3 }, ffmpeg, jobDir, reuseDir: jobDir }),
+  ])
+  assert.equal(first.analysis.metrics.fromSec, 0)
+  assert.equal(second.analysis.metrics.fromSec, 2)
+  // Whoever wrote last left one complete report, and it is one of the two — never
+  // a blend of both.
+  const listed = await readdir(jobDir)
+  assert.deepEqual(listed.filter((name) => name.includes('.tmp-')), [], 'no half-written file is left behind')
+  const stored = JSON.parse(await readFile(join(jobDir, 'checkup.json'), 'utf8'))
+  assert.ok([0, 2].includes(stored.analysis.metrics.fromSec), `the stored report is one request: ${stored.analysis.metrics.fromSec}`)
+  const again = await runCheckup({ workspaceRoot, input: path, range: { startSec: stored.analysis.metrics.fromSec, endSec: stored.analysis.metrics.toSec }, ffmpeg, jobDir, reuseDir: jobDir })
+  assert.equal(again.reused, true, 'the stored report answers its own request')
+})
+
+await step('a report path outside the workspace is refused', async () => {
+  const path = await writeWav('outside.wav', tone({ seconds: 1, amplitude: 0.2 }))
+  const outside = join(tmpdir(), 'anyaudio-elsewhere', 'job')
+  await assert.rejects(
+    () => runCheckup({ workspaceRoot, input: path, ffmpeg, jobDir: outside }),
+    (error) => error.code === 'OUTSIDE_WORKSPACE' && /工作区/.test(error.message),
+  )
+  assert.equal(existsSync(join(outside, 'checkup.json')), false, 'nothing was written outside')
 })
 
 await step('the stored report is a complete local file that can be read later', async () => {
@@ -494,4 +652,5 @@ await step('the tool keeps the three old tasks unchanged and adds checkup', asyn
 await rm(workspaceRoot, { recursive: true, force: true }).catch(() => {})
 console.log(`\n${passed} passed, ${failed} failed`)
 process.exit(failed ? 1 : 0)
+
 
