@@ -980,7 +980,10 @@ export function renderReportMarkdown(payload) {
   lines.push(`- 来源：${analysis.label}`)
   lines.push(`- 时间原点：${analysis.timeOriginLabel}`)
   lines.push(`- 分析范围：${analysis.metrics.fromSec}s – ${analysis.metrics.toSec}s（共 ${analysis.metrics.durationSec} 秒）`)
-  if (analysis.project) {
+  if (analysis.material) {
+    lines.push(`- 素材：${analysis.material.id}（工程 ${analysis.material.projectId}），**原始文件**：没有应用片段上的裁剪、增益、淡入淡出和效果。`)
+    lines.push(`- 工程：${analysis.project?.name ?? analysis.material.projectId}（id ${analysis.project?.id ?? analysis.material.projectId}）；这次按素材原文件听，没有渲染工程的任何轨道。`)
+  } else if (analysis.project) {
     lines.push(`- 工程：${analysis.project.name}（id ${analysis.project.id}），已保存版本修改于 ${analysis.project.modifiedAt}`)
     const audible = analysis.project.tracks.filter((track) => track.audible)
     const muted = analysis.project.tracks.filter((track) => !track.audible)
@@ -995,9 +998,6 @@ export function renderReportMarkdown(payload) {
     }
   } else if (analysis.file) {
     lines.push(`- 文件：${analysis.file.name}，${analysis.file.sampleRate} Hz，${analysis.file.channels} 声道${analysis.file.downmixed ? '（多声道已下混成立体声）' : ''}`)
-  }
-  if (analysis.material) {
-    lines.push(`- 素材：${analysis.material.id}（工程 ${analysis.material.projectId}），**原始文件**：没有应用片段上的裁剪、增益、淡入淡出和效果。`)
   }
   lines.push('')
   lines.push('## 测量事实')
@@ -1111,6 +1111,9 @@ export async function runCheckup({
       materials: compareWith.materials ?? [],
       role: 'compare',
     })
+    // A caller that knows what the second version is called (a material, a
+    // take) says so; otherwise the source names itself.
+    if (compareWith.label) otherDescribed.label = String(compareWith.label).slice(0, 120)
   }
 
   // A follow-up about a slice of what was already measured needs no render.

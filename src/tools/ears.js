@@ -270,7 +270,9 @@ function checkupLines(checkup) {
     lines.push(`左右：差 ${checkup.balance.balanceDb} dB（${checkup.balance.silentChannel ? `${checkup.balance.silentChannel} 声道几乎无声` : checkup.balance.louder === 'balanced' ? '基本平衡' : `${checkup.balance.louder} 侧更响`}）；相关系数 ${metric(checkup.balance.correlation)}`)
   }
   lines.push(`静音：${checkup.silence.count} 段，合计 ${checkup.silence.seconds} 秒${checkup.silence.longest ? `（最长 ${checkup.silence.longest.startSec}–${checkup.silence.longest.endSec}s）` : ''}；孤立尖峰 ${checkup.transients.length} 处`)
-  if (checkup.project) {
+  if (checkup.material) {
+    lines.push(`素材：${checkup.material.id}（工程 ${checkup.material.projectId}）的原始文件；这次没有渲染工程轨道，片段上的裁剪、增益和效果都没有应用`)
+  } else if (checkup.project) {
     const audible = checkup.project.tracks.filter((track) => track.audible).map((track) => track.name)
     const silent = checkup.project.tracks.filter((track) => !track.audible).map((track) => track.name)
     lines.push(`工程：${checkup.project.name}（${checkup.project.id}），已保存版本修改于 ${checkup.project.modifiedAt}`)
