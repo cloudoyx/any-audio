@@ -17,6 +17,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createRequire } from 'node:module'
 import { build } from 'esbuild'
+import { encodeWav } from '../src/audio/wav.js'
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
 const outDir = join(root, 'test', 'out')
@@ -187,7 +188,17 @@ await page.route('**/api/dsh-any-audio/**', async (route) => {
     checkupBodies.push(JSON.parse(route.request().postData() ?? '{}'))
     return json({ ok: true, checkup: CHECKUP })
   }
-  if (suffix === '/clipbay/media') return route.fulfill({ status: 200, contentType: 'audio/wav', body: '' })
+  if (suffix === '/clipbay/media') {
+    // A real (silent) WAV: the mock must be decodable, or the transport reports a
+    // decode error that has nothing to do with what this test is checking.
+    const frames = Math.round(0.5 * 48000)
+    const body = encodeWav({
+      sampleRate: 48000,
+      channels: [new Float32Array(frames), new Float32Array(frames)],
+      bitDepth: 16,
+    })
+    return route.fulfill({ status: 200, contentType: 'audio/wav', body })
+  }
   if (suffix === '/clipbay/render' || suffix === '/clipbay/score') return json({ ok: true })
   return json({ ok: true })
 })
