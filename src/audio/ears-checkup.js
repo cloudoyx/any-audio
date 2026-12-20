@@ -918,7 +918,9 @@ function compareFindings(main, differences) {
       kind: 'loudness-change',
       severity: 'info',
       atSec,
-      fact: `在这个对照窗口里，对照版本比主版本响 ${Math.abs(loudness.delta)} LU（${loudness.a} → ${loudness.b} LUFS）。`,
+      fact: loudness.delta > 0
+        ? `在这个对照窗口里，对照版本比主版本响 ${loudness.delta} LU（${loudness.a} → ${loudness.b} LUFS）。`
+        : `在这个对照窗口里，对照版本比主版本轻 ${Math.abs(loudness.delta)} LU（${loudness.a} → ${loudness.b} LUFS）。`,
       doubt: '如果这次只想改内容，响度变了说明音量也被带动了；如果是刻意调母带，这属于预期。',
     })
   }
@@ -938,7 +940,9 @@ function compareFindings(main, differences) {
       kind: 'silence-change',
       severity: 'doubt',
       atSec,
-      fact: `对照窗口里，对照版本静音总长变化 ${silence.delta} 秒（${silence.a}s → ${silence.b}s）。`,
+      fact: silence.delta > 0
+        ? `对照窗口里，对照版本静音总长增加 ${silence.delta} 秒（${silence.a}s → ${silence.b}s）。`
+        : `对照窗口里，对照版本静音总长减少 ${Math.abs(silence.delta)} 秒（${silence.a}s → ${silence.b}s）。`,
       doubt: '可能是编排变短，也可能是素材没排上或被静音；要看具体位置。',
     })
   }

@@ -14,8 +14,8 @@ import { fileURLToPath } from 'node:url'
 import { encodeWav, parseWav } from '../src/audio/wav.js'
 import { measureChannels } from '../src/audio/loudness.js'
 import {
-  CHECKUP_VERSION, CheckupError, analyzeSignal, decodeSource, describeSource,
-  fingerprintOf, runCheckup, readStoredCheckup, readWavWindow, selectProjectParts,
+  CHECKUP_VERSION, CheckupError, analyzeSignal, compareSignals, decodeSource, describeSource,
+  fingerprintOf, renderReportMarkdown, runCheckup, readStoredCheckup, readWavWindow, selectProjectParts,
 } from '../src/audio/ears-checkup.js'
 import { createProject, saveProject, writeMaterialIndex, readProject } from '../src/project/store.js'
 import { materialsDir, projectDir } from '../src/project/paths.js'
@@ -423,6 +423,41 @@ await step('two versions are compared over one equal window, with alignment and 
   assert.ok(result.comparison.limits.some((limit) => limit.includes('只对照对齐窗口')), 'the comparison states its window limit')
   assert.ok(result.comparison.conditions.some((condition) => condition.condition === '对照窗口' && condition.same))
   assert.ok(result.comparison.otherLabel.includes('v2.wav'))
+})
+
+await step('对照结论说清增减方向，响度差不足 1 LU 不出结论', async () => {
+  const described = { origin: 'file', timeOrigin: 'file', timeOriginLabel: '文件', label: '对照' }
+  const compare = (integratedLufs, silenceA = 2) => compareSignals(
+    { described, metrics: { integratedLufs, fromSec: 2, silence: [{ startSec: 0, endSec: silenceA, seconds: silenceA }], clipRunTotal: 0, transients: [] } },
+    { described, metrics: { integratedLufs: -21.5, fromSec: 0, silence: [{ startSec: 0, endSec: 1.25, seconds: 1.25 }], clipRunTotal: 0, transients: [] } },
+    {
+      window: { seconds: 3, main: { fromSec: 2, toSec: 5 }, other: { fromSec: 0, toSec: 3 } },
+      alignment: { sameOrigin: true, note: '两边按同一时间原点取同一段。' },
+    },
+  )
+  const expected = '在这个对照窗口里，对照版本比主版本轻 5.25 LU（-16.25 → -21.5 LUFS）。'
+  const quieter = compare(-16.25)
+  assert.equal(quieter.differences.find((item) => item.name === '积分响度').delta, -5.25)
+  assert.equal(quieter.findings.find((item) => item.kind === 'loudness-change').fact, expected)
+  assert.equal(quieter.findings.find((item) => item.kind === 'silence-change').fact, '对照窗口里，对照版本静音总长减少 0.75 秒（2s → 1.25s）。')
+  for (const [a, b] of [[-22.51, -21.5], [-22.5, -21.5], [-21.5, -21.51], [-21.5, -21.5], [-21.5, -20.51], [-21.5, -20.5], [-21.5, -20.49]]) {
+    const result = compareSignals(
+      { described, metrics: { integratedLufs: a, silence: [], clipRunTotal: 0, transients: [], fromSec: 2 } },
+      { described, metrics: { integratedLufs: b, silence: [], clipRunTotal: 0, transients: [], fromSec: 0 } },
+      { window: { seconds: 3, main: { fromSec: 2, toSec: 5 }, other: { fromSec: 0, toSec: 3 } }, alignment: { sameOrigin: true, note: '同一窗口' } },
+    )
+    const difference = result.differences.find((item) => item.name === '积分响度')
+    assert.equal(difference.delta, Math.round((b - a) * 100) / 100, 'the table keeps the signed difference')
+    assert.equal(result.findings.some((item) => item.kind === 'loudness-change'), Math.abs(a - b) >= 1, `${a} → ${b} LUFS`)
+  }
+  const louder = compare(-24.25, 1.25)
+  assert.ok(louder.findings[0].fact.includes('比主版本响 2.75 LU（-24.25 → -21.5 LUFS）'))
+  assert.equal(louder.findings.some((item) => item.kind === 'silence-change'), false)
+  assert.equal(compare(-16.25, 0.75).findings.find((item) => item.kind === 'silence-change').fact, '对照窗口里，对照版本静音总长增加 0.5 秒（0.75s → 1.25s）。')
+  assert.ok(renderReportMarkdown({
+    createdAt: '2026-12-20T00:00:00.000Z', version: CHECKUP_VERSION, analysis: { label: '对照', timeOriginLabel: '文件', metrics: { fromSec: 2, toSec: 5, clipRunTotal: 0, clipRuns: [], silence: [], silenceTotal: 0, transients: [] }, findings: [] },
+    comparison: { ...quieter, otherLabel: '第二版' },
+  }).includes(`[loudness-change] ${expected}`), 'the Markdown report uses the same finding')
 })
 
 await step('a peak outside the comparison window does not leak into the comparison', async () => {
