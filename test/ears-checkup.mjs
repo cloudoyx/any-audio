@@ -434,6 +434,29 @@ await step('a speed effect is applied, and the report shows the played-through t
   assert.ok(plainResult.analysis.metrics.silence.length === 0, 'without the effect there is no silent tail')
 })
 
+await step('a material is measured as the original file, without clip processing', async () => {
+  const { project } = await makeProject({ items: [{ startSec: 1, inSec: 0.5, outSec: 1.5, gainDb: -6 }] })
+  const material = await runCheckup({
+    workspaceRoot, project: project.id, materials: ['mat_a'], ffmpeg, jobDir: join(workspaceRoot, 'job-material'),
+  })
+  const clip = await runCheckup({
+    workspaceRoot, project: project.id, clips: ['itm_a'], ffmpeg, jobDir: join(workspaceRoot, 'job-material-clip'),
+  })
+  assert.equal(material.analysis.origin, 'material')
+  assert.equal(material.analysis.material.id, 'mat_a')
+  assert.ok(material.warnings.some((warning) => warning.includes('原始')), 'the report says it is the untouched file')
+  // The file is the whole four seconds at full level; the clip is one second at -6 dB.
+  assert.ok(material.analysis.metrics.toSec > 3.5, `the whole file: ${material.analysis.metrics.toSec}`)
+  assert.ok(
+    material.analysis.metrics.integratedLufs - clip.analysis.metrics.integratedLufs > 4.5,
+    'the original is measurably louder than the trimmed, attenuated clip',
+  )
+  await assert.rejects(
+    () => runCheckup({ workspaceRoot, project: project.id, materials: ['nope'], ffmpeg, jobDir: join(workspaceRoot, 'job-material-bad') }),
+    (error) => error.code === 'UNKNOWN_TARGET' && /mat_a/.test(error.message),
+  )
+})
+
 await step('the tool keeps the three old tasks unchanged and adds checkup', async () => {
   const schema = earsToolDefinition.parameters
   assert.deepEqual(schema.properties.tasks.items.enum, ['separate', 'transcribe', 'score', 'checkup'])

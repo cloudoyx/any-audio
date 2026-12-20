@@ -297,11 +297,83 @@ async function decodeWithFfmpeg({ source, fromSec, toSec, scratchDir, ffmpeg }) 
  * is decided here and travels with the signal.
  */
 export async function describeSource({
-  workspaceRoot, input, project: requestedProject, tracks = [], clips = [], role = 'main', ffmpeg = null,
+  workspaceRoot, input, project: requestedProject, tracks = [], clips = [], materials = [], role = 'main', ffmpeg = null,
 } = {}) {
   const projectId = requestedProject
     ? String(requestedProject).trim()
     : projectIdFromInput(workspaceRoot, input)
+
+  // A material is the file as it came in: no trim, gain, fades or effects. That
+  // is what makes "original vs processed" answerable instead of assumed.
+  if (materials.length) {
+    if (!projectId) throw new CheckupError('听素材需要同时给出 project（素材属于某个工程）。', { code: 'BAD_PROJECT' })
+    if (materials.length > 1) {
+      throw new CheckupError('一次只能听一个素材：多个素材叠在一起并不等于它们在这首歌里的样子。', { code: 'BAD_TARGET' })
+    }
+    if (!(await projectExists(workspaceRoot, projectId))) {
+      throw new CheckupError(`找不到已保存的工程「${projectId}」。`, { code: 'PROJECT_NOT_FOUND' })
+    }
+    const project = await readProject(workspaceRoot, projectId)
+    const index = await readMaterialIndex(workspaceRoot, projectId)
+    const wanted = String(materials[0]).trim()
+    const entry = (index.materials ?? []).find((row) => row.id === wanted)
+      ?? (index.materials ?? []).find((row) => row.file === wanted || basename(row.file ?? '') === wanted)
+    if (!entry) {
+      throw new CheckupError(
+        `这个工程里没有素材「${wanted}」。可用素材：${(index.materials ?? []).map((row) => row.id).join('、') || '无'}。`,
+        { code: 'UNKNOWN_TARGET' },
+      )
+    }
+    const path = join(workspaceRoot, '.anyaudio', 'projects', projectId, 'materials', basename(entry.file))
+    let identity
+    try {
+      identity = await stat(path)
+    } catch {
+      throw new CheckupError(`素材 ${entry.id} 的文件不在了：${entry.file}。`, { code: 'INPUT_NOT_FOUND' })
+    }
+    const extension = extname(path).toLowerCase()
+    const native = NATIVE_FORMATS.has(extension)
+    const totalDurationSec = native ? (await readWavWindow(path, {})).totalDurationSec : await probeDurationSec(path, ffmpeg)
+    return {
+      role,
+      origin: 'material',
+      label: `工程《${project.name}》的素材 ${entry.label || entry.id}（原始文件）`,
+      timeOrigin: 'file',
+      timeOriginLabel: '素材秒（0 = 这个素材文件的开头，不是工程时间）',
+      material: {
+        id: entry.id,
+        file: entry.file,
+        kind: entry.kind,
+        durationSec: entry.durationSec,
+        projectId,
+      },
+      project: {
+        id: projectId,
+        name: project.name,
+        modifiedAt: project.modifiedAt,
+        hasDraft: false,
+        totalTracks: (project.tracks ?? []).length,
+        selection: { trackIds: [], clipIds: [], explicitTracks: false, explicitClips: false, clipStartSec: null, clipEndSec: null },
+        tracks: (project.tracks ?? []).map((track) => ({
+          id: track.id, name: track.name, category: track.category,
+          muted: track.muted === true, solo: track.solo === true, audible: false,
+          clips: (track.items ?? []).filter((item) => !item.muted).length,
+        })),
+        soloActive: false,
+      },
+      file: { name: entry.label || basename(path), path, extension, native, size: identity.size },
+      sourceVersion: {
+        kind: 'material',
+        projectId,
+        materialId: entry.id,
+        path,
+        size: identity.size,
+        mtimeMs: Math.round(identity.mtimeMs),
+      },
+      parts: null,
+      totalDurationSec,
+    }
+  }
 
   if (requestedProject || projectId) {
     if (!projectId) throw new CheckupError('project 需要一个已保存工程的 id。', { code: 'BAD_PROJECT' })
@@ -393,7 +465,7 @@ export async function describeSource({
 
   const raw = String(input ?? '').trim()
   if (!raw) {
-    throw new CheckupError('需要 input（音频文件路径）或 project（已保存工程 id）之一。', { code: 'INPUT_REQUIRED' })
+    throw new CheckupError('需要 input（音频文件路径）、project（已保存工程 id）或 materials（工程素材 id）之一。', { code: 'INPUT_REQUIRED' })
   }
   const source = isAbsolute(raw) ? raw : resolve(workspaceRoot, raw)
   let identity
@@ -873,6 +945,10 @@ export function fingerprintOf(sides) {
     file: side.sourceVersion?.kind === 'file'
       ? { path: side.sourceVersion.path, size: side.sourceVersion.size, mtimeMs: side.sourceVersion.mtimeMs }
       : null,
+    materialId: side.sourceVersion?.materialId ?? null,
+    material: side.sourceVersion?.kind === 'material'
+      ? { path: side.sourceVersion.path, size: side.sourceVersion.size, mtimeMs: side.sourceVersion.mtimeMs }
+      : null,
     selection: side.project?.selection ?? null,
     sampleRate: side.sampleRate ?? null,
   }))
@@ -919,6 +995,9 @@ export function renderReportMarkdown(payload) {
     }
   } else if (analysis.file) {
     lines.push(`- 文件：${analysis.file.name}，${analysis.file.sampleRate} Hz，${analysis.file.channels} 声道${analysis.file.downmixed ? '（多声道已下混成立体声）' : ''}`)
+  }
+  if (analysis.material) {
+    lines.push(`- 素材：${analysis.material.id}（工程 ${analysis.material.projectId}），**原始文件**：没有应用片段上的裁剪、增益、淡入淡出和效果。`)
   }
   lines.push('')
   lines.push('## 测量事实')
@@ -1013,13 +1092,14 @@ export async function runCheckup({
   range = null,
   tracks = [],
   clips = [],
+  materials = [],
   ffmpeg = findFfmpeg(),
   jobDir = null,
   reuseDir = null,
   signal,
 } = {}) {
   const started = Date.now()
-  const mainDescribed = await describeSource({ workspaceRoot, input, project, tracks, clips, role: 'main' })
+  const mainDescribed = await describeSource({ workspaceRoot, input, project, tracks, clips, materials, role: 'main', ffmpeg })
   let otherDescribed = null
   if (compareWith && (compareWith.input || compareWith.project)) {
     otherDescribed = await describeSource({
@@ -1028,6 +1108,7 @@ export async function runCheckup({
       project: compareWith.project,
       tracks: compareWith.tracks ?? tracks,
       clips: compareWith.clips ?? [],
+      materials: compareWith.materials ?? [],
       role: 'compare',
     })
   }
@@ -1113,6 +1194,7 @@ export async function runCheckup({
           ? { ...mainDescribed.file, ...(mainDecoded.file ?? {}) }
           : null,
         sourceVersion: mainDescribed.sourceVersion,
+        material: mainDescribed.material ?? null,
         truncated: Boolean(mainDecoded.truncated),
         rendered: mainDecoded.rendered ?? null,
         metrics: mainAnalysis.metrics,
@@ -1134,6 +1216,9 @@ export async function runCheckup({
     }
     if (mainDescribed.project?.soloActive) {
       payload.warnings.push('渲染时有轨道处于独奏状态，听到的不是完整混音。')
+    }
+    if (mainDescribed.origin === 'material') {
+      payload.warnings.push('这是素材原始文件：片段上的裁剪、增益、淡入淡出和效果都没有应用。要听处理后的声音，用 clips 指定片段。')
     }
     payload.seconds = round((Date.now() - started) / 1000, 1)
     const reportPath = join(targetDir, 'checkup.md')

@@ -203,6 +203,7 @@ export function summarizeCheckup(result) {  if (!result) return null
       }
       : null,
     file: result.analysis.file ?? null,
+    material: result.analysis.material ?? null,
     comparison: result.comparison
       ? {
         otherLabel: result.comparison.otherLabel,
@@ -388,7 +389,7 @@ export const earsToolDefinition = finalizeTool({
   description:
     'Analyse local audio. Choose tasks independently or combine them in order: separate (vocal and backing stems), transcribe (timed words), score (vocal notes with lyrics, phrase boundaries and alignment flags), checkup (levels, loudness, clipping, silence, spikes, channels, plus an A/B comparison). Results are local files and timing data. No project or voicebank is required. ' +
     'For a vocal score from a mixed song run all three. For a dry vocal use transcribe + score. For dialogue or timed words use transcribe only. For stems alone use separate. ' +
-    'checkup is the only task that takes a saved project: pass project:"<id>" with optional tracks, clips, range (seconds) and compareWith (a second file or project) to hear the committed arrangement, a single clip, or just 34–36 s. It renders the saved project.json, so trims, offsets, speed, effects, mute and solo are included; an unsaved draft is reported, never substituted. It needs no model and never edits the project. Loudness is LUFS (ITU-R BS.1770-4), reported apart from RMS; every doubt comes with a time to re-listen. ' +
+    'checkup is the only task that takes a saved project: pass project:"<id>" with optional tracks, clips, materials (the original file), range (seconds) and compareWith (a second file, material or project) to hear the committed arrangement, a single clip, or just 34–36 s. It renders the saved project.json, so trims, offsets, speed, effects, mute and solo are included; an unsaved draft is reported, never substituted. It needs no model and never edits the project. Loudness is LUFS (ITU-R BS.1770-4), reported apart from RMS; every doubt comes with a time to re-listen. ' +
     'Use language:"zh" for Chinese or "en" for English, "auto" if unknown. Chinese is read by FunASR and English by Whisper Medium. A leftover Whisper small is a compatibility fallback. The result identifies the engine that actually read the words. The upgrade hint applies only when the old small ran. ' +
     'Default workspace jobs return product paths and, for a score, earsJob and a compact handoff with note ranges, unmatched words and warnings. The reference is accepted by anyaudio_sing. Check analysis for the actual signal used. To retry the same input pass retry.outDir as outDir; for a follow-up about a narrower range, pass that outDir too and the stored check-up answers without rendering again. Missing components are named under Settings → AnyAudio → 耳朵. Never download models yourself.',
   parameters: {
@@ -413,6 +414,13 @@ export const earsToolDefinition = finalizeTool({
         type: 'array',
         items: { type: 'string' },
         description: 'Project clips to analyse on their own (ids). The clip keeps its gain, fades, effects and place in project time.',
+      },
+      materials: {
+        type: 'array',
+        items: { type: 'string' },
+        description:
+          'One project material id, to hear the original file as it came in: no trim, gain, fades or effects. '
+          + 'Use this to compare an original against the processed clip. Give only one.',
       },
       range: {
         type: 'object',
@@ -639,7 +647,7 @@ export const earsToolDefinition = finalizeTool({
     const input = typeof args.input === 'string' ? args.input.trim() : ''
     const projectRef = typeof args.project === 'string' ? args.project.trim() : ''
     if (!input && !projectRef) {
-      throw new Error('anyaudio_ears 需要 input（本地音频文件路径）或 project（已保存工程 id）之一。')
+      throw new Error('anyaudio_ears 需要 input（本地音频文件路径）、project（已保存工程 id）或 materials（工程素材 id）之一。')
     }
     const sourcePath = input ? (isAbsolute(input) ? input : resolve(workspaceRoot, input)) : ''
 
@@ -687,6 +695,7 @@ export const earsToolDefinition = finalizeTool({
           range: rangeArgs(args.range),
           tracks: listArgs(args.tracks),
           clips: listArgs(args.clips),
+          materials: listArgs(args.materials),
           ffmpeg,
           jobDir,
           // A follow-up naming the same folder may be answered from the stored
