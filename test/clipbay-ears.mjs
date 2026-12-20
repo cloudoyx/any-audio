@@ -139,8 +139,13 @@ await step('a material can be the comparison version', async () => {
   })
   assert.equal(status, 200, JSON.stringify(data))
   assert.ok(data.checkup.comparison, 'a comparison came back')
+  assert.equal(data.checkup.comparison.comparable, true)
+  assert.equal(data.checkup.comparison.window.seconds, 1, 'the window is the shorter side')
+  assert.equal(data.checkup.comparison.alignment.sameOrigin, false, 'project seconds are not material seconds')
+  assert.ok(data.checkup.comparison.alignment.note.includes('时间原点不同'))
   assert.ok(Array.isArray(data.checkup.comparison.differences))
   assert.ok(data.checkup.comparison.limits.length > 0)
+  assert.ok(data.checkup.comparison.limits.some((limit) => limit.includes('只对照对齐窗口')))
 })
 
 await step('the GET method and a missing client header are refused', async () => {

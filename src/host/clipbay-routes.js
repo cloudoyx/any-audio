@@ -832,9 +832,12 @@ async function handle(req, res, { url, method, path, ctx }) {
     let compareWith = null
     const compareMaterialId = typeof body?.compareMaterial === 'string' ? body.compareMaterial.trim() : ''
     if (compareMaterialId) {
+      // Described as a material (not a bare file path): the report then says the
+      // comparison side is the untouched original, with its own file clock.
       const material = await materialFor(root, projectId, compareMaterialId)
       compareWith = {
-        input: await materialPath(root, projectId, compareMaterialId),
+        project: projectId,
+        materials: [compareMaterialId],
         label: material.label || material.file || compareMaterialId,
       }
     }

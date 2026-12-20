@@ -155,7 +155,8 @@ function jobDirFor(workspaceRoot, source, requested, { suffix = '' } = {}) {
  * eight places worth a re-listen. The per-100 ms series and every finding stay
  * in the job folder's checkup.json, and `report` points at the readable one.
  */
-export function summarizeCheckup(result) {  if (!result) return null
+export function summarizeCheckup(result) {
+  if (!result) return null
   const metrics = result.analysis.metrics
   const longestSilence = [...(metrics.silence ?? [])].sort((left, right) => right.seconds - left.seconds)[0] ?? null
   return {
@@ -209,7 +210,8 @@ export function summarizeCheckup(result) {  if (!result) return null
         otherLabel: result.comparison.otherLabel,
         comparable: result.comparison.comparable,
         reason: result.comparison.reason ?? null,
-        overlap: result.comparison.overlap ?? null,
+        window: result.comparison.window ?? null,
+        alignment: result.comparison.alignment ?? null,
         differences: result.comparison.differences ?? [],
         conditions: result.comparison.conditions ?? [],
         limits: result.comparison.limits ?? [],
@@ -246,12 +248,15 @@ function compareArgs(value) {
   if (!value || typeof value !== 'object') return null
   const input = typeof value.input === 'string' ? value.input.trim() : ''
   const project = typeof value.project === 'string' ? value.project.trim() : ''
+  const materials = listArgs(value.materials)
   if (!input && !project) return null
   return {
     ...(input ? { input } : {}),
     ...(project ? { project } : {}),
     ...(listArgs(value.tracks).length ? { tracks: listArgs(value.tracks) } : {}),
     ...(listArgs(value.clips).length ? { clips: listArgs(value.clips) } : {}),
+    ...(materials.length ? { materials } : {}),
+    ...(value.label ? { label: String(value.label) } : {}),
     ...(rangeArgs(value.range) ? { range: rangeArgs(value.range) } : {}),
   }
 }
@@ -296,13 +301,17 @@ function checkupLines(checkup) {
     if (!comparison.comparable) {
       lines.push(`版本对照：无法对照（${comparison.reason}）`)
     } else {
-      lines.push(`版本对照：与 ${comparison.otherLabel} 比 ${comparison.overlap.fromSec}–${comparison.overlap.toSec}s`)
+      const window = comparison.window
+      lines.push(`版本对照：与 ${comparison.otherLabel} 比 ${window.seconds}s（主版本 ${window.main.fromSec}–${window.main.toSec}s，对照 ${window.other.fromSec}–${window.other.toSec}s）`)
+      lines.push(`对齐：${comparison.alignment.note}`)
       for (const difference of comparison.differences.slice(0, 6)) {
         if (difference.delta === null || difference.delta === undefined) continue
         lines.push(`- ${difference.name}：${difference.a}${difference.unit} → ${difference.b}${difference.unit}（${difference.delta > 0 ? '+' : ''}${difference.delta}）`)
       }
       const mismatched = comparison.conditions.filter((condition) => !condition.same)
       if (mismatched.length) lines.push(`可比条件不一致：${mismatched.map((condition) => condition.condition).join('、')}`)
+      const limits = comparison.limits.slice(0, 3)
+      if (limits.length) lines.push(`对照局限：${limits.join(' ')}`)
     }
   }
   for (const warning of checkup.warnings ?? []) lines.push(`注意：${warning}`)
@@ -438,13 +447,20 @@ export const earsToolDefinition = finalizeTool({
       compareWith: {
         type: 'object',
         description:
-          'A second version to compare against the input/project: another file or another saved project, with its own optional range. '
-          + 'Both sides are measured with the same settings and only the overlapping time range is compared.',
+          'A second version to compare against the input/project: another file, another saved project, or one of its materials, with its own optional range. '
+          + 'Both sides are measured over the same window length, starting at each side\'s own window start; when the two time origins differ (project seconds vs material seconds) '
+          + 'the report says they are aligned by window start, not the same instant.',
         properties: {
           input: { type: 'string' },
           project: { type: 'string' },
           tracks: { type: 'array', items: { type: 'string' } },
           clips: { type: 'array', items: { type: 'string' } },
+          materials: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'One material of that project, heard as the untouched original.',
+          },
+          label: { type: 'string', description: 'How to name this version in the report.' },
           range: {
             type: 'object',
             properties: { startSec: { type: 'number' }, endSec: { type: 'number' } },
@@ -574,8 +590,8 @@ export const earsToolDefinition = finalizeTool({
           description:
             'Sound check-up: what was analysed (saved project, clip, tracks, range, time origin), loudness in LUFS with RMS kept separate, '
             + 'peaks and suspected clipping, silence runs, isolated spikes, channel balance, findings that each carry a time to re-listen, '
-            + 'an optional A/B comparison over the overlapping range, and the paths of the full local report (checkup.md / checkup.json). '
-            + 'reused:true means the answer came from an earlier stored measurement instead of a new render.',
+            + 'an optional A/B comparison measured over one equal window (with its alignment, conditions and limits), and the paths of the full local report (checkup.md / checkup.json). '
+            + 'reused:true means the answer came from an identical earlier request; a different range or comparison is always measured again.',
         },
         reuse: { oneOf: [{ type: 'object', additionalProperties: true }, { type: 'null' }], description: 'What was reused: the separation and/or the transcript.' },
         retry: {
