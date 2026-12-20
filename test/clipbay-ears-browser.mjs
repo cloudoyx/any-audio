@@ -105,7 +105,27 @@ const CHECKUP = {
     ],
   },
   file: null,
-  comparison: null,
+  comparison: {
+    otherLabel: '工程《体检验证》的素材 mat_bed（原始文件）',
+    comparable: true,
+    reason: null,
+    window: { seconds: 2, main: { fromSec: 34, toSec: 36 }, other: { fromSec: 0, toSec: 2 } },
+    alignment: {
+      mode: 'start-aligned',
+      sameOrigin: false,
+      note: '两边时间原点不同：主版本从「工程 34 秒」起，对照版本从「文件 0 秒」起，按各自窗口起点对齐取 2 秒；对齐后的同一序号不等于同一条时间轴上的同一刻。',
+    },
+    differences: [
+      { name: '积分响度', unit: 'LUFS', a: -14.2, b: -17.9, delta: -3.7, note: '响度差本身不是错。' },
+      { name: '采样峰值', unit: 'dBFS', a: -0.8, b: -3.2, delta: -2.4, note: '峰值变化常来自音量或效果链。' },
+    ],
+    conditions: [
+      { condition: '时间对齐', a: '工程秒 34s 起', b: '文件秒 0s 起', same: false },
+      { condition: '对照窗口', a: '2s', b: '2s', same: true },
+    ],
+    limits: ['只对照对齐窗口内的 2 秒；这一窗口之外的差异没有算进来。', '响度变化说明"声音变了"，不能说明"变得更好"。'],
+    findings: [],
+  },
   warnings: [],
   report: '.anyaudio/ears/check-prj_ears-1737/checkup.md',
   data: '.anyaudio/ears/check-prj_ears-1737/checkup.json',
@@ -222,7 +242,7 @@ await test('the title row carries a 体检 entry, and opening it measures nothin
 await test('with nothing selected the drawer offers the whole project only', async () => {
   await page.getByRole('button', { name: '整首工程' }).waitFor()
   assert.equal(await page.getByRole('button', { name: '选中的片段' }).count(), 0, 'no clip is selected')
-  assert.equal(await page.getByRole('button', { name: '选中的时间段' }).count(), 0, 'no range is selected')
+  assert.equal(await page.getByRole('button', { name: '选中时间段的混音' }).count(), 0, 'no range is selected')
 })
 
 await test('the check runs on demand and shows measured facts', async () => {
@@ -238,7 +258,16 @@ await test('the check runs on demand and shows measured facts', async () => {
   await page.screenshot({ path: join(outDir, 'ears-checkup-result.png') })
 })
 
-await test('clicking a finding moves the playhead to it and keeps the drawer open', async () => {
+await test('the comparison shows its window, its differences and its limits', async () => {
+  await page.getByText('版本对照').waitFor()
+  await page.getByText('工程《体检验证》的素材 mat_bed（原始文件） · 同一窗口 2s').waitFor()
+  await page.getByText('-14.2 → -17.9 LUFS（-3.7）').waitFor()
+  await page.getByText('只对照对齐窗口内的 2 秒；这一窗口之外的差异没有算进来。').waitFor()
+  await page.getByText('不一致的可比条件：时间对齐').waitFor()
+  await page.getByText('对齐后的同一序号不等于同一条时间轴上的同一刻', { exact: false }).waitFor()
+})
+
+await test('clicking a finding says what will play, and switching scope clears the old report', async () => {
   const before = await page.getByText(/^\d:\d\d\.\d \/ /).first().textContent()
   assert.ok(/^0:0/.test(before.trim()), `playhead starts at the top: ${before}`)
   await page.getByText('34.6s 有一个孤立尖峰，比周围响 22.4 dB。').click()
@@ -246,7 +275,13 @@ await test('clicking a finding moves the playhead to it and keeps the drawer ope
   const after = await page.getByText(/^\d:\d\d\.\d \/ /).first().textContent()
   assert.ok(after.trim().startsWith('0:34.1'), `the playhead went to the finding's replay start: ${after}`)
   await page.getByText('耳朵体检').waitFor()
+  await page.getByText('试听 34.1–35.1s：播放剪辑台当前混音', { exact: false }).waitFor()
   await page.screenshot({ path: join(outDir, 'ears-checkup-locate.png') })
+  // Choosing another scope must not leave the previous answer on screen.
+  await page.getByRole('button', { name: '整首工程' }).click()
+  await page.waitForTimeout(120)
+  assert.equal(await page.getByText('34.6s 有一个孤立尖峰，比周围响 22.4 dB。').count(), 0, 'the old result is gone')
+  assert.equal(await page.getByText('版本对照').count(), 0, 'and so is its comparison')
 })
 
 await test('a selected clip becomes the default scope for the next check', async () => {
@@ -268,7 +303,13 @@ await test('a selected time range is offered and sent as a range', async () => {
         import * as React from 'react'
         import { createRoot } from 'react-dom/client'
         import { EarsPanel } from './src/client/clipbay/ears-panel.js'
-        const transport = { seek() {}, play() {}, pause() {} }
+        const transport = {
+          playing: false, positionSec: 0,
+          seek(seconds) { globalThis.__calls.push(['seek', seconds]) },
+          play(seconds) { globalThis.__calls.push(['play', seconds]) },
+          pause() { globalThis.__calls.push(['pause']) },
+        }
+        globalThis.__calls = []
         createRoot(document.getElementById('range-root')).render(React.createElement(EarsPanel, {
           open: true, onClose() {}, root: 'C:\\\\Workspace', projectId: 'prj_ears',
           project: { id: 'prj_ears', name: '体检验证', tracks: [] }, materials: [],
@@ -293,7 +334,7 @@ await test('a selected time range is offered and sent as a range', async () => {
   })
   await rangePage.setContent('<!doctype html><base href="http://ui.test/"><meta charset="utf-8"><style>html,body{margin:0;height:100%;background:#15181e;color:#ecedf2}#range-root{position:relative;width:900px;height:680px}</style><div id="range-root"></div>')
   await rangePage.addScriptTag({ content: rangeBundle.outputFiles[0].text })
-  await rangePage.getByRole('button', { name: '选中的时间段' }).click()
+  await rangePage.getByRole('button', { name: '选中时间段的混音' }).click()
   await rangePage.getByRole('button', { name: '开始体检' }).click()
   await rangePage.getByText('耳朵体检').waitFor()
   await rangePage.waitForFunction(() => document.body.innerText.includes('LUFS'))
@@ -303,6 +344,60 @@ await test('a selected time range is offered and sent as a range', async () => {
   await rangePage.close()
 })
 
+await test('a check of a material cannot be located on the timeline, and says so', async () => {
+  const materialBundle = await build({
+    stdin: {
+      contents: `
+        import * as React from 'react'
+        import { createRoot } from 'react-dom/client'
+        import { EarsPanel } from './src/client/clipbay/ears-panel.js'
+        globalThis.__calls = []
+        const transport = {
+          playing: false, positionSec: 0,
+          seek(seconds) { globalThis.__calls.push(['seek', seconds]) },
+          play(seconds) { globalThis.__calls.push(['play', seconds]) },
+          pause() { globalThis.__calls.push(['pause']) },
+        }
+        createRoot(document.getElementById('material-root')).render(React.createElement(EarsPanel, {
+          open: true, onClose() {}, root: 'C:\\\\Workspace', projectId: 'prj_ears',
+          project: { id: 'prj_ears', name: '体检验证', tracks: [] }, materials: [],
+          selection: null, range: null, transport, dirty: true,
+        }))
+      `,
+      resolveDir: root,
+      sourcefile: 'ears-material-probe.js',
+      loader: 'js',
+    },
+    bundle: true, write: false, format: 'iife', platform: 'browser',
+    define: { 'process.env.NODE_ENV': '"production"' },
+  })
+  const materialPage = await browser.newPage({ viewport: { width: 900, height: 700 } })
+  await materialPage.route('**/api/dsh-any-audio/**', async (route) => {
+    const url = new URL(route.request().url())
+    if (url.pathname.endsWith('/clipbay/ears/checkup')) {
+      const material = {
+        ...CHECKUP,
+        origin: 'material',
+        timeOrigin: 'file',
+        timeOriginLabel: '素材秒（0 = 这个素材文件的开头）',
+        comparison: null,
+      }
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, checkup: material }) })
+    }
+    return route.fulfill({ status: 200, contentType: 'application/json', body: '{"ok":true}' })
+  })
+  await materialPage.setContent('<!doctype html><base href="http://ui.test/"><meta charset="utf-8"><style>html,body{margin:0;height:100%;background:#15181e;color:#ecedf2}#material-root{position:relative;width:900px;height:680px}</style><div id="material-root"></div>')
+  await materialPage.addScriptTag({ content: materialBundle.outputFiles[0].text })
+  await materialPage.getByRole('button', { name: '开始体检' }).click()
+  await materialPage.getByText('34.6s 有一个孤立尖峰，比周围响 22.4 dB。').waitFor()
+  await materialPage.getByText('这一条不在工程时间轴上（素材/文件），剪辑台无法定位到这里。').first().waitFor()
+  await materialPage.getByText('34.6s 有一个孤立尖峰，比周围响 22.4 dB。').click()
+  await materialPage.waitForTimeout(250)
+  const calls = await materialPage.evaluate(() => globalThis.__calls)
+  assert.deepEqual(calls, [], 'nothing was played: the finding is not on the timeline')
+  await materialPage.close()
+})
+
 await test('no page error escaped during the run', async () => {
   assert.deepEqual(errors, [])
 })
@@ -310,3 +405,4 @@ await test('no page error escaped during the run', async () => {
 await browser.close()
 console.log(`\n${passed} passed, ${failed} failed`)
 if (failed > 0) process.exit(1)
+
