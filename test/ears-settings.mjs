@@ -127,6 +127,7 @@ const statusFixture = {
       env: { id: 'zh', runtimeInstalled: false, depsReady: false, ready: false, mb: 430 },
     },
     { id: 'score', mb: 376, installed: false },
+    { id: 'music', mb: 83.6, installed: false },
   ],
   ready: { separate: false, transcribe: false, 'transcribe-zh': false, score: false },
   transcribe: {
@@ -142,9 +143,9 @@ const statusFixture = {
 step('the install list has the shared base and one dictation item per language', () => {
   const rows = earsInstallRows(statusFixture)
   assert.deepEqual(rows.map((row) => row.label),
-    ['耳朵基础环境', '分轨（人声与其余）', '英文听写（Whisper Medium）', '中文听写（FunASR）', '识谱（GAME 1.0.3）'])
+    ['耳朵基础环境', '分轨（人声与其余）', '英文听写（Whisper Medium）', '中文听写（FunASR）', '识谱（GAME 1.0.3）', '节拍与小节（Beat This!）'])
   assert.equal(rows[0].label, '耳朵基础环境', 'the base belongs to the ears, not to singing')
-  assert.deepEqual(rows.map((row) => row.mb), [185.1, 63.7, 1459.7, 1666, 376])
+  assert.deepEqual(rows.map((row) => row.mb), [185.1, 63.7, 1459.7, 1666, 376, 83.6])
   assert.equal(rows[2].installed, true, 'an installed item is marked installed')
   assert.match(rows[3].detail, /中文环境还没建/, 'a language pack without its environment says which half is missing')
 })
@@ -198,7 +199,7 @@ step('every install row explains itself', () => {
 step('a partial install shows only what is missing and keeps removal reachable', () => {
   const plan = earsInstallPlan(statusFixture)
   assert.equal(plan.complete, false, 'one installed component is not a complete install')
-  assert.deepEqual(plan.missingRows.map((row) => row.id), ['base', 'separate', 'transcribe-zh', 'score'])
+  assert.deepEqual(plan.missingRows.map((row) => row.id), ['base', 'separate', 'transcribe-zh', 'score', 'music'])
   assert.deepEqual(plan.installedRows.map((row) => row.id), ['transcribe'])
   assert.equal(plan.showPanel, true, 'a partial install still needs its panel')
   // The page source offers install, check and removal in that panel.
@@ -221,7 +222,7 @@ step('a complete install folds the list away, and management brings it back', ()
   assert.equal(folded.showPanel, false, 'a list of installed things is noise')
   const managed = earsInstallPlan(complete, { managing: true })
   assert.equal(managed.showPanel, true, 'managing must reopen the list for checks and removal')
-  assert.equal(managed.installedRows.length, 5)
+  assert.equal(managed.installedRows.length, 6)
   // A running install keeps its progress visible even if the last status said done.
   assert.equal(earsInstallPlan(complete, { installing: true }).showPanel, true)
 })
@@ -266,6 +267,29 @@ step('every Chinese string used by the ears tab has an English translation', () 
   const missing = [...keys].filter((key) => !i18n.includes(`'${key.replace(/'/g, "\\'")}':`))
   assert.deepEqual(missing, [], `untranslated keys: ${missing.join(' | ')}`)
   assert.ok(keys.size >= 20, `expected the ears tab to have real text, saw ${keys.size} keys`)
+})
+
+step('the music model row and partial status describe optional harmony degradation without auto-install', () => {
+  const partial = {
+    schema: 2,
+    ok: true,
+    base: { installed: true, mb: 184.8, runtimeInstalled: true, depsReady: true },
+    components: statusFixture.components.map((component) => ({ ...component, installed: component.id !== 'music' })),
+    ready: { separate: true, transcribe: true, 'transcribe-zh': true, score: true, music: false },
+    transcribe: { en: { ready: true }, zh: { ready: true }, legacy: { installed: false }, compliant: true },
+  }
+  const plan = earsInstallPlan(partial)
+  const row = plan.rows.find((item) => item.id === 'music')
+  assert.ok(row, 'music row exists')
+  assert.equal(row.installed, false, 'missing Beat This! is a missing optional row')
+  assert.match(row.desc, /可选/)
+  assert.match(row.desc, /固定时间窗/)
+  assert.match(row.desc, /不会自动下载/)
+  assert.deepEqual(plan.missingRows.map((item) => item.id), ['music'])
+  const source = readFileSync(join(root, 'src/client/settings.js'), 'utf8')
+  assert.match(source, /固定时间窗和声可用/)
+  const i18n = readFileSync(join(root, 'src/client/i18n.js'), 'utf8')
+  assert.ok(i18n.includes("'可选组件（约 84 MB）"), 'English translation for optional music description is missing')
 })
 
 step('the English table translates the ears tab label and the tool switch', () => {

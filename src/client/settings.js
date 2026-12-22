@@ -1267,6 +1267,10 @@ const EARS_ITEM_TEXT = {
     label: () => t('识谱（GAME 1.0.3）'),
     desc: () => t('把人声听成音符，并把词挂到音上，产出可改的带词谱。'),
   },
+  music: {
+    label: () => t('节拍与小节（Beat This!）'),
+    desc: () => t('可选组件（约 84 MB）：给一段音频找出拍速、拍点、小节、调性与每拍和弦。只有拍速、拍点和小节需要它；未安装时仍返回调性、低音与固定时间窗的和声候选（不报拍速、拍点或拍号）。是否安装由你在这里决定，不会自动下载。'),
+  },
 }
 
 /**
@@ -1501,7 +1505,7 @@ function EarsTab({ state, reload, notify }) {
   // `ready.transcribe` says "dictation works in some accepted language"; the
   // chips and the checklist want to know which one, so they read the per-language
   // flags instead of that summary.
-  const earsItemIds = ['separate', 'transcribe', 'transcribe-zh', 'score']
+  const earsItemIds = ['separate', 'transcribe', 'transcribe-zh', 'score', 'music']
   const readyOf = (id) => {
     if (id === 'transcribe') return Boolean(status?.transcribe?.en?.ready ?? status?.ready?.transcribe)
     if (id === 'transcribe-zh') return Boolean(status?.transcribe?.zh?.ready ?? status?.ready?.['transcribe-zh'])
@@ -1547,6 +1551,9 @@ function EarsTab({ state, reload, notify }) {
                   `${EARS_ITEM_TEXT[id].label()}：${readyOf(id) ? t('已安装') : t('未安装')}`)),
               ),
               h('div', { style: S.desc }, ready ? t('耳朵已就绪，接口与识谱都可用。') : t('尚未就绪：{0}', missingReady.join('、') || t('耳朵基础环境'))),
+              status.base?.installed && !readyOf('music')
+                ? h('div', { style: S.desc }, t('固定时间窗和声可用：节拍与小节（Beat This!）可选，未安装时仍返回调性、低音与和弦候选，但不报拍速、拍点、拍号或小节。'))
+                : null,
             ),
           status.transcribe?.legacy?.installed && !status.transcribe?.compliant
             ? h('div', { style: S.desc }, t('这台机器上还留着旧的 Whisper small（兼容用）：能出词，但它不是达标配置——中文应为 FunASR，英文应为 Whisper Medium。'))

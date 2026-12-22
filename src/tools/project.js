@@ -575,7 +575,7 @@ export const projectToolDefinition = finalizeTool({
           `Rendered ${Number(value.durationSec).toFixed(2)}s of ${value.trackCount} tracks (${value.clipCount} clips) → ${value.relative || value.file}`,
           `peak ${Number(value.peakDb).toFixed(1)} dBFS, RMS ${Number(value.rmsDb).toFixed(1)} dBFS`,
           value.clipping ? `⚠ ${value.warning}` : null,
-          'The clip bay shows this project as it is on disk, so no further step is needed.',
+          'The clip bay shows this project as it is on disk. For original music or a rearrangement, an export is not the end of the check: before delivering the finished file, run the check sequence in the anyaudio skill on the actual audio (anyaudio_ears music for tempo and harmony, perform against earScore, coord between real stems only), resolve doubts and re-check; checkup alone does not replace these checks. If a model is missing or music is degraded, say which check did not run and keep the others. For a tight deadline, reuse existing rendered clips for unchanged sections where their position or level can serve the existing plan (move, trim, gain, pan or fades without re-rendering); write new material only where another simultaneous or separate sounding occurrence or a changed phrase needs it. Follow the requested duration, tempo and ending, and do not replace checks or sounding audio with silence, placeholders or a shortened piece. To reuse an unchanged rendered part, move, trim or adjust its existing clip in the project rather than rendering the same score again; copy only for a genuine new occurrence in another place.',
         ].filter(Boolean).join('\n')
       }
       if (value.mode === 'create') {
@@ -610,7 +610,7 @@ export const projectToolDefinition = finalizeTool({
         // MP4 looked like a separate ffmpeg run, so an agent took that route and
         // left the project describing an arrangement nobody could watch (I-05).
         const pictureNote = value.video?.path
-          ? `The project now has a picture (${value.tracks.length} tracks, ${Number(value.durationSec).toFixed(2)}s). anyaudio_project mode:"render" format:"mp4" produces the finished file with this picture and the mixed audio.`
+          ? `The project now has a picture (${value.tracks.length} tracks, ${Number(value.durationSec).toFixed(2)}s). For original music or a rearrangement, before anyaudio_project mode:"render" format:"mp4", run anyaudio_ears music on the actual audio for tempo and harmony, perform against the score, and coord between stems; resolve doubts and re-check. checkup measures levels only and does not replace these checks; if a model is missing, name the skipped check and keep the others.`
           : null
         if (value.silent) {
           return [

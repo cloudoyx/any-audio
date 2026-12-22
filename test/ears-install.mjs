@@ -289,10 +289,35 @@ await step('every third-party module the engine imports is in the base packages'
   const imported = new Set()
   for (const name of files) {
     const source = readFileSync(join(engineDir, name), 'utf8')
-    for (const match of source.matchAll(/^\s*(?:from|import)\s+([A-Za-z_][\w.]*)/gm)) {
-      const module = match[1].split('.')[0]
-      if (stdlib.has(module) || module.startsWith('ears_')) continue
-      imported.add(module)
+    const lines = source.split(/\r?\n/)
+    // Read Python only through its own tokenizer: prose in triple-quoted
+    // docstrings such as "from recently confirmed..." is not an import.
+    let inTriple = null
+    for (let index = 0; index < lines.length; index++) {
+      const line = lines[index]
+      if (inTriple) {
+        if (line.includes(inTriple)) inTriple = null
+        continue
+      }
+      const quotes = line.match(/"""|'''/g)
+      if (quotes) {
+        let open = null
+        for (const quote of quotes) {
+          if (!open) open = quote
+          else if (open === quote) open = null
+        }
+        if (open) { inTriple = open; continue }
+      }
+      const code = line.replace(/#.*$/, '')
+      if (/^[ \t]*(from|import)[ \t]+/.test(code) && /^[ \t]*(from|import)[ \t]+[A-Za-z_][\w.]*/.test(code)
+        && !/^[ \t]*from[ \t]+[A-Za-z_][\w.]*[ \t]+import[ \t]/.test(code) === false
+        || /^[ \t]*import[ \t]+[A-Za-z_][\w.]*/.test(code)) {
+        const match = code.replaceAll('\\', ' ').match(/^[ \t]*(?:from|import)[ \t]+([A-Za-z_][\w.]*)/)
+        if (!match) continue
+        const module = match[1].split('.')[0]
+        if (stdlib.has(module) || module.startsWith('ears_')) continue
+        imported.add(module)
+      }
     }
   }
   const installed = new Set(defaultManifest().pipPackages.map((spec) => spec.split(/[=<>!]/)[0].replace(/-/g, '_')))
@@ -378,7 +403,7 @@ await step('actual sizes and estimates are distinguishable', async () => {
 await step('item selection always pulls the base in and keeps the fixed order', async () => {
   assert(JSON.stringify(normalizeEarsItems('separate')) === JSON.stringify(['base', 'separate']), 'single id')
   assert(JSON.stringify(normalizeEarsItems(['score', 'separate'])) === JSON.stringify(['base', 'separate', 'score']), 'list')
-  assert(JSON.stringify(normalizeEarsItems('all')) === JSON.stringify(['base', 'separate', 'transcribe', 'transcribe-zh', 'score']), 'all')
+  assert(JSON.stringify(normalizeEarsItems('all')) === JSON.stringify(['base', 'separate', 'transcribe', 'transcribe-zh', 'score', 'music']), 'all')
   assert(JSON.stringify(normalizeEarsItems('transcribe-zh')) === JSON.stringify(['base', 'transcribe-zh']), 'Chinese pack pulls the base in')
   assert(normalizeEarsItems([]).length === 0, 'nothing selected means nothing installed')
   assert(normalizeEarsItems('nonsense').length === 0, 'an unknown id installs nothing')
@@ -448,6 +473,28 @@ await step('a second install reuses verified files and asks the mirror for nothi
   } finally {
     await mirror.close()
   }
+})
+
+await step('a same-size damaged model is not reported as installed', async () => {
+  const manifest = defaultManifest()
+  const component = manifest.components.find((item) => item.id === 'music')
+  const [front, ...rest] = component.files
+  const root = join(testDir, 'music-digest-check')
+  const frontPath = join(root, front.path)
+  await mkdir(dirname(frontPath), { recursive: true })
+  await writeFile(frontPath, Buffer.alloc(front.bytes))
+  let status = await earsStatus({ root, manifest })
+  let music = status.components.find((item) => item.id === 'music')
+  assert(music.filesInstalled === false, 'zero bytes must not pass the digest check')
+  assert(music.installed === false, 'an all-zero weight is not installed')
+  await writeFile(frontPath, Buffer.alloc(front.bytes, 7))
+  status = await earsStatus({ root, manifest })
+  music = status.components.find((item) => item.id === 'music')
+  assert(music.files[0].actualBytes === front.bytes, 'the damaged file has the expected byte count')
+  assert(music.files[0].digestMatches === false, 'the digest exposes same-size damage')
+  assert(music.installed === false, 'same-size damage must not read as installed')
+  assert(status.ready.music === false, 'a damaged music model cannot be ready')
+  assert(rest.length === 1, 'the beat graph is the other required file')
 })
 
 await step('a truncated model is detected and downloaded again', async () => {

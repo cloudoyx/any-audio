@@ -5,6 +5,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { loadEarsScore, summarizeEarsScore } from '../src/audio/ears-score-ref.js'
 import { earsToolDefinition } from '../src/tools/ears.js'
+import { musicToolDefinition } from '../src/tools/music.js'
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
 const workspace = join(root, '.anyaudio', 'test-ears-guidance')
@@ -172,6 +173,26 @@ await test('one registered skill for production, analysis needs no project', asy
   assert.match(index, /analysis alone.*without creating a project/i)
   assert.doesNotMatch(index, /anyaudio-(?:ears|scoring|clipbay)\b/)
   assert.match(index, /only tools on your list/i)
+})
+
+await test('tool prompts and the loaded skill share the pre-export checks', async () => {
+  const guide = await readFile(join(root, 'src', 'skills', 'anyaudio.md'), 'utf8')
+  const index = await readFile(join(root, 'src', 'index.js'), 'utf8')
+  const musicText = [musicToolDefinition.description, ...Object.values(musicToolDefinition.parameters.properties).map((p) => p.description ?? '')].join('\n')
+  for (const text of [guide, earsText, musicText, index]) {
+    assert.match(text, /tempo and harmony|速度与和声/, 'identify tempo and harmony from the actual audio')
+    assert.match(text, /perform/, 'check the score against audio')
+    assert.match(text, /coord/, 'check coordination between parts')
+    assert.match(text, /resolve doubts and re-check|处理疑点并复查|逐条处理报出的疑点/, 'handle doubts and re-check')
+    assert.match(text, /checkup[^.]{0,120}(does not replace|does not replace|never replaces|不代替|不替代|不能替代)/i, 'checkup is not a substitute')
+    assert.match(text, /if a model is missing|某个模型缺失|模型缺失时|缺模型/i, 'missing model must be named')
+  }
+  assert.doesNotMatch(musicText, /then render the project for the finished file/i)
+  assert.doesNotMatch(index, /then render the project for the finished file/i)
+  assert.doesNotMatch(earsText, /Next:.*render the project/i)
+  const guideOut = guide.slice(guide.indexOf('原创与重编曲的导出前流程'))
+  assert.match(guideOut, /实际生成的音频/, 'checks read the actual rendered audio')
+  assert.match(guideOut, /重跑/, 'doubts lead to re-checking')
 })
 
 await rm(workspace, { recursive: true, force: true })

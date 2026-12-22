@@ -80,6 +80,18 @@ const skillPath = path.join(out, 'skills', 'anyaudio', 'SKILL.md');
 const hostGuide = await readFile(skillPath, 'utf8');
 const productionGuide = await readFile(path.join(repo, 'src', 'skills', 'anyaudio.md'), 'utf8');
 await writeFile(skillPath, hostGuide.trimEnd() + '\n\n' + productionGuide, 'utf8');
+if (!hostGuide.includes('anyaudio_ears') || !hostGuide.includes('earScore')) {
+  throw new Error('host skill setup is missing the pre-delivery ear checks');
+}
+const syncedGuide = await readFile(path.join(repo, 'src', 'skills', 'anyaudio.md'), 'utf8');
+const requiredGuideText = ['音乐分析用 `music`', '演奏核查用 `perform`', '协调性用 `coord`', '原创与重编曲的导出前流程'];
+const loaded = await readFile(skillPath, 'utf8');
+if (!loaded.includes(hostGuide.trimEnd() + '\n\n' + syncedGuide)) {
+  throw new Error('skill sync failed: packed guide differs from src/skills/anyaudio.md');
+}
+for (const phrase of requiredGuideText) {
+  if (!loaded.includes(phrase)) throw new Error(`skill sync is missing: ${phrase}`);
+}
 
 const deps = await collectDeps();
 for (const name of deps) {

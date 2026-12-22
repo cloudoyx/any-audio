@@ -243,7 +243,7 @@ export const ttsToolDefinition = finalizeTool({
         if (file.delivered) lines.push(`  delivered copy: ${file.delivered}`)
       }
       if (value.warnings?.length) lines.push(`Warnings:\n${value.warnings.map((warning) => `- ${warning}`).join('\n')}`)
-      lines.push(`In project ${value.projectId}. Next: add music and effects with their own projectId, then render the project for the finished file.`)
+      lines.push(`In project ${value.projectId}. Before delivering finished original music or a rearrangement to the user, check the actual audio with anyaudio_ears music (tempo and harmony), perform against earScore for the score, and coord only where real separate stems exist (say so if none do); resolve doubts and re-check after changes. checkup measures levels only and does not replace these checks; if a model is missing or music is degraded to fixed-window harmony, name the skipped or degraded check and keep the others.`)
       return lines.join('\n')
     }),
   },

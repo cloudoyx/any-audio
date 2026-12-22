@@ -69,7 +69,7 @@ await step('the schema asks only for what is needed and names the tasks', () => 
   // of a file, so neither is required by the schema alone; the tool refuses a
   // call that names neither.
   assert.deepEqual(schema.required, [])
-  assert.deepEqual(schema.properties.tasks.items.enum, [...EARS_TASKS, 'checkup'])
+  assert.deepEqual(schema.properties.tasks.items.enum, [...EARS_TASKS, 'checkup', 'score_coord'])
   assert.ok(schema.properties.project, 'a saved project can be the target of a check-up')
   assert.ok(schema.properties.range, 'a time range can narrow the analysis')
   assert.ok(schema.properties.compareWith, 'a second version can be compared')

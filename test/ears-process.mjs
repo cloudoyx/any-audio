@@ -287,6 +287,84 @@ await step('a compatibility model is enough to start, and the worker labels it',
   assert(String(job.zhPython).includes('zh-env'), 'the Chinese interpreter has its own place')
 })
 
+await step('a mixed explicit request keeps the completed task when the optional music model is absent', async () => {
+  const dir = join(testDir, 'job-partial')
+  const partialWorker = join(testDir, 'partial-worker.mjs')
+  await writeFile(partialWorker, `
+import { readFile, writeFile } from 'node:fs/promises'
+const i = process.argv.indexOf('--request')
+const job = JSON.parse(await readFile(process.argv[i + 1], 'utf8'))
+await writeFile(job.resultPath, JSON.stringify({
+  ok: true, tasks: job.tasks,
+  products: { perform: 'job-partial/perform.json', music: 'job-partial/music.json' },
+  perform: { attacks: 2 }, music: { bpm: null, harmonyDegraded: true, analysisUnit: 'fixed-window', key: 'C major' },
+  skipped: [{ task: 'music', component: 'music', degraded: true }],
+}))
+`, 'utf8')
+  const result = await runEarsJob({
+    command: process.execPath,
+    args: [partialWorker],
+    workspaceRoot: root,
+    input: source,
+    outDir: dir,
+    tasks: ['perform', 'music'],
+    scorePath: join(testDir, 'song.score.json'),
+    scoreTracks: ['lead'],
+    musicDir: join(testDir, 'missing-beat-model'),
+    uvr: fixture, whisper: fixture, game: fixture,
+    continuePartial: true,
+  })
+  assert(result.ok === true, 'the runnable task is not swallowed by the missing beat model')
+  assert(result.skippedTasks?.some((entry) => entry.task === 'music' && entry.degraded === true), 'the optional beat gap names music')
+  assert(result.products?.perform === 'job-partial/perform.json', 'earlier completion survives')
+  assert(result.perform?.attacks === 2, 'the performed summary survives')
+  assert(result.music?.harmonyDegraded === true, 'the music answer survives as harmony-only')
+  const job = JSON.parse(await readFile(join(dir, 'job.json'), 'utf8'))
+  assert(job.tasks.join(',') === 'perform,music', 'music is still sent so it can return harmony')
+  assert(job.beat_model_available === false, 'the worker is told the beat model is absent')
+  assert(job.musicFallback === true, 'the worker is asked for the music fallback')
+  assert(job.continuePartial === true, 'the worker may keep partial outputs')
+})
+
+await step('music alone without the beat model still returns a usable harmony job', async () => {
+  const dir = join(testDir, 'job-music-harmony-only')
+  const worker = join(testDir, 'music-fallback-worker.mjs')
+  await writeFile(worker, `
+import { readFile, writeFile } from 'node:fs/promises'
+const i = process.argv.indexOf('--request')
+const job = JSON.parse(await readFile(process.argv[i + 1], 'utf8'))
+await writeFile(job.resultPath, JSON.stringify({
+  ok: true, tasks: job.tasks, products: { music: 'job-music-harmony-only/music.json' },
+  music: { bpm: null, harmonyDegraded: true, analysisUnit: 'fixed-window', key: 'C major' },
+  skipped: [{ task: 'music', component: 'music' }],
+}))
+`, 'utf8')
+  const result = await runEarsJob({
+    command: process.execPath, args: [worker], workspaceRoot: root,
+    input: source, outDir: dir, tasks: ['music'], musicDir: join(testDir, 'absent-beat-model'),
+  })
+  assert(result.ok === true, 'music does not fail for a missing optional beat model')
+  assert(JSON.stringify(result.tasks) === '["music"]', 'music stays in the task list')
+  assert(result.skippedTasks.length === 1 && result.skippedTasks[0].degraded === true, 'the harmony-only answer is marked degraded')
+  assert(result.music.harmonyDegraded === true, 'the result says it is harmony-only')
+  const job = JSON.parse(await readFile(join(dir, 'job.json'), 'utf8'))
+  assert(job.musicFallback === true, 'the worker request asks for harmony fallback')
+  assert(job.beat_model_available === false, 'the worker request carries the missing beat-model state')
+  assert(job.continuePartial === false, 'music degrades even without continuePartial')
+})
+
+await step('another missing model still fails an explicit task that needs it', async () => {
+  let error = null
+  try {
+    await runEarsJob({
+      command: process.execPath, args: [fixture], workspaceRoot: root,
+      input: source, outDir: join(testDir, 'job-partial-other'),
+      tasks: ['separate'], uvr: join(testDir, 'absent-separation-model'), whisper: fixture, game: fixture, continuePartial: true,
+    })
+  } catch (caught) { error = caught }
+  assert(error && error.code === 'MISSING_COMPONENT' && error.component === 'separate')
+})
+
 await rm(testDir, { recursive: true, force: true })
 console.log(`\n${passed} passed, ${failed} failed`)
-if (failed > 0) process.exit(1)
+if (failed) process.exit(1)

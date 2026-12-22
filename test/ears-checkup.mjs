@@ -650,9 +650,9 @@ await step('a material is measured as the original file, without clip processing
   )
 })
 
-await step('the tool keeps the three old tasks unchanged and adds checkup', async () => {
+await step('the tool keeps the three old tasks unchanged and adds music, perform, coord, checkup and score_coord', async () => {
   const schema = earsToolDefinition.parameters
-  assert.deepEqual(schema.properties.tasks.items.enum, ['separate', 'transcribe', 'score', 'checkup'])
+  assert.deepEqual(schema.properties.tasks.items.enum, ['separate', 'transcribe', 'score', 'music', 'perform', 'coord', 'checkup', 'score_coord'])
   assert.deepEqual(schema.required, [])
   const seen = []
   setEarsJobRunner(async (options) => {

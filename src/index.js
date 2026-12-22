@@ -20,7 +20,7 @@ export const inject = ['tools']
 const SKILL_NAME = 'anyaudio'
 const SKILL_SOURCE = 'any-audio'
 const SKILL_DESCRIPTION =
-  'AnyAudio 音频创作与编辑指南。制作歌曲、翻唱、配乐、配音、有声书、音效、视频声音或修改工程时，查阅对应场景的工作流程、创作判断和交付检查。单独查询音源、分轨、听写或识谱可直接按工具说明操作。'
+  'AnyAudio 音频创作与编辑指南。制作歌曲、翻唱、配乐、配音、有声书、音效、视频声音或修改工程时，查阅对应场景的工作流程、创作判断、交付检查与原创/重编曲的成品核查（音乐分析、谱面演奏核查、声部协调与复查）。单独查询音源、分轨、听写、识谱或体检可直接按工具说明操作。'
 
 // Only enabled capabilities appear here. Parameters belong to the tools,
 // cross-tool decisions and examples to the shared guide.
@@ -30,7 +30,7 @@ const PROMPT_LINE = {
   tts: '- anyaudio_tts — spoken audio. Engine and voice come from what the user configured in Settings → AnyAudio. Always leave provider and voice out unless the person asked for a change.',
   sing: '- anyaudio_sing — synthesise editable vocals from notes or an existing score reference.',
   sfx: '- anyaudio_sfx — find, inspect and place recorded or synthesised effects.',
-  ears: '- anyaudio_ears — analyse local audio. Separate vocals and backing, transcribe timed words, or extract a vocal score. Each result can stand alone.',
+  ears: '- anyaudio_ears — analyse local audio. Separate vocals and backing, transcribe timed words, extract a vocal score, or find beats, bars, chords and key for a time range. Each result can stand alone. perform checks a score against audio, coord compares parts. checkup measures levels only; it does not replace these checks before export.',
   project: '- anyaudio_project — create, read, edit and render multitrack projects.',
 }
 
@@ -40,6 +40,7 @@ For a new production create an editable project first. Keep every line of one vo
 Use mode:"read" before editing. Change only the range requested. There is no undo for agent edits. Never overwrite or delete a material to fix a mix.
 Change the balance with clip gain, not by rendering the material again. Avoid re-generating a whole score for a level change.
 Use project render for final audio or video, no direct ffmpeg assembly. Do not re-normalise after the first export.
+For original music or a rearrangement, generate and export, then before delivering the finished result to the user, check the actual audio: analyse it for tempo and harmony with anyaudio_ears music, run perform against earScore (a mix against the whole score, each real stem against its own part if stems were kept) and coord between real stems (only when separate stems exist; say so when they do not), resolve doubts and re-check after changes. Do not blame flagged pitches or clashes on overtones without evidence; verify, correct misattributed analysis, and re-check. checkup measures levels only and does not replace those checks. If a model is missing or music is degraded to fixed-window harmony, say which check did not run or lacked beats and keep the others. Follow the anyaudio skill for the full pre-delivery workflow.
 When creating video, plan sound unless silence was requested or finished audio is already supplied. Preserve the source video.`
 
 /**

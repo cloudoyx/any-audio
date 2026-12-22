@@ -76,6 +76,14 @@ const WHISPER_EN_MIRROR = 'https://modelscope.cn/models/pengzhendong/faster-whis
 // The compatibility model: readable, never counted as the accepted one.
 const WHISPER_SMALL_DIR = 'models/whisper/faster-whisper-small'
 
+// Beats and bars: Beat This! (Foscarin, Schlüter, Widmer, ISMIR 2024, MIT) as an
+// ONNX conversion. Revision and digests are pinned and were checked against the
+// research copy on this machine (2026-12-21) — same bytes under both names.
+// Optional: only the beat/bar part of a music analysis needs it; chords and keys
+// are computed from the signal itself.
+const MUSIC_REPO = 'nilsbc/beat-this-onnx'
+const MUSIC_REV = '0d66b58ee1b3b42ec5e82334949626295f3ed82b'
+
 // Chinese dictation: FunASR's paraformer-zh combination — the same three models
 // the accepted run transcribed Chinese with. Digests come from ModelScope and
 // were confirmed against the copies already on this machine.
@@ -181,6 +189,8 @@ export function defaultManifest() {
   const game = (file) => `${HF}/${GAME_REPO}/resolve/${GAME_REV}/${file}`
   const gameMirror = (file) => `${HF_MIRROR}/${GAME_REPO}/resolve/${GAME_REV}/${file}`
   const funasr = (repo) => (file) => funasrUrl(repo, file)
+  const music = (file) => `${HF}/${MUSIC_REPO}/resolve/${MUSIC_REV}/${file}`
+  const musicMirror = (file) => `${HF_MIRROR}/${MUSIC_REPO}/resolve/${MUSIC_REV}/${file}`
 
   const separate = [
     { ...modelFile('models/uvr/UVR-MDX-NET-Voc_FT.onnx', 66762490, '534b2070fcc7df514b13ef660dc8cbb328679c2374d04354a5c42bb14ecce111'), urls: [GH_PROXIES[0] + uvrFile, GH_PROXIES[1] + uvrFile, uvrFile] },
@@ -245,6 +255,11 @@ export function defaultManifest() {
     urls: [GH_PROXIES[0] + GAME_ZIP, GH_PROXIES[1] + GAME_ZIP, GAME_ZIP],
   }
 
+  const musicFiles = [
+    { ...modelFile('models/music/logmel.onnx', 4468830, 'f5afa499f5a42b05ea89a214561170cd4b76f92d67d3227f7c9833e8d79bbb43'), urls: [musicMirror('logmel.onnx'), music('logmel.onnx')] },
+    { ...modelFile('models/music/beat_this_final0.onnx', 83162700, 'a7e2c68b27f9db6a73416017f784ea8551a01373f4955a98db018827760c4a14'), urls: [musicMirror('beat_this_final0.onnx'), music('beat_this_final0.onnx')] },
+  ]
+
   const runtime = {
     file: 'cpython-3.12.16+20261110-x86_64-pc-windows-msvc-install_only.tar.gz',
     bytes: 47000000,
@@ -280,6 +295,7 @@ export function defaultManifest() {
         dirs: { asr: 'models/funasr/asr', vad: 'models/funasr/vad', punc: 'models/funasr/punc' },
       },
       { id: 'score', mb: mb(sum(score)), files: score, archive: scoreArchive },
+      { id: 'music', mb: mb(sum(musicFiles)), files: musicFiles, dir: 'models/music' },
     ],
     legacy: { id: 'transcribe-small', dir: WHISPER_SMALL_DIR, mb: mb(sum(legacy)), files: legacy },
   }
@@ -325,6 +341,7 @@ export function earsPaths(root, manifest = defaultManifest()) {
     whisperLegacy: join(root, manifest.legacy?.dir ?? WHISPER_SMALL_DIR),
     funasr: { asr: null, vad: null, punc: null },
     game: null,
+    music: null,
     zhPython: earsZhPython(root),
     zhEnv: join(root, 'zh-env'),
     zhDeps: join(root, 'zh-env', 'deps.ok'),
@@ -334,6 +351,7 @@ export function earsPaths(root, manifest = defaultManifest()) {
     if (component.id === 'separate') out.uvr = join(root, component.files[0].path)
     if (component.id === 'transcribe') out.whisper = join(root, component.dir)
     if (component.id === 'score') out.game = dirname(join(root, component.files[0].path))
+    if (component.id === 'music') out.music = join(root, component.dir)
     if (component.id === 'transcribe-zh') {
       for (const key of Object.keys(out.funasr)) out.funasr[key] = join(root, component.dirs[key])
     }
@@ -1076,9 +1094,17 @@ export async function earsStatus(options = {}) {
     for (const spec of component.files) {
       const path = join(root, spec.path)
       const size = await fileSize(path)
-      files.push({ path, present: size > 0, bytes: spec.bytes, actualBytes: size })
+      const sizeMatches = size > 0 && size === spec.bytes
+      // A file with the right name and byte count can still be damaged. Check
+      // the published digest before calling an installed component usable.
+      const digestMatches = sizeMatches ? (!spec.sha256 || await sha256File(path) === spec.sha256) : false
+      files.push({
+        path, present: size > 0, bytes: spec.bytes, actualBytes: size,
+        sizeMatches, ...(spec.sha256 ? { digestMatches } : {}),
+      })
     }
-    const filesInstalled = files.every((file) => file.present && file.actualBytes === file.bytes)
+    const filesInstalled = files.every((file) => file.present && file.actualBytes === file.bytes
+      && (file.digestMatches === undefined || file.digestMatches))
     const presentBytes = files.reduce((total, file) => total + file.actualBytes, 0)
     // The Chinese models are useless without the environment that reads them, so
     // "installed" covers both. A models folder without its interpreter is
@@ -1144,6 +1170,9 @@ export async function earsStatus(options = {}) {
     transcribeZh: chineseReady,
     'transcribe-zh': chineseReady,
     score: base.installed && Boolean(installedById.get('score')),
+    // Beats and bars need the beat model on top of the base runtime; the chord
+    // and key part of a music analysis runs on numpy/scipy alone.
+    music: base.installed && Boolean(installedById.get('music')),
   }
   ready.transcription = ready.transcribe
   const legacy = await legacyInstalled(root, manifest)
@@ -1202,7 +1231,7 @@ async function probePython(python) {
   }
 }
 
-export const EARS_ITEM_IDS = ['base', 'separate', 'transcribe', 'transcribe-zh', 'score']
+export const EARS_ITEM_IDS = ['base', 'separate', 'transcribe', 'transcribe-zh', 'score', 'music']
 
 /**
  * Expand "all" / a single id / a list into a clean, ordered item list.

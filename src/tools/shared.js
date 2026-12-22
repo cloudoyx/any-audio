@@ -340,7 +340,8 @@ export function jsonSafe(value) {
     }
     return out
   }
-  if (typeof value === 'number') return Number.isFinite(value) ? value : -120
+  if (typeof value === 'number') return Number.isFinite(value) ? (value === 0 ? 0 : value) : -120
+  if (typeof value === 'bigint') return value.toString()
   return value
 }
 

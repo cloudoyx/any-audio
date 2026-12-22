@@ -14,6 +14,7 @@ import { readConfig } from '../config.js'
 import { attachMaterialFile } from '../project/attach.js'
 import { projectDir } from '../project/paths.js'
 import { renderVst3Stem } from './instrument.js'
+import { inspectMusicMaterials, writeMusicAudit } from '../audio/ears-score-export.js'
 import { deliverCopy, deliveryPath, finalizeTool, nowStamp, readJsonParam, relativeToWorkspace, requireProjectId, scratchPath, seconds as clampSeconds, textRenderer, workspaceRootOf, writeWavFile } from './shared.js'
 
 function describeTracks(tracks) {
@@ -356,7 +357,8 @@ export const musicToolDefinition = finalizeTool({
     'Render an instrumental score to WAV in projectId. With stems:true each score track becomes a separate project track. Each track needs a source id from anyaudio_sources list. Use instrument for SoundFont (GM alias, program or {program,bank,name}), preset for VST3 (omit for its default). Drum kits use the default bank or font override. ' +
     'Score: {title, tracks:[{name,source,instrument,preset,gainDb,pan,reverb,drums,humanize:{timingMs,velocity},notes}], automation:[{track,controller,points:[[sec,value]]}]}. Up to 16 tracks. Notes: [startSec,durSec,pitch,velocity,art?] in seconds. Pitch accepts MIDI numbers, names like F#4, or arrays for chords. Velocity 1–127 defaults to 88. ' +
     'VST3 articulations sus, pm, ls and hp require matching instrument support. Chord strum-down and strum-up work on either source with successive notes 18 ms apart. Object notes may set expr (CC11, 0–127). It starts at 127, reaches each value at note end, and affects the whole channel. Simultaneous marks use the lower value. ' +
-    'Each track\'s gainDb sets the level its stem is rendered at. Levels are measured as part of rendering. A gap over 12 dB below the loudest part triggers a warning. Subsequent playback gain lives on the project clip.',
+    'Each track\'s gainDb sets the level its stem is rendered at. Levels are measured as part of rendering. A gap over 12 dB below the loudest part triggers a warning. Subsequent playback gain lives on the project clip. ' +
+    'Keep scores concise: a chord array is one simultaneous chord; strum-down/strum-up expands it as staggered attacks. Write only the attacks you need; for sustained parts hold the note with duration, velocity and accents instead of retriggering every beat. Do not add expression curves just to save note count: CC automation and expr curves can expand to one control change per 50 ms, so use them sparingly only where shaping is essential. For quick folk arrangements use a sparse arpeggio skeleton or longer chord durations, not hundreds of repeated notes. For long scores, write the score JSON to a file in sections using your file editing tool, not the shell, and pass its path. For an unchanged passage already rendered, reuse its clip in the project (move, trim, or adjust clip gain/pan/fades) rather than re-rendering; there is no clip-copy operation, so write only genuinely new or changed short sections when another occurrence needs independent placement. There are no chord-name, automatic arpeggio or repeat directives; unsupported fields are ignored. Follow the requested duration, tempo and start/ending, including the needed tail; do not shorten the piece, use silent/empty tracks to pad it, or skip checks. The reply includes earScore (a compiled audit score usable by anyaudio_ears perform), stemFiles (track/material/clip/audio mapping), and earCalls with ready-to-use perform/coord arguments. For original music or a rearrangement, this render is not the final delivery by itself: before rendering the final file, run anyaudio_ears music on the actual audio for tempo and harmony, perform against earScore (use earCalls.perform; a mix checks the whole score, each real stem checks only its own part), and, only where stems:true produced at least two real stems, coord with earCalls.coord; when no coord call is returned, say there are no separate stems to compare rather than inventing one. After changes, resolve doubts and re-check whenever an issue is fixed or a checked part was changed, comparing the issue list. checkup measures levels only and does not replace these checks; if a model is missing or music is degraded to fixed-window harmony, name which check was skipped or lacks beats and keep the others. Do not claim a check ran unless its call actually returned.',
   parameters: {
     type: 'object',
     properties: {
@@ -397,6 +399,13 @@ export const musicToolDefinition = finalizeTool({
         vst3: { type: 'array', items: { type: 'object', additionalProperties: true } },
         tracks: { type: 'array', items: { type: 'object', additionalProperties: true } },
         stems: { type: 'array', items: { type: 'string' } },
+        stemFiles: { type: 'array', items: { type: 'object', additionalProperties: true } },
+        earScore: { type: 'object', additionalProperties: true, description: 'Compiled score exported for this render: path (.ears-score.json readable by anyaudio_ears perform), file, kind, durationSec, and tracks with note counts. Mix: all parts; stems: one entry per rendered stem.' },
+        earFiles: { type: 'array', items: { type: 'object', additionalProperties: true }, description: 'Each music audio on disk mapped to its material, track, clip and the score track it was rendered from (scoreTrack for stems).' },
+        earCalls: {
+          type: 'object', additionalProperties: true,
+          description: 'Ready-to-call anyaudio_ears arguments generated from this render, not a record that the checks were run: perform is one entry per music material with input/score/scoreTracks/args (stems check only their own part, a mix checks the whole score); coord is [{ sources:[{path,label}], args }] only when stems:true produced at least two actual stem files. An empty coord array means no part-to-part coordination check was requested or possible; do not substitute a mix or a made-up track.',
+        },
         warnings: { type: 'array', items: { type: 'string' } },
       },
     },
@@ -411,6 +420,13 @@ export const musicToolDefinition = finalizeTool({
         describeTracks(value.tracks ?? []),
       ]
       if (value.stems?.length) lines.push(`Stems (relative levels kept): ${value.stems.join(', ')}`)
+      if (value.stemFiles?.length) lines.push(...value.stemFiles.map((entry) => `- stem ${entry.trackName}: ${entry.file} (material ${entry.materialId}, clip ${entry.clipId})`))
+      if (value.earScore) {
+        lines.push(`Ear audit score: ${value.earScore.path} (${value.earScore.tracks.map((track) => `${track.name}:${track.notes}`).join(', ')})`)
+        if (value.earCalls?.perform?.length) lines.push(`anyaudio_ears perform calls (${value.earCalls.perform.length}): ${value.earCalls.perform.map((call) => `${call.trackName} → ${call.args.scoreTracks?.join(', ') ?? 'all tracks'}`).join('; ')}`)
+        if (value.earCalls?.coord?.length) lines.push(`anyaudio_ears coord call ready: earCalls.coord[0].args (${value.earCalls.coord[0].args.sources.map((source) => source.label).join(' / ')}); these calls have not run yet`)
+        else lines.push('anyaudio_ears coord: no call was prepared (stems:true is needed for at least two separate stems; a single mix cannot be checked as separate parts).')
+      }
       if (value.warnings?.length) lines.push(`Warnings:\n${value.warnings.map((warning) => `- ${warning}`).join('\n')}`)
       const placed = value.attached ?? []
       lines.push(placed.length
@@ -421,7 +437,7 @@ export const musicToolDefinition = finalizeTool({
       // that does not know the levels are already here calls the tool again to
       // find out, which is the whole "render four times" loop.
       lines.push('Per-track levels above were measured during this render and are recorded in the material index — no second call is needed to see the balance. To change the balance, adjust the clip gain in the project (anyaudio_project, target:"clip", field:"gainDb"); do not render the score again.')
-      lines.push('Next: the project holds this music now — add narration and effects with their own projectId, then render the project for the finished file.')
+      lines.push(`This render is not yet the final deliverable. For original music or a rearrangement, check the actual audio with anyaudio_ears music for tempo and harmony, perform against earScore using earCalls.perform (a mix checks the whole score, each stem only its own part), and coord only when real stems were prepared; the earCalls above are inputs to call, not results. Before rendering the finished file, resolve doubts and re-check after every issue fixed or checked part changed, comparing the issue list. checkup measures levels only and does not replace these checks. If a model is missing or music is degraded to fixed-window harmony, name the skipped or degraded check and keep the others.`)
       return lines.join('\n')
     }),
   },
@@ -614,6 +630,16 @@ export const musicToolDefinition = finalizeTool({
     const primary = delivered
       ?? (attached[0]?.file ? join(projectDir(workspaceRoot, projectId), attached[0].file) : null)
 
+    const writtenNames = attached.map((entry) => entry.trackName)
+    let scoreAudit = null
+    if (attached.length) {
+      try {
+        scoreAudit = writeMusicAudit(workspaceRoot, projectId, compiled)
+      } catch (error) {
+        compiled.warnings.push(`耳朵用的核查谱面没有写成：${error.message}`)
+      }
+    }
+    const earMaterial = scoreAudit ? inspectMusicMaterials(workspaceRoot, projectId, attached, { score: scoreAudit, stems: args.stems === true }) : null
     const tracks = compiled.tracks.map((track) => {
       const assignment = plan.layout.get(track.name)
       const level = levels.get(track.name)
@@ -703,6 +729,20 @@ export const musicToolDefinition = finalizeTool({
       stems,
       stemsNormalized: false,
       attached,
+      stemFiles: attached.map((entry) => ({
+        materialId: entry.materialId,
+        file: relativeToWorkspace(workspaceRoot, join(projectDir(workspaceRoot, projectId), entry.file)).replace(/\\/g, '/'),
+        absolutePath: join(projectDir(workspaceRoot, projectId), entry.file),
+        trackId: entry.trackId,
+        trackName: entry.trackName,
+        clipId: entry.clipId,
+        startSec: entry.startSec,
+      })),
+      ...(earMaterial ? {
+        earScore: earMaterial.score,
+        earFiles: earMaterial.entries,
+        earCalls: { perform: earMaterial.perform, coord: earMaterial.coord },
+      } : {}),
       warnings,
     }
   },

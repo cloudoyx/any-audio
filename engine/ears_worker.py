@@ -258,7 +258,7 @@ def stale_message(decision):
 
 def run(job):
     started = time.time()
-    state = {"timings": {}, "analysis": None, "reuse": {"separation": "none", "words": "none"}}
+    state = {"timings": {}, "analysis": None, "reuse": {"separation": "none", "words": "none"}, "partial": None}
     try:
         payload = run_job(job, state, started)
     except Exception as error:  # noqa: BLE001 - the caller needs the real reason
@@ -271,6 +271,15 @@ def run(job):
         payload.setdefault("timings", rounded(state["timings"]))
         if state["analysis"]:
             payload.setdefault("analysis", state["analysis"])
+        # A missing component discovered inside the worker keeps every finished
+        # product alongside the failure: the caller can show what survived.
+        if job.get("continuePartial") and state.get("partial"):
+            partial = state["partial"]
+            payload.setdefault("products", partial.get("products") or {})
+            payload["skipped"] = list(partial.get("skipped") or [])
+            for key in ("tasks", "reuse", "music", "perform", "coord", "transcribe", "wordsVerified", "wordCount", "language", "score", "outDir"):
+                if key in partial and key not in payload:
+                    payload[key] = partial[key]
         return payload
     # run_job measures the total before it writes report.json; keep that number
     # so the report and the answer do not disagree.
@@ -284,22 +293,29 @@ def run(job):
 def run_job(job, state, started):
     out_dir = os.path.abspath(job["outDir"])
     os.makedirs(out_dir, exist_ok=True)
-    source = os.path.abspath(job["input"])
-    if not os.path.isfile(source):
-        return fail("INPUT_NOT_FOUND", f"input audio not found: {source}")
     tasks = [task for task in job.get("tasks") or [] if task]
     if not tasks:
         return fail("BAD_REQUEST", "no task selected")
+    listed = [entry for entry in (job.get("sources") or []) if isinstance(entry, dict) and entry.get("path")]
+    raw_input = job.get("input") or (listed[0]["path"] if tasks == ["coord"] and len(listed) >= 2 else None)
+    if not raw_input:
+        return fail("INPUT_REQUIRED", "coord needs two or more sources when input is omitted" if tasks == ["coord"] else "input audio is required")
+    source = os.path.abspath(str(raw_input))
+    if not os.path.isfile(source):
+        return fail("INPUT_NOT_FOUND", f"input audio not found: {source}")
     threads = int(job.get("threads") or 4)
     ffmpeg = job.get("ffmpeg") or None
     language = job.get("language") or "auto"
     timings = state["timings"]
-    result = {"ok": True, "input": source, "outDir": out_dir, "tasks": tasks, "products": {}}
+    result = {"ok": True, "input": source, "outDir": out_dir, "tasks": list(tasks), "products": {}}
+    state["partial"] = result
 
     def stopped(code, message, stage=None, extra=None):
         payload = fail(code, message, stage, extra)
         if state["analysis"]:
             payload["analysis"] = state["analysis"]
+        if isinstance(extra, dict) and "partial" in extra:
+            payload["partial"] = extra["partial"]
         return payload
 
     model_path = job.get("uvr") or None
@@ -413,7 +429,112 @@ def run_job(job, state, started):
         result["analysis"] = analysis
         result["products"]["analysis"] = analysis_path
 
-    # 3. Transcription: one entry point, one engine per language ----------------
+    # 3b. Performance and coordination: score vs audio, part vs part -------------
+    if "perform" in tasks:
+        score_path = job.get("score")
+        if not score_path or not os.path.isfile(str(score_path)):
+            return stopped("BAD_REQUEST", "perform needs a .score.json to compare against", "perform")
+        import ears_perform
+
+        perform_source, perform_kind = source, "input"
+        backing_path = os.path.join(stems_dir, "backing.wav")
+        if vocal_path and os.path.isfile(backing_path):
+            perform_source, perform_kind = backing_path, "backing"
+        elif model_path and os.path.isfile(model_path) and os.path.isfile(backing_path):
+            # The folder already holds stems: use the accompaniment only when the
+            # separation record still matches this input, never on a guess.
+            with Timer(timings, "fingerprint"):
+                decision = ears_resume.verify(out_dir, source, model_path, need_stems=True)
+            if decision.get("ok"):
+                perform_source, perform_kind = backing_path, "backing"
+        with Timer(timings, "perform"):
+            detail = ears_perform.analyze(
+                perform_source, str(score_path), ffmpeg=ffmpeg, threads=threads,
+                track_names=job.get("scoreTracks") or None, kind=perform_kind,
+            )
+        detail["sourceKind"] = perform_kind
+        path = os.path.join(out_dir, "perform.json")
+        common.dump_json(path, detail)
+        result["products"]["perform"] = path
+        result["perform"] = ears_perform.summarize(detail)
+        result["perform"]["detail"] = path
+
+    if "coord" in tasks:
+        import ears_coord
+
+        wanted = job.get("sources") or []
+        paths = [str(entry.get("path")) for entry in wanted if entry.get("path")]
+        labels = [str(entry.get("label") or os.path.basename(entry.get("path"))) for entry in wanted if entry.get("path")]
+        if not paths:
+            if vocal_path and os.path.isfile(os.path.join(stems_dir, "backing.wav")):
+                paths = [vocal_path, os.path.join(stems_dir, "backing.wav")]
+                labels = ["人声", "伴奏"]
+            else:
+                return stopped("BAD_REQUEST",
+                               "coord needs at least two audio sources (or a separated job)", "coord")
+        if len(paths) < 2:
+            return stopped("BAD_REQUEST", "coord needs at least two audio sources", "coord")
+        missing = [path for path in paths if not os.path.isfile(path)]
+        if missing:
+            return stopped("INPUT_NOT_FOUND", f"coord source not found: {missing[0]}", "coord")
+        with Timer(timings, "coord"):
+            detail = ears_coord.analyze(paths, ffmpeg=ffmpeg, labels=labels,
+                                        lead_index=int(job.get("lead") or 0))
+        path = os.path.join(out_dir, "coord.json")
+        common.dump_json(path, detail)
+        result["products"]["coord"] = path
+        result["coord"] = ears_coord.summarize(detail)
+        result["coord"]["detail"] = path
+
+    if "music" in tasks:
+        import ears_beats
+        import ears_music
+
+        music_dir = job.get("music")
+        beat_available = ears_beats.model_complete(music_dir)
+        allow_fallback = job.get("musicFallback") is True or bool(job.get("continuePartial"))
+        if not beat_available and not allow_fallback:
+            result.setdefault("skipped", []).append({"task": "music", "component": "music"})
+            result["tasks"] = [task for task in result.get("tasks", []) if task != "music"]
+            if job.get("continuePartial"):
+                return result
+            return stopped("MISSING_COMPONENT", "the beat model is not installed", "music",
+                           {"component": "music", "skipped": [{"task": "music", "component": "music"}], "partial": result})
+        stems = (result.get("products") or {}).get("stems") or {}
+        backing = stems.get("backing")
+        # Harmony reads the accompaniment when this folder has one: a lead vocal
+        # fills the spectrum with exactly the melody the words will ask about.
+        if backing and os.path.isfile(backing):
+            music_source, music_kind = backing, "backing"
+        else:
+            music_source, music_kind = source, "input"
+        try:
+            with Timer(timings, "music"):
+                detail = ears_music.analyze(music_source, music_dir, ffmpeg=ffmpeg, threads=threads,
+                                            fallback=not beat_available)
+        except ears_beats.BeatModelMissing:
+            if not allow_fallback:
+                result.setdefault("skipped", []).append({"task": "music", "component": "music"})
+                result["tasks"] = [task for task in result.get("tasks", []) if task != "music"]
+                return stopped("MISSING_COMPONENT", "the beat model is not installed", "music",
+                               {"component": "music", "skipped": [{"task": "music", "component": "music"}], "partial": result})
+            with Timer(timings, "music"):
+                detail = ears_music.analyze(music_source, music_dir, ffmpeg=ffmpeg, threads=threads, fallback=True)
+        music_path = os.path.join(out_dir, "music.json")
+        detail["source"]["kind"] = music_kind
+        detail["source"]["path"] = music_source
+        common.dump_json(music_path, detail)
+        result["products"]["music"] = music_path
+        result["music"] = ears_music.summarize(detail)
+        result["music"]["sourceKind"] = music_kind
+        result["music"]["detail"] = music_path
+        if not beat_available:
+            result["music"]["beatModelAvailable"] = False
+            result["music"]["harmonyDegraded"] = True
+            result["music"]["missingComponent"] = "music"
+            result.setdefault("skipped", []).append({"task": "music", "component": "music", "missing": True, "degraded": True})
+
+    # 4. Transcription: one entry point, one engine per language ----------------
     words = None
     transcribe_info = None
     if "transcribe" in tasks:
@@ -421,8 +542,12 @@ def run_job(job, state, started):
             raw_words, transcribe_info = transcribe_words(
                 job, mono, language, out_dir, threads, timings)
         except TranscribeUnavailable as error:
+            result.setdefault("skipped", []).append({"task": "transcribe", "component": error.component})
+            result["tasks"] = [task for task in result.get("tasks", []) if task != "transcribe"]
+            if job.get("continuePartial"):
+                return result
             return stopped("MISSING_COMPONENT", str(error), "transcribe",
-                           {"component": error.component})
+                           {"component": error.component, "skipped": [{"task": "transcribe", "component": error.component}], "partial": result})
         except TranscribeFailed as error:
             return stopped("TASK_FAILED", str(error), "transcribe",
                            {"component": "transcribe", "reason": "transcribe-failed"})
@@ -444,12 +569,16 @@ def run_job(job, state, started):
         result["transcribe"] = transcribe_info
         state["reuse"]["words"] = "fresh"
 
-    # 4. Score with lyrics -----------------------------------------------------
+    # 5. Score with lyrics -----------------------------------------------------
     if "score" in tasks:
         game_dir = job.get("game")
         if not game_dir or not os.path.isdir(game_dir):
+            result.setdefault("skipped", []).append({"task": "score", "component": "score"})
+            result["tasks"] = [task for task in result.get("tasks", []) if task != "score"]
+            if job.get("continuePartial"):
+                return result
             return stopped("MISSING_COMPONENT", "the score model is not installed", "score",
-                           {"component": "score"})
+                           {"component": "score", "skipped": [{"task": "score", "component": "score"}], "partial": result})
         import ears_game
         import ears_score
         import ears_words

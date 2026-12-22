@@ -27,7 +27,7 @@ const DEFAULT_WORKER = resolve(here, '..', '..', 'engine', 'ears_worker.py')
 // it is handed, so the path never has to be guessed inside Python.
 const ZH_WORKER = resolve(here, '..', '..', 'engine', 'ears_funasr.py')
 
-export const EARS_TASKS = ['separate', 'transcribe', 'score']
+export const EARS_TASKS = ['separate', 'transcribe', 'score', 'music', 'perform', 'coord']
 const DEFAULT_TIMEOUT_MS = 45 * 60 * 1000
 // Formats the analysis can read without a converter. Everything else goes
 // through ffmpeg, which the ears environment deliberately does NOT install: the
@@ -97,14 +97,26 @@ function readWorkerOutput(path) {
  */
 export async function runEarsJob(options = {}) {
   const config = resolveEarsConfig(options)
+  const tasks = (options.tasks ?? EARS_TASKS).filter((task) => EARS_TASKS.includes(task))
+  if (tasks.length === 0) throw new EarsError('no task selected', { code: 'BAD_TASKS' })
   const input = String(options.input ?? '').trim()
-  if (!input) throw new EarsError('input audio is required', { code: 'INPUT_REQUIRED' })
-  const source = isAbsolute(input) ? input : resolve(options.workspaceRoot ?? process.cwd(), input)
+  const coordOnly = tasks.length === 1 && tasks[0] === 'coord'
+  const listedSource = coordOnly && !input && Array.isArray(options.sources) && options.sources.length >= 2
+    ? String(options.sources[0]?.path ?? '').trim()
+    : ''
+  if (!input && !listedSource) {
+    throw new EarsError(
+      coordOnly
+        ? 'coord needs two or more audio sources when no input is given; alternatively give input and request separate with coord to reuse that job\'s stems'
+        : 'input audio is required',
+      { code: 'INPUT_REQUIRED' },
+    )
+  }
+  const selectedInput = input || listedSource
+  const source = isAbsolute(selectedInput) ? selectedInput : resolve(options.workspaceRoot ?? process.cwd(), selectedInput)
   if (!existsSync(source)) {
     throw new EarsError(`input audio not found: ${source}`, { code: 'INPUT_NOT_FOUND' })
   }
-  const tasks = (options.tasks ?? EARS_TASKS).filter((task) => EARS_TASKS.includes(task))
-  if (tasks.length === 0) throw new EarsError('no task selected', { code: 'BAD_TASKS' })
 
   // A compressed input needs a converter, and the ears environment does not
   // install one — so say that here, in words, instead of failing deep inside the
@@ -145,6 +157,7 @@ export async function runEarsJob(options = {}) {
     zhPython: config.zhPython,
     zhWorker: config.zhWorker,
     game: options.game ?? config.paths.game,
+    music: options.musicDir ?? config.paths.music,
   }
   // Dictation is one entry with one engine per language, so what is missing
   // depends on the language asked for. The compatibility model counts here: the
@@ -179,18 +192,58 @@ export async function runEarsJob(options = {}) {
     score: Boolean(effective.game && existsSync(effective.game))
       ? null
       : { what: 'the score model', component: 'score' },
+    // Beats and bars need both Beat This! graphs; the harmony stage itself needs no model.
+    music: effective.music && ['logmel.onnx', 'beat_this_final0.onnx']
+      .every((file) => existsSync(join(effective.music, file)))
+      ? null
+      : { what: 'the beat model (Beat This!)', component: 'music' },
   }
-  for (const task of tasks) {
-    const need = needs[task]
-    if (!need) continue
-    throw new EarsError(
-      `${need.what} is not installed: open Settings → AnyAudio → Ears and install "${need.component}".`,
-      {
-        code: 'MISSING_COMPONENT',
-        component: need.component,
-        hint: `Settings → AnyAudio → Ears → install ${need.component}`,
-      },
-    )
+  const musicWithoutBeat = tasks.includes('music') && needs.music !== null
+  const partial = options.tasks !== undefined && options.continuePartial === true
+  const missingTasks = tasks.filter((task) => task !== 'music' && needs[task])
+  const skippedTasks = partial
+    ? missingTasks.map((task) => ({ task, component: needs[task].component, what: needs[task].what }))
+    : []
+  if (partial && skippedTasks.length) {
+    // Explicit tasks are independent: skip only the stages whose own model is
+    // absent and keep the rest. Music is not in this list: its beat model is
+    // optional, so a missing beat model degrades music to harmony instead of
+    // skipping it or blocking the other requested tasks.
+    const missing = new Set(skippedTasks.map((entry) => entry.task))
+    const runnableTasks = tasks.filter((task) => !missing.has(task))
+    if (!runnableTasks.length) {
+      const first = skippedTasks[0]
+      throw new EarsError(
+        `${first.what} is not installed: open Settings → AnyAudio → Ears and install "${first.component}".`,
+        {
+          code: 'MISSING_COMPONENT', component: first.component, skippedTasks,
+          hint: `Settings → AnyAudio → Ears → install ${first.component}`,
+        },
+      )
+    }
+    tasks.splice(0, tasks.length, ...runnableTasks)
+  } else {
+    for (const task of tasks) {
+      if (partial) break
+      if (task === 'music') continue
+      const need = needs[task]
+      if (!need) continue
+      throw new EarsError(
+        `${need.what} is not installed: open Settings → AnyAudio → Ears and install "${need.component}".`,
+        {
+          code: 'MISSING_COMPONENT', component: need.component,
+          hint: `Settings → AnyAudio → Ears → install ${need.component}`,
+        },
+      )
+    }
+  }
+  if (musicWithoutBeat) {
+    // The beat model is optional: without it, music still returns the measured
+    // key and fixed-window chord candidates, and only beat/bar fields are absent.
+    options.onProgress?.({
+      phase: 'music-fallback', tasks, outDir,
+      message: 'beat model missing; returning harmony without tempo, beats, meter or bars',
+    })
   }
 
   const requestPath = join(outDir, 'job.json')
@@ -199,6 +252,7 @@ export async function runEarsJob(options = {}) {
     input: source,
     outDir,
     tasks,
+    continuePartial: partial,
     language: options.language ?? 'auto',
     lyrics: options.lyrics ?? '',
     triple: Boolean(options.triple),
@@ -215,6 +269,14 @@ export async function runEarsJob(options = {}) {
     funasrWorker: effective.zhWorker,
     cacheDir: config.paths.cache,
     game: effective.game,
+    music: effective.music,
+    musicFallback: musicWithoutBeat,
+    beat_model_available: needs.music === null,
+    score: options.scorePath ?? null,
+    scoreTracks: options.scoreTracks ?? null,
+    sources: options.sources ?? null,
+    lead: Number.isInteger(options.lead) ? options.lead : 0,
+    skippedTasks,
     resultPath,
   }
   await writeFile(requestPath, `${JSON.stringify(job, null, 2)}\n`, 'utf8')
@@ -267,17 +329,43 @@ export async function runEarsJob(options = {}) {
       { code: 'NO_RESULT' })
   }
   await rm(scratch, { recursive: true, force: true }).catch(() => {})
+  if (partial && result.skipped?.length && (result.ok || (musicWithoutBeat && result.code === 'MISSING_COMPONENT' && result.component === 'music' && result.partial?.music))) {
+    // The worker may finish music as harmony-only and still find a missing
+    // dependency later, or an older worker may stop at a missing runner while
+    // keeping the finished products in `partial`. Merge what it completed
+    // instead of hiding usable work behind a failure.
+    const products = { ...(result.products ?? {}), ...(result.partial?.products ?? {}) }
+    const merged = { ...result, ...(result.partial ?? {}), products, ok: true }
+    if (musicWithoutBeat && merged.music) merged.music = { ...merged.music, beatModelAvailable: false, harmonyDegraded: true }
+    const mergedSkipped = [...skippedTasks, ...result.skipped
+      .filter((late) => !skippedTasks.some((seen) => seen.task === late.task))
+      .map((entry) => (musicWithoutBeat && entry.task === 'music'
+        ? { ...entry, component: 'music', what: 'the beat model (Beat This!)', degraded: true }
+        : entry))]
+    return resultOut(merged, mergedSkipped, outDir, requestPath, started)
+  }
+  if (musicWithoutBeat && result.ok) {
+    // The worker only degrades music when its beat component is absent; any
+    // other requested task keeps its own answer. Report the optional gap beside
+    // it rather than turning a usable harmony answer into a failed job.
+    const musicGap = { task: 'music', component: 'music', what: 'the beat model (Beat This!)', missing: true, degraded: true }
+    return resultOut({
+      ...result,
+      ...(result.music ? { music: { ...result.music, beatModelAvailable: false, harmonyDegraded: true } } : {}),
+    }, [...skippedTasks, ...(skippedTasks.some((entry) => entry.task === 'music') ? [] : [musicGap])], outDir, requestPath, started)
+  }
   if (!result.ok) {
     const hint = result.component
       ? ` Install it in Settings → AnyAudio → Ears → ${result.component}.`
       : ''
-    throw new EarsError(`${result.error ?? 'the ears worker failed'}${hint}`, {
+    const failure = new EarsError(`${result.error ?? 'the ears worker failed'}${hint}`, {
       code: result.code ?? 'TASK_FAILED',
       component: result.component,
       hint: result.component ? `Settings → AnyAudio → Ears → install ${result.component}` : undefined,
     })
+    throw failure
   }
-  return { ...result, outDir, requestPath, seconds: result.seconds ?? Math.round((Date.now() - started) / 1000) }
+  return resultOut(result, skippedTasks, outDir, requestPath, started)
 }
 
 /** Import self-check for the installer's last step and for diagnostics. */
@@ -309,4 +397,15 @@ export async function checkEarsPython(options = {}) {
   }
 }
 
-export const __earsProcessTest = { readWorkerOutput }
+export const __earsProcessTest = { readWorkerOutput, resultOut }
+
+function resultOut(result, skipped, outDir, requestPath, started) {
+  return {
+    ...result,
+    ok: true,
+    ...(skipped.length ? { skippedTasks: skipped } : {}),
+    outDir,
+    requestPath,
+    seconds: result.seconds ?? Math.round((Date.now() - started) / 1000),
+  }
+}

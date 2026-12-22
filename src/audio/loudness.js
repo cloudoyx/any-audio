@@ -513,7 +513,7 @@ export function describeChannels(measured) {
   const left = measured.channels?.[0]
   const right = measured.channels?.[1]
   if (!left || !right) return null
-  const balanceDb = round(left.rmsDb - right.rmsDb, 1)
+  const balanceDb = round(left.rmsDb - right.rmsDb, 1) || 0
   const silentChannel = left.peak < 0.001 && right.peak >= 0.001
     ? 'L'
     : right.peak < 0.001 && left.peak >= 0.001
