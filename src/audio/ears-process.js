@@ -20,6 +20,7 @@ import { basename, dirname, extname, isAbsolute, join, resolve } from 'node:path
 import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { earsPaths, earsPython, earsRoot } from './ears-install.js'
+import { assertWorkspaceWritePath } from './ears-store.js'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const DEFAULT_WORKER = resolve(here, '..', '..', 'engine', 'ears_worker.py')
@@ -139,7 +140,6 @@ export async function runEarsJob(options = {}) {
     ? (isAbsolute(options.outDir) ? options.outDir : resolve(options.workspaceRoot ?? process.cwd(), options.outDir))
     : join(options.workspaceRoot ?? process.cwd(), '.anyaudio', 'ears', `${basename(source).replace(/\.[^.]+$/, '')}-${Date.now()}`)
   if (options.assertOutDir !== false && options.workspaceRoot) {
-    const { assertWorkspaceWritePath } = await import('./ears-store.js')
     assertWorkspaceWritePath(options.workspaceRoot, outDir, 'outDir')
   }
   await mkdir(outDir, { recursive: true })

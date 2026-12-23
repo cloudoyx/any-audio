@@ -15,7 +15,15 @@ import { loadEarsScore } from '../src/audio/ears-score-ref.js'
 import { inspectMusicMaterials } from '../src/audio/ears-score-export.js'
 
 const repoRoot = fileURLToPath(new URL('..', import.meta.url))
-const earsRuntimePython = join(process.env.USERPROFILE || '', '.dsh', 'anyaudio', 'ears', 'runtime', 'python.exe')
+const earsRuntimeCandidates = [
+  process.env.EARS_TEST_PYTHON,
+  join(process.env.USERPROFILE || '', '.dsh', 'anyaudio', 'ears', 'runtime', 'python.exe'),
+  'python',
+].filter(Boolean)
+const earsPythonInfo = earsRuntimeCandidates
+  .map((cmd) => ({ cmd, probe: spawnSync(cmd, ['-c', 'import numpy, soundfile'], { encoding: 'utf8' }) }))
+  .find((item) => item.probe.status === 0)
+const earsRuntimePython = earsPythonInfo?.cmd ?? null
 
 let passed = 0
 let failed = 0
@@ -186,7 +194,7 @@ function clearCalls(ws) {
   if (existsSync(ws.callsLog)) rmSync(ws.callsLog, { force: true })
 }
 
-function realPyRunner(ws, { omitSeparate = false } = {}) {
+function realPyRunner(ws) {
   // Route through the real runEarsJob + real Python worker subprocess.
   return (options) => runEarsJob({
     ...options,
@@ -194,7 +202,6 @@ function realPyRunner(ws, { omitSeparate = false } = {}) {
     args: [ws.pyWrapper, join(repoRoot, 'engine')],
     workspaceRoot: ws.root,
     ffmpeg: 'ffmpeg',
-    ...(omitSeparate ? { uvr: null } : {}),
   })
 }
 
@@ -202,8 +209,8 @@ async function cleanup(ws) {
   rmSync(ws.root, { recursive: true, force: true })
 }
 
-const hasPython = existsSync(earsRuntimePython)
-const skipReal = !hasPython && '耳朵运行时 python.exe 不存在，跳过真实 Python 子进程测试'
+const hasPython = Boolean(earsRuntimePython)
+const skipReal = !hasPython && '没有同时带 numpy 和 soundfile 的 Python，跳过真实 Python 子进程测试'
 
 await step('问题1+2（真实 Python 子进程）：先混音听写识谱 → 后分轨 → 再三件套，正反顺序都不串信号、标注与实际文件一致', async () => {
   if (!hasPython) return console.log(`     skip: ${skipReal}`)
@@ -620,7 +627,8 @@ await step('问题4：后端 EARS_STATUS_SCHEMA 为 3，前端设置页与引导
 })
 
 await step('问题5：演奏核查支持 midi 对象音符与数组/对象混合格式（真实 Python perform 引擎验证）', () => {
-  const py = hasPython ? earsRuntimePython : 'python'
+  if (!hasPython) return console.log(`     skip: ${skipReal}`)
+  const py = earsRuntimePython
   const code = [
     'import sys, json',
     `sys.path.insert(0, ${JSON.stringify(join(repoRoot, 'engine'))})`,
