@@ -27,7 +27,7 @@ Agent 负责创意与编排，AnyAudio 提供将声音创意转化为实际音�
 
 <div align="center">
   <img src="docs/assets/daw.png" alt="剪辑台里的一个真实工程" width="100%">
-  <sub>剪辑台里的一个真实工程：旁白、钟琴、马林巴、拨弦低音、暖垫、轻打击各占一轨，六轨十一段素材，语音与音乐共用同一条时间轴</sub>
+  <sub>剪辑台里的一个真实工程（17 轨）：配音、钢琴、弦乐、音效各自成轨，右侧可直接预览画面、调整片段增益与混响效果</sub>
 </div>
 
 ## 它解决什么问题
@@ -39,6 +39,7 @@ Agent 负责创意与编排，AnyAudio 提供将声音创意转化为实际音�
 - **混音自动平衡**：按顺序放置多轨，支持每轨增益、声像与淡入淡出；把某轨标为 `narration` 时，插件会在人声出现时自动下压其它总线；母带做峰值归一，整体不会削波。调完可以逐段试听，不满意再改。
 - **音效与配音**：音效优先取自已安装的音效库（一包真实录音，按名字检索），库里没有再去线上找 CC0，最后才用音源采样或程序化合成；语音支持 Edge TTS、MiMo-V2.5-TTS（官方免费中）与 DeepSeek TTS（用本机 DSH 登录的账号）。
 - **唱歌**：给 Agent 音符和歌词，它在本机合成人声，作为单独一轨进剪辑台；提出歌曲/演唱需求时 Agent 自动调用唱歌工具。
+- **耳朵（听音分析）**：在本机把歌曲分成人声与伴奏，听写出带时间戳的歌词并识成带词谱面；分析拍点、调性与和弦，按谱核查实际演奏是否对得上、多个声部之间是否协调。
 
 ## 先听为快
 
@@ -48,18 +49,18 @@ Agent 负责创意与编排，AnyAudio 提供将声音创意转化为实际音�
 
 ### 《Fly Me to the Moon》bossa nova 版：Agent 自行编曲改编
 
-同一段 57 秒的 bossa nova。A 版不使用 AnyAudio，由模型直接写 NumPy 合成；B 版由 AnyAudio 用本地音源渲染。编曲相同，只换声音来源。
+同一段 57.5 秒的 bossa nova，旋律与结构相同。A 版不使用 AnyAudio，由模型直接写 NumPy 合成；B 版由 AnyAudio 用本地采样音源与 VST3 乐器渲染。声音来源不同。
 
 | | A 版 — 不用 AnyAudio | B 版 — 用 AnyAudio |
 | --- | --- | --- |
-| 峰值 / 平均电平 | -1.5 dBFS / -19.9 dB | -1.5 dBFS / -20.8 dB |
-| 波峰因数 | 18.4 dB | 19.3 dB |
-| 频谱质心 | 1,356 Hz | 1,890 Hz |
-| 4 kHz 以上能量 | 6.8% | 11.6% |
+| 峰值 / 平均电平 | -1.5 dBFS / -19.9 dB | -1.8 dBFS / -23.4 dB |
+| 波峰因数 | 18.4 dB | 21.6 dB |
+| 频谱质心 | 1,356 Hz | 1,633 Hz |
+| 4 kHz 以上能量 | 6.8% | 10.7% |
 
-<table><tr><td width="50%" valign="top"><img src="https://raw.githubusercontent.com/cloudoyx/any-audio/main/samples/music-version-a-waveform.png" width="100%"><sub>音乐 A 版 — 波形与频谱图</sub></td><td width="50%" valign="top"><img src="https://raw.githubusercontent.com/cloudoyx/any-audio/main/samples/music-version-b-waveform.png" width="100%"><sub>音乐 B 版 — 波形与频谱图</sub></td></tr><tr><td>https://github.com/user-attachments/assets/9f496f67-0bd7-496e-96d9-4c2ccb4a28eb</td><td>https://github.com/user-attachments/assets/86ac18e0-f530-452b-9711-7f7471855b80</td></tr></table>
+<table><tr><td width="50%" valign="top"><img src="https://raw.githubusercontent.com/cloudoyx/any-audio/main/samples/music-version-a-waveform.png" width="100%"><sub>音乐 A 版 — 波形与频谱图</sub></td><td width="50%" valign="top"><img src="https://raw.githubusercontent.com/cloudoyx/any-audio/main/samples/music-version-b-waveform.png" width="100%"><sub>音乐 B 版 — 波形与频谱图</sub></td></tr><tr><td>https://github.com/user-attachments/assets/9f496f67-0bd7-496e-96d9-4c2ccb4a28eb</td><td>https://github.com/user-attachments/assets/cdfe916d-f6ac-44c6-a910-f0f03028b8eb</td></tr></table>
 
-B 版使用音源素材，声音更真实，高频细节更多、动态余量更大。
+B 版使用本地采样音源与 VST3 乐器，声音更真实，高频细节更多、动态余量更大。
 
 ### 五句对白的雨夜场景：语音与音效
 
@@ -100,7 +101,7 @@ dsh plugin --profile desktop add dsh-any-audio
 
 如果 DSH 启动的不是 `desktop` profile，把 `desktop` 换成实际使用的 profile 名。装完重启一次 DSH，它才会加载这个插件。
 
-第一次装好插件后，打开一个新对话会看到六步引导：欢迎、装音源、装音效包、选配音引擎、装唱歌引擎、认识剪辑台。每一步都能跳过，也可以稍后在「设置 → AnyAudio → 高级」里点「重新播放引导」再看一遍。
+第一次装好插件后，打开一个新对话会看到七步引导：欢迎、装音源、装音效包、选配音引擎、装唱歌引擎、装耳朵、完成（认识剪辑台入口）。每一步都能跳过，也可以稍后在「设置 → AnyAudio → 高级」里点「重新播放引导」再看一遍。
 
 安装包不带任何声音资源，第一次使用时按需下载安装。默认推荐：
 
@@ -108,6 +109,7 @@ dsh plugin --profile desktop add dsh-any-audio
 - 音效包用 BaseSFX（237 条真实录音，约 161 MB）
 - TTS 引擎用 Edge（也可选 MiMo-TTS，现阶段免费）
 - 唱歌声库用绮萱（甜美女声，约 401 MB）
+- 耳朵按需安装当前界面语言的听写与识谱模型（体积较大，可以先跳过，以后在设置里再装）
 
 ### WorkBuddy
 

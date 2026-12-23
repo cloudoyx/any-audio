@@ -21,7 +21,7 @@ The agent keeps the creative decisions. AnyAudio supplies the tools and executio
 
 <div align="center">
   <img src="docs/assets/daw.png" alt="A real project inside the DAW" width="100%">
-  <sub>A real project in the DAW: narration, glockenspiel, marimba, plucked bass, a warm pad and light percussion each on their own track — six tracks, eleven clips, voices and music on one timeline</sub>
+  <sub>A real 17-track project in the DAW: dialogue, piano, strings and sound effects on their own tracks, with video preview, clip levels and reverb controls on the right</sub>
 </div>
 
 ## What it solves
@@ -33,6 +33,7 @@ Models can already write code that makes sound, but it rarely sounds like an ins
 - **Automatic mix balance** — tracks are placed in order with per-track gain, pan and fades; declaring a track as `narration` makes the plugin duck the other buses under the voice, and the master is peak-normalised so the whole mix does not clip. Every change can be auditioned section by section, and changed again.
 - **Effects and voices** — sound effects come from an installed sound library first (a pack of real recordings, searched by name), then from online CC0 when the library has nothing, and only then from the SoundFont banks or the procedural generators; speech goes through Edge TTS, MiMo-V2.5-TTS (currently free) or DeepSeek TTS (using the account DSH is signed in with).
 - **Singing** — give the agent notes and lyrics and it synthesises a vocal locally, landing on its own track in the DAW; ask for a song or a sung line and the agent calls the singing tool on its own.
+- **Ears (listening analysis)** — separate vocals from accompaniment locally, transcribe timed lyrics and turn them into a singable score, analyse tempo, key and chords, and check whether a performance or the parts together match the score.
 
 ## Hear the difference
 
@@ -42,18 +43,18 @@ Both pairs contain identical material: one version made without the plugin, one 
 
 ### "Fly Me to the Moon", bossa nova: arranged and adapted by the agent
 
-The same 57-second bossa nova. Version A was produced the way an agent works without AnyAudio, writing NumPy synthesis directly; version B was rendered by AnyAudio from local sample banks. Same arrangement, only the sound source changed.
+The same 57.5-second bossa nova, with the same melody and structure. Version A was produced without AnyAudio by writing NumPy synthesis directly; version B was rendered by AnyAudio from local sample banks and VST3 instruments. Only the sound sources change.
 
 | | Version A — without AnyAudio | Version B — with AnyAudio |
 | --- | --- | --- |
-| Peak / average level | -1.5 dBFS / -19.9 dB | -1.5 dBFS / -20.8 dB |
-| Crest factor | 18.4 dB | 19.3 dB |
-| Spectral centroid | 1,356 Hz | 1,890 Hz |
-| Energy above 4 kHz | 6.8% | 11.6% |
+| Peak / average level | -1.5 dBFS / -19.9 dB | -1.8 dBFS / -23.4 dB |
+| Crest factor | 18.4 dB | 21.6 dB |
+| Spectral centroid | 1,356 Hz | 1,633 Hz |
+| Energy above 4 kHz | 6.8% | 10.7% |
 
-<table><tr><td width="50%" valign="top"><img src="https://raw.githubusercontent.com/cloudoyx/any-audio/main/samples/music-version-a-waveform.png" width="100%"><sub>Music version A — waveform and spectrogram</sub></td><td width="50%" valign="top"><img src="https://raw.githubusercontent.com/cloudoyx/any-audio/main/samples/music-version-b-waveform.png" width="100%"><sub>Music version B — waveform and spectrogram</sub></td></tr><tr><td>https://github.com/user-attachments/assets/9f496f67-0bd7-496e-96d9-4c2ccb4a28eb</td><td>https://github.com/user-attachments/assets/86ac18e0-f530-452b-9711-7f7471855b80</td></tr></table>
+<table><tr><td width="50%" valign="top"><img src="https://raw.githubusercontent.com/cloudoyx/any-audio/main/samples/music-version-a-waveform.png" width="100%"><sub>Music version A — waveform and spectrogram</sub></td><td width="50%" valign="top"><img src="https://raw.githubusercontent.com/cloudoyx/any-audio/main/samples/music-version-b-waveform.png" width="100%"><sub>Music version B — waveform and spectrogram</sub></td></tr><tr><td>https://github.com/user-attachments/assets/9f496f67-0bd7-496e-96d9-4c2ccb4a28eb</td><td>https://github.com/user-attachments/assets/cdfe916d-f6ac-44c6-a910-f0f03028b8eb</td></tr></table>
 
-Version B uses sampled instruments: it sounds more like real players, with more high-frequency detail and more dynamic headroom.
+Version B uses sampled banks and VST3 instruments: it sounds more like real players, with more high-frequency detail and more dynamic headroom.
 
 ### A rainy night in five lines: speech and sound effects
 
@@ -94,7 +95,7 @@ dsh plugin --profile desktop add dsh-any-audio
 
 If DSH boots a different profile, replace `desktop` with that profile name. Restart DSH once after installing so it picks up the plugin.
 
-On a fresh install, opening a new conversation shows a six-step guide: welcome, install a sound source, install a sound pack, pick the narration engine, install the singing engine, meet the clip bay. Every step can be skipped, and **Settings → AnyAudio → Advanced → Replay the guide** brings it back.
+On a fresh install, opening a new conversation shows a seven-step guide: welcome, install a sound source, install a sound pack, pick the narration engine, install the singing engine, install the ears, and a finish screen pointing to the clip bay. Every step can be skipped, and **Settings → AnyAudio → Advanced → Replay the guide** brings it back.
 
 The package bundles no audio resources; they are downloaded and installed on first use. Default suggestions:
 
@@ -102,6 +103,7 @@ The package bundles no audio resources; they are downloaded and installed on fir
 - Sound pack: BaseSFX (237 real recordings, about 161 MB)
 - TTS engine: Edge (MiMo-TTS is also available, currently free)
 - Singing voicebank: Qixuan (sweet female voice, about 401 MB)
+- Ears: dictation and transcription models for the interface language (large downloads — safe to skip now and install later in Settings)
 
 ### WorkBuddy
 
