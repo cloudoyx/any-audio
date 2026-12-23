@@ -230,7 +230,37 @@ await step('worker keeps its independent input guard for missing input and singl
   await assert.rejects(() => runEarsJob({ input: '', outDir: join(work, 'missing-coord'), tasks: ['coord'], sources: [{ path: left }], workspaceRoot: root }), (e) => e.code === 'INPUT_REQUIRED')
 })
 
-try { await rm(work, { recursive: true, force: true }) }
+await step('DSH tools.register compatibility: supported single-type JSON schema and bounded descriptions', () => {
+  const ALLOWED = new Set(['type', 'oneOf', 'properties', 'required', 'additionalProperties', 'items', 'enum', 'const', 'description', 'title', 'default'])
+  function checkSchema(node, path) {
+    assert.ok(node && typeof node === 'object' && !Array.isArray(node), `${path} must be an object`)
+    for (const key of Object.keys(node)) assert.ok(ALLOWED.has(key), `${path}.${key} is not supported by DSH schema subset`)
+    if (node.type !== undefined) assert.equal(typeof node.type, 'string', `${path}.type must be a single type string (type arrays are not supported)`)
+    if (node.oneOf) {
+      assert.ok(!node.type, `${path} must not combine type and oneOf`)
+      assert.ok(Array.isArray(node.oneOf) && node.oneOf.length >= 2, `${path}.oneOf needs branches`)
+      node.oneOf.forEach((branch, i) => checkSchema(branch, `${path}.oneOf[${i}]`))
+    }
+    if (node.properties) {
+      assert.equal(typeof node.properties, 'object')
+      for (const [key, value] of Object.entries(node.properties)) checkSchema(value, `${path}.properties.${key}`)
+    }
+    if (node.items) checkSchema(node.items, `${path}.items`)
+    if (node.required) assert.ok(Array.isArray(node.required))
+    if (node.enum) assert.ok(Array.isArray(node.enum))
+    assert.equal(typeof JSON.stringify(node), 'string')
+  }
+  checkSchema(earsToolDefinition.parameters, 'parameters')
+  checkSchema(earsToolDefinition.output.schema, 'output.schema')
+
+  const descriptionLength = earsToolDefinition.description.length
+  const inputChars = JSON.stringify({ name: earsToolDefinition.name, description: earsToolDefinition.description, parameters: earsToolDefinition.parameters }).length
+  assert.ok(descriptionLength < 4000, `ears description ${descriptionLength} must stay well under the 5000 common limit and the 4709 old baseline`)
+  assert.ok(inputChars < 13000, `ears serialized input ${inputChars} must stay well under 16384 and the 15066 old baseline`)
+  console.log(`     ears description=${descriptionLength} chars, serialized input=${inputChars} chars`)
+})
+
+try { await rm(work, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }) }
 finally { for (const [key, value] of Object.entries(previous)) { if (value === undefined) delete process.env[key]; else process.env[key] = value } }
 console.log(`\n${passed} passed, ${failed} failed`)
 if (failed) process.exit(1)

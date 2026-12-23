@@ -79,7 +79,9 @@ await writeFile(join(earsRoot, job, 'score.json'), JSON.stringify(score, null, 1
 await writeFile(join(earsRoot, job, 'report.json'), JSON.stringify(report, null, 1), 'utf8')
 
 await test('ears works independently of creation, mixing and lyric review', () => {
-  assert.doesNotMatch(earsText, /projectId|lyricEdits|create a project|add backing|render once|for covers/i)
+  assert.doesNotMatch(earsText, /lyricEdits|create a project|add backing|render once|for covers/i)
+  assert.match(earsText, /projectId/, 'optional projectId links a check to an existing project')
+  assert.match(earsText, /without replacing project as audio input/i)
   assert.match(earsText, /No project or voicebank is required/i)
   assert.match(earsText, /For stems alone use separate/i)
 })

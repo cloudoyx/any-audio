@@ -259,7 +259,14 @@ function withTimeout(promise, ms, message) {
   })
 }
 
-const EDGE_WORKER = fileURLToPath(new URL('./edge-worker.mjs', import.meta.url))
+const EDGE_WORKER_CANDIDATES = [
+  fileURLToPath(new URL('./edge-worker.mjs', import.meta.url)),
+  // 单文件打包后本模块被内联到 runtime/<host>/mcp/server-bundle.mjs 或 bridge-bundle.mjs，
+  // 此时包根位于上两级，构建脚本把独立打好的 edge-worker.mjs 放在包根旁。
+  fileURLToPath(new URL('../../../edge-worker.mjs', import.meta.url)),
+  fileURLToPath(new URL('../../edge-worker.mjs', import.meta.url)),
+]
+const EDGE_WORKER = EDGE_WORKER_CANDIDATES.find((file) => existsSync(file)) ?? EDGE_WORKER_CANDIDATES[0]
 const WORKER_TIMEOUT_MS = 150000
 let nodeRuntime
 

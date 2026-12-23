@@ -391,8 +391,8 @@ try {
     assertHost(got)
     assert.equal(got.ok, true)
     assert.deepEqual(got.tasks, ['score_coord'])
-    assert.equal(got.outDir, undefined)
-    assert.equal(got.products, undefined)
+    assert.ok(got.outDir, 'score_coord stores its result in a job folder')
+    assert.ok(got.products?.scoreCoord)
     assert.equal(got.score, undefined, 'score_coord must not replace the transcription score result')
     assert.equal(got.scoreCoord.source.kind, 'scoreData')
     assert.equal(got.scoreCoord.source.timeOrigin, 'score')
@@ -531,7 +531,7 @@ try {
     assertHost(got)
     assert.equal(got.ok, true)
     assert.deepEqual(got.tasks, ['score_coord'])
-    assert.equal(got.outDir, undefined)
+    assert.ok(got.outDir)
     assert.equal(got.scoreCoord.source.kind, 'project')
     assert.equal(got.scoreCoord.source.projectId, 'prj_scshift')
     assert.equal(got.scoreCoord.source.timeOrigin, 'project')
@@ -962,7 +962,7 @@ try {
       )
       assert.equal(existsSync(join(hostHome, 'status.json')), false, `${label} mixed-task guard must stay environment-free`)
     }
-    assert.equal(existsSync(join(workspace, '.anyaudio', 'ears')), false)
+    assert.equal(existsSync(join(hostHome, '.anyaudio')), false, 'score_coord writes under workspace only')
     assert.equal(jobCalls, 0)
   })
 

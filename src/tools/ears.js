@@ -15,16 +15,25 @@
 // A missing capability is reported with the exact settings page to install it
 // from; nothing is downloaded behind the person's back.
 import { existsSync, readFileSync } from 'node:fs'
-import { basename, isAbsolute, join, resolve } from 'node:path'
+import { mkdir, rm, writeFile } from 'node:fs/promises'
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { readConfig } from '../config.js'
 import { EARS_TASKS, runEarsJob } from '../audio/ears-process.js'
-import { earsStatus } from '../audio/ears-install.js'
+import { earsPaths, earsRoot, earsStatus } from '../audio/ears-install.js'
 import { CheckupError, describeSource, runCheckup } from '../audio/ears-checkup.js'
 import { musicLines, musicQueryLines, musicSummary, queryMusic, readMusicDetail } from '../audio/ears-music.js'
 import { performLines, performQueryLines, performSummary, queryPerform, readPerformDetail } from '../audio/ears-perform.js'
 import { coordLines, coordQueryLines, coordSummary, queryCoord, readCoordDetail } from '../audio/ears-coord.js'
 import { runScoreCoord, scoreCoordLines, SCORE_COORD_TASK } from '../audio/ears-score-coord-project.js'
 import { earsJobNameOfDir, loadEarsScore, summarizeEarsScore } from '../audio/ears-score-ref.js'
+import {
+  HISTORY_TASK, TASK_CATEGORY_LABEL, assertWorkspaceWritePath, attributeProjectFromPath,
+  buildTaskFingerprints, commonProjectIdOfSources, computeCheckupKey, defaultJobDir,
+  describeScope, entryTaskDir, fileSha256, findReusableByFingerprint, findUpstreamReuse,
+  materialLabelInProject, queryEarsHistory, readIndex, recordIndexEntry,
+  recordSourceProjectLink, resolveExplicitOutDir, resolveProjectRef,
+  resolveWorkerReuse, saveScoreCoordResult, scoreCoordFingerprint, shortId,
+} from '../audio/ears-store.js'
 import { findFfmpeg, finalizeTool, relativeToWorkspace, textRenderer, workspaceRootOf } from './shared.js'
 
 // The three model tasks stay exactly as they were; the check-up is a fourth
@@ -34,7 +43,7 @@ const CHECKUP_TASK = 'checkup'
 // Music is opt-in: it is listed as a task, but a caller that names no tasks keeps
 // getting the original three, because the beat model is an extra download.
 const DEFAULT_TASKS = ['separate', 'transcribe', 'score']
-const ALL_TASKS = [...EARS_TASKS, CHECKUP_TASK, SCORE_COORD_TASK]
+const ALL_TASKS = [...EARS_TASKS, CHECKUP_TASK, SCORE_COORD_TASK, HISTORY_TASK]
 
 const TASK_LABEL = {
   separate: '人声与其余声音分轨',
@@ -44,6 +53,8 @@ const TASK_LABEL = {
   perform: '演奏核查（谱面 × 音频）',
   coord: '协调性（声部之间）',
   checkup: '声音体检',
+  score_coord: '谱面自检',
+  history: '历史成果查询',
 }
 const STEP_LABEL = {
   fingerprint: '核验',
@@ -279,6 +290,26 @@ function compareArgs(value) {
   }
 }
 
+function historyLines(value) {
+  const lines = []
+  if (value.projectId) lines.push(`历史成果查询：工程「${value.projectName ?? value.projectId}」（${value.projectId}）`)
+  else if (value.input) lines.push(`历史成果查询：${value.input}`)
+  else lines.push('历史成果查询（全部记录）')
+  lines.push(`共匹配 ${value.summary?.matchedTotal ?? value.entries.length} 次任务记录，本页 ${value.entries.length} 条；可用任务 ${value.summary?.validTasks ?? 0} 项，失效/不可用 ${value.summary?.staleOrMissingTasks ?? 0} 项（其中旧平铺任务 ${value.summary?.legacy ?? 0} 条）。`)
+  for (const entry of value.entries) {
+    lines.push(`- [${entry.legacy ? '旧平铺' : entry.status === 'ok' ? '完成' : entry.status}] ${entry.outDir}（${(entry.tasks ?? []).join('、')}；更新于 ${entry.updatedAt ?? '未知'}）`)
+    if (entry.earsJob) lines.push(`  谱面引用 earsJob="${entry.earsJob}"`)
+    for (const item of entry.taskStatus ?? []) {
+      const mark = item.usable ? (item.autoReusable === false ? '可取用(原音频无法核实，勿自动复用)' : '可复用') : item.status === 'stale' ? '已过期' : '不可用'
+      lines.push(`  · ${item.label}：${mark} — ${item.reason}（${item.dir}）`)
+    }
+    lines.push(`  复用建议：${entry.reuseHint}`)
+    if (entry.error?.message) lines.push(`  上次失败：${entry.error.code ?? ''} ${entry.error.message}`)
+  }
+  if (!value.entries.length) lines.push('没有找到相关历史任务记录；可直接开始新的分析。')
+  return lines
+}
+
 function checkupLines(checkup) {
   const lines = []
   const metric = (value, unit = '') => (value === null || value === undefined ? '—' : `${value}${unit}`)
@@ -422,26 +453,26 @@ function failureMessage({ error, status, outDir, workspaceRoot, separated, vocal
 export const earsToolDefinition = finalizeTool({
   name: 'anyaudio_ears',
   description:
-    'Analyse local audio. Supply input (a file path) or project (a saved project id for checkup, or music with exactly one materials id). tasks:["coord"] is the one exception: pass two or more audio sources as sources:[{path,label}] and omit input; sources without input is not a valid call for any other task. To compare the stems of a job that already ran separate, give its original recording as input, its outDir and tasks including both separate and coord. ' +
-    'Choose tasks independently or combine them in order: separate (vocal and backing stems), transcribe (timed words), score (vocal notes with lyrics, phrase boundaries and alignment flags), music (BPM, beats, bars, key, and the chord and bass under every beat and bar), checkup (levels, loudness, clipping, silence, spikes, channels, plus an A/B comparison). Results are local files and timing data. No project or voicebank is required. ' +
+    'Analyse local audio. Supply input (file path) or project (saved project id for checkup, score_coord, or music with one materials id). Optional projectId explicitly links an analysis or original song to an existing project (results go under .anyaudio/ears/projects/) without replacing project as audio input. tasks:["history"] is standalone: pass projectId or input (or neither for recent jobs); refresh:true forces recalculation of non-history checks and never changes history queries. Results return earsJob when a score exists; pass earsJob to anyaudio_sing, or its outDir back to query/retry. tasks:["coord"] alone may pass sources:[{path,label}] (2+) without input; sources with other tasks is invalid. ' +
+    'Choose tasks independently or combine them: separate (vocal and backing stems), transcribe (timed words), score (vocal notes with lyrics and review flags), music (BPM, beats, bars, key, chords and bass), perform (score vs audio), coord (parts vs parts), checkup (levels). Results are local files and timing data. No project or voicebank is required. ' +
     'For a vocal score from a mixed song run all three. For a dry vocal use transcribe + score. For dialogue or timed words use transcribe only. For stems alone use separate. ' +
-    'The music task answers "what chord is under these words": run it with tasks:["music"] on the song or its accompaniment, then pass range with a word time span and the same outDir to read the chord, bass, bar and key there without analysing again. Read harmony from the accompaniment: prefer a separated backing or the project\'s original accompaniment material over a mix, whose lead vocal bends the chords. It adopts a time signature only when the strong-beat marks support one; otherwise it says the meter was not identified. A doubled beat interval is not silently repaired: it is split only when the tempo is stable on both sides, the interval is a strict double, the sparse beats sit on the grid and the midpoints carry onsets, and each filled beat says source "fill-half"; stretches that fail are reported as uncertain (possibly a real tempo change). Beats that are silent have no chord and no bass. The whole-song key and the local key reading are separate fields. The beat model (Beat This!) is optional: when absent, music still returns the key and fixed-window chord/bass candidates (analysisUnit "fixed-window", harmonyDegraded true, no BPM/beats/meter/bars) and the gap is named under Settings → AnyAudio → 耳朵; install it there intentionally, never download automatically. ' +
-    'checkup is the only task that renders a saved project: pass project:"<id>" with optional tracks, clips, materials (the original file), range (seconds) and compareWith (a second file, material or project) to hear the committed arrangement, a single clip, or just 34–36 s. It renders the saved project.json, so trims, offsets, speed, effects, mute and solo are included; an unsaved draft is reported, never substituted. It needs no model and never edits the project. Loudness is LUFS (ITU-R BS.1770-4), reported apart from RMS; every doubt comes with a time to re-listen. ' +
-    'Use language:"zh" for Chinese or "en" for English, "auto" if unknown. Chinese is read by FunASR and English by Whisper Medium. A leftover Whisper small is a compatibility fallback. The result identifies the engine that actually read the words. The upgrade hint applies only when the old small ran. ' +
-    'Default workspace jobs return product paths and, for a score, earsJob and a compact handoff with note ranges, unmatched words and warnings. The reference is accepted by anyaudio_sing. Check analysis for the actual signal used. To retry the same input pass retry.outDir as outDir; for a follow-up about a narrower range, pass that outDir too and the stored check-up answers without rendering again. Missing components are named under Settings → AnyAudio → 耳朵. Never download models yourself. ' +
-    '"score_coord" is a standalone pure-score task: use tasks:["score_coord"] alone, with no audio input, model, ears runtime or settings check, and give exactly one of score (a .json score path, relative to the workspace or absolute), scoreData (the inline original or exported score object), or project (a saved project id). Optional scoreTracks filters by original score track name; range:{startSec,endSec} limits score seconds (project seconds for project mode). It returns scoreCoord with summary, issues (kind,startSec,endSec,tracks,notes,evidence), coverage and explicit limits, and never mixes with or replaces the audio-based perform/coord tasks. In project mode it only reads the committed project and frozen score snapshots: it follows the material-to-voice mapping, applies mute/solo, clip start and in/out trims, and reports ignored clips and modelling limits; it does not render or listen to audio, simulate effects/gain/fades, or substitute for anyaudio_ears tasks:["perform"] or tasks:["coord"].',
+    'music answers "what chord is under these words": run tasks:["music"] on the song or accompaniment, then pass range and the same outDir to read chords, bass and bars without analysing again. Read harmony from the accompaniment: prefer separated backing or original accompaniment material over a mix (lead vocal bends chords). Meter is given only when strong-beat marks support one, else meter is not identified. Doubled beat intervals are split only when grid and onsets support it (marked fill-half); unconfirmed stretches are reported as uncertain (possibly a real tempo change). Silent beats have no chord or bass. Whole-song key and local key are separate. The optional beat model (Beat This!) is installed under Settings → AnyAudio → 耳朵, never download it yourself: when absent, music still returns the key and fixed-window chord/bass candidates (analysisUnit "fixed-window", harmonyDegraded true, no BPM/beats/meter/bars). ' +
+    'checkup renders a saved project: pass project:"<id>" with optional tracks, clips, materials (original file), range and compareWith. Trims, speed, effects, mute and solo apply to the saved project.json; an unsaved draft is reported, never substituted. Needs no model, never edits the project; loudness is LUFS (BS.1770-4), reported apart from RMS. Agent-run only: no clip-bay button or panel. checkup measures levels only and does not replace tempo and harmony, perform or coord checks. ' +
+    'Use language:"zh" (FunASR) or "en" (Whisper Medium), "auto" if unknown. Chinese is read by FunASR and English by Whisper Medium. A leftover Whisper small is a compatibility fallback. The result identifies the engine that actually read the words. The upgrade hint applies only when the old small ran. ' +
+    'Default workspace jobs return product paths and, for a score, earsJob and a compact handoff with note ranges, unmatched words and warnings. Check analysis for the actual signal used. To retry pass retry.outDir as outDir. Missing components are named under Settings → AnyAudio → 耳朵. Never download models yourself. ' +
+    '"score_coord" is a standalone pure-score task: use tasks:["score_coord"] alone, with no audio input, model, ears runtime or settings check, and exactly one of score (path), scoreData (inline original or exported score object) or project (saved id). Optional scoreTracks and range limit it. It reads only committed project.json and frozen score snapshots (applying mute/solo, start and in/out trims), returns scoreCoord with summary, issues, coverage and limits, and never replaces perform/coord on audio.',
   parameters: {
     type: 'object',
     properties: {
       input: {
         type: 'string',
-        description: 'Local audio to listen to: absolute path, or a path relative to the workspace. Not needed for a project check-up, for tasks:["coord"] with two or more sources, or for the pure-score tasks:["score_coord"] (which rejects audio input). Perform needs input plus score; other tasks need a file input or a supported project source.',
+        description: 'Local audio file (absolute or workspace-relative). Not needed for project checkup, coord with 2+ sources, or standalone score_coord (which rejects audio input). Perform needs input plus score.',
       },
       project: {
         type: 'string',
         description:
-          'Saved project id (from anyaudio_project read). For standalone tasks:["score_coord"], project is one of its three exclusive inputs: it reads only the committed project.json, material index and frozen score snapshots, follows each music-stem material to its matching voice in the shared snapshot without duplicating the other voices, and applies mute/solo, clip startSec and inSec/outSec trims. It never renders or decodes audio and returns scoreCoord with project coverage and limits. '
-          + 'For a check-up, project analyses the committed project.json by rendering it, so clip trims, offsets, speed/pitch effects, chains, mute and solo apply. With tasks:["music"] pass exactly one materials id — normally the original accompaniment — and that material file is what the chords are read from. For audio coord-only calls use sources without project; other tasks need input or their named source.',
+          'Saved project id (from anyaudio_project read). For standalone tasks:["score_coord"], one of its three exclusive inputs: reads committed project.json and frozen score snapshots with mute/solo and clip start/trims applied; no audio rendered. '
+          + 'For checkup, renders committed project.json (trims, speed, effects, mute/solo apply). With tasks:["music"] pass one materials id (original accompaniment). Distinct from projectId.',
       },
       tracks: {
         type: 'array',
@@ -457,16 +488,14 @@ export const earsToolDefinition = finalizeTool({
         type: 'array',
         items: { type: 'string' },
         description:
-          'One project material id, to hear the original file as it came in: no trim, gain, fades or effects. '
-          + 'Use this to compare an original against the processed clip, or with tasks:["music"] to read harmony from the original '
-          + 'accompaniment instead of a mix. Give only one.',
+          'Give one project material id to hear the untouched original file (no trim, gain, fades or effects), '
+          + 'or with tasks:["music"] to read harmony from the original accompaniment.',
       },
       range: {
         type: 'object',
         description:
-          'Only listen to part of it: {"startSec":34,"endSec":36}. Times are project seconds for a project and file seconds for a file; '
-          + 'the answer states which origin was used. For pure tasks:["score_coord"], range restricts the score-only check to those seconds: score time for score/scoreData, project time for project. With tasks ["music"] the same range asks what is under it instead: '
-          + 'the chord, bass, bar and key for that stretch, read from the music.json this task already wrote.',
+          'Only part of it: {"startSec":34,"endSec":36} (project seconds for project, file seconds for file; time origin stated). '
+          + 'For score_coord limits score seconds (project seconds in project mode). With tasks ["music"] reads that span from the music.json this task already wrote (read from the music.json this task already wrote) without re-analysing.',
         properties: {
           startSec: { type: 'number' },
           endSec: { type: 'number' },
@@ -500,36 +529,32 @@ export const earsToolDefinition = finalizeTool({
         type: 'array',
         items: { type: 'string', enum: ALL_TASKS },
         description:
-          'Default: the three model tasks in order. For a mixed song select separate alone for stems or all three for a vocal score. '
-          + 'A dry vocal needs transcribe + score. Dialogue needs transcribe only. Selecting score alone runs transcription as needed. '
-          + 'checkup measures levels without any model and may be combined with the others when the input is a file. '
-          + '"score_coord" is the standalone pure-score task: use it alone as tasks:["score_coord"] with exactly one of score, scoreData or project, and optional scoreTracks/range. It needs no audio, job folder, ffmpeg or ears runtime, returns scoreCoord, and must not be combined with model, audio or other tasks. '
-          + '"music" is the music analysis: BPM, beats, bars, key and the chord and bass under every beat and bar, plus a range '
-          + 'question through range. It reads the accompaniment when this job separated one, because a lead vocal fills the spectrum '
-          + 'with the melody being asked about; without separation it reads the input file and says so. Its optional beat '
-          + 'model (Settings -> AnyAudio -> Ears) supplies BPM, beats, meter and bars; without it, music still returns key and fixed-window chord/bass candidates marked harmonyDegraded (no tempo, beat, meter or bar claims). It is the only task that may take project + materials. '
-          + '"perform" checks a performance against a score: pass score (a .score.json path) plus optional scoreTracks, and it '
-          + 'reports late/early/missing attacks, pitch classes that do not match, extra onsets, the overall offset and drift. '
-          + '"coord" compares two or more sources (sources: [{path,label}]) for rhythmic misalignment and held harmonic clashes. For coord only, input may be omitted when you pass two or more sources; input is required for coord when reusing a job\'s separated vocal and backing without sources (pass the original recording as input, its outDir, and tasks containing separate and coord). To check one stretch, pass the same outDir and range as a completed perform or coord job. '
-          + 'Explicit tasks are independent: a task whose own model is missing is listed in skipped and the others still run; music only degrades to fixed-window harmony. checkup measures levels only and does not replace tempo and harmony, perform or coord checks. Before delivering finished original music or a rearrangement, use music on the actual audio for tempo and harmony, run perform against the score (a mix against the whole score, each stem against its own part), and coord between real stems; resolve doubts and re-check: if something was changed, re-run the affected checks and compare the issue list. Do not blame a flagged pitch, onset, clash or other doubt on overtones without evidence; check against stems or independent evidence, correct a misattributed analysis or report before re-checking, and leave what cannot be verified unresolved. On delivery, state what changed, which checks ran and their scope, and which doubts remain. checkup cannot replace any of these checks. After changing a mix or a checked part, re-run the affected checks. If a model is missing, name the skipped or degraded check and keep the others.',
+          'Default: separate+transcribe+score. Mixed song: all three (or separate alone for stems). Dry vocal: transcribe + score. Dialogue: transcribe only. score alone pulls in transcription. '
+          + 'checkup measures levels without any model (combinable on file input). '
+          + 'score_coord must be used alone as tasks:["score_coord"] with exactly one of score, scoreData or project (optional scoreTracks/range); no audio, model or runtime, never combined with other tasks. '
+          + 'music returns BPM, beats, bars, key, chords/bass and supports range follow-up; reads separated backing if present else input, and only takes project + one materials id. Without beat model, music only degrades to fixed-window harmony (harmonyDegraded). '
+          + 'perform checks input against score (a .score.json) with optional scoreTracks. '
+          + 'coord compares sources [{path,label}] (2+; input optional) for timing and held clashes; to reuse a separated job\'s stems pass original input, its outDir and separate+coord. Use same outDir + range to query a finished job. '
+          + 'history is standalone (tasks:["history"] only): projectId or input (or neither for recent jobs); refresh is ignored for history, and refresh:true on analysis forces recalculation. '
+          + 'Explicit tasks are independent: missing-model tasks go to skipped, others still run. checkup measures levels only and does not replace tempo and harmony, perform or coord checks. Before delivering finished original music or a rearrangement, run music on actual audio for tempo and harmony, perform against score (mix vs whole score, real stems vs own part) and coord between real stems; resolve doubts and re-check (if a model is missing, name the skipped or degraded check and keep the others). Do not blame doubts on overtones without evidence; correct a misattributed analysis or report before re-checking and leave what cannot be verified unresolved. After changes re-run affected checks.',
       },
       score: {
         type: 'string',
         description:
-          'Score file: for perform, an AnyAudio .score.json with input audio; for standalone tasks:["score_coord"], the path to an original score or exported earScore ({tracks:[{name,notes,drums?,...}]}), absolute or relative to the workspace. score_coord accepts score only alone and never together with scoreData or project. '
-          + 'MIDI is not read here; import it into a project and analyse the rendered material instead. Use earScore from anyaudio_music to check the rendered audio against the exact compiled score, or pass that earScore path to score_coord for a pure score-only check.',
+          'Score path: for perform, an AnyAudio .score.json with input audio; for score_coord, original score or exported earScore JSON path (alone, never with scoreData or project). '
+          + 'Use earScore from anyaudio_music for render checks (MIDI not read; import into a project instead).',
       },
       scoreData: {
         type: 'object',
         additionalProperties: true,
         description:
-          'Inline original score or exported earScore object for standalone tasks:["score_coord"] only: {title?,tracks:[{name,notes,drums?,...}]}. Notes may be the original [startSec,durSec,midiOrChord,velocity?,articulation?] rows or exported [startSec,durSec,midi,velocity] rows. Give this as the sole input, without score or project; it is never written to disk and needs no audio.',
+          'score_coord only: inline original or exported earScore object {title?,tracks:[{name,notes,drums?,...}]} (notes as [startSec,durSec,midiOrChord,velocity?,articulation?] or exported rows). Sole input without score or project; never written to disk.',
       },
       scoreTracks: {
         type: 'array',
         items: { type: 'string' },
         description:
-          'Only these original score track names (e.g. ["木吉他扫弦"]). For perform, useful when the audio is one instrument\'s stem; for standalone score_coord, restricts the pure-score check to these voices. In project mode names are the voices of the frozen source score (normally the same as the music-stem labels). Omit to include every available track.',
+          'Only these original score track names (e.g. ["木吉他扫弦"]). For perform, pick a stem\'s voice; for score_coord (incl. project mode), restrict checked voices. Omit for all.',
       },
       sources: {
         type: 'array',
@@ -540,8 +565,7 @@ export const earsToolDefinition = finalizeTool({
           additionalProperties: false,
         },
         description:
-          'coord only: the audio parts to compare, in order. Give two or more {path,label} entries; input is then optional for a coord-only call, and the first source is the job\'s reference path. If input is also supplied, coord compares these parts rather than the job\'s stems. '
-          + 'Typical use: separated vocal and backing, or a vocal file and an accompaniment file. Ignored by other tasks, which refuse sources.',
+          'coord only: 2+ {path,label} parts to compare; first is reference unless lead is set, and input is then optional for coord alone. If input is also given, coord compares these sources rather than job stems. Other tasks refuse sources.',
       },
       lead: {
         type: 'number',
@@ -566,12 +590,21 @@ export const earsToolDefinition = finalizeTool({
         type: 'boolean',
         description: 'Three-pass separation (slower, fewer artefacts in the vocal). Default false: one pass.',
       },
+      projectId: {
+        type: 'string',
+        description:
+          'Optional saved project id: explicitly associates this check/original song with an existing project (linking multiple projects to one source, results under .anyaudio/ears/projects/.../) without replacing project as audio input. '
+          + 'For history, pass projectId or input. Distinct from project (which renders/reads that project for checkup, score_coord or music+materials).',
+      },
+      refresh: {
+        type: 'boolean',
+        description: 'Force recalculation of non-history tasks instead of reusing a matching result (e.g. after file replacement or failure). Ignored by tasks:["history"].',
+      },
       outDir: {
         type: 'string',
         description:
-          'Job folder. Omit to start a new job under .anyaudio/ears/<name>-<timestamp>; pass the previous answer\'s retry.outDir ' +
-          'to retry that same task and reuse the already separated vocal (finished stages are reused, with no second separation). ' +
-          'This is also how to confirm which vocal the score came from; a retry that omits it starts a new job.',
+          'Job folder inside current workspace (outside refused). Omit for default .anyaudio/ears/{sources|projects|temp}/... layout. Pass previous retry.outDir ' +
+          'to retry that same task and reuse separated vocal (confirm which vocal the score came from); pass completed job outDir with range to query stored results.',
       },
     },
     required: [],
@@ -630,7 +663,7 @@ export const earsToolDefinition = finalizeTool({
           },
         },
         notesNote: { type: 'string' },
-        earsJob: { type: 'string', description: 'Job folder name to pass to anyaudio_sing as earsJob (present when the job sits under .anyaudio/ears/).' },
+        earsJob: { type: 'string', description: 'Relative directory path under .anyaudio/ears/ (or legacy folder name) to pass to anyaudio_sing as earsJob or back to anyaudio_ears for queries; present whenever the job produced a score.' },
         handoff: {
           oneOf: [{ type: 'object' }, { type: 'null' }],
           description:
@@ -694,6 +727,18 @@ export const earsToolDefinition = finalizeTool({
           description: 'Range answer for a coordination report: sustained clashes, repeated short clashes, high-confidence misaligned windows and low-confidence (periodic or weak) windows. A low-confidence window is not a misalignment. A short friction is not a sustained clash.',
           oneOf: [{ type: 'object', additionalProperties: true }, { type: 'null' }],
         },
+        history: {
+          oneOf: [{ type: 'object', additionalProperties: true }, { type: 'null' }],
+          description: 'Returned for tasks:["history"]: matched job records with per-task validity (valid/stale/missing/failed), product paths, outDir, earsJob and reuse suggestions.',
+        },
+        projectId: {
+          oneOf: [{ type: 'string' }, { type: 'null' }],
+          description: 'Explicitly linked project id when one was given or automatically attributed from a project file path.',
+        },
+        scoreCoordReused: {
+          type: 'boolean',
+          description: 'True when tasks:["score_coord"] was answered from an unchanged stored result.',
+        },
         scoreCoord: {
           oneOf: [{ type: 'object', additionalProperties: true }, { type: 'null' }],
           description:
@@ -734,7 +779,13 @@ export const earsToolDefinition = finalizeTool({
       },
     },
     render: textRenderer((args, value) => {
-      if (value.scoreCoord) return scoreCoordLines(value.scoreCoord).join('\n')
+      if (value.tasks?.includes(HISTORY_TASK)) return historyLines(value).join('\n')
+      if (value.scoreCoord) {
+        const lines = scoreCoordLines(value.scoreCoord)
+        if (value.scoreCoordReused) lines.push('（谱面自检复用：工程谱面与参数未变，直接返回已存下的自检结果）')
+        if (value.earsJob) lines.push(`关联谱面 earsJob="${value.earsJob}"（可传回查询或交 anyaudio_sing）`)
+        return lines.join('\n')
+      }
       const lines = []
       if (value.checkup) lines.push(...checkupLines(value.checkup))
       if (value.analysis) {
@@ -770,8 +821,9 @@ export const earsToolDefinition = finalizeTool({
       if (value.products?.stems) lines.push(`分轨：${value.products.stems.vocal} / ${value.products.stems.backing}`)
       if (value.products?.words) lines.push(`听写：${value.wordCount ?? 0} 个词 → ${value.products.words}`)
       if (value.products?.score) lines.push(`谱面文件：${value.products.score}`)
+      if (value.projectId) lines.push(`关联工程 projectId="${value.projectId}"（历史查询：传 projectId 或 input 配 tasks:["history"]）`)
       if (value.earsJob) {
-        lines.push(`谱面引用 earsJob="${value.earsJob}"，共 ${value.handoff?.notes ?? 0} 个音。如需演唱，anyaudio_sing 可直接引用，不要手抄音符。`)
+        lines.push(`谱面引用 earsJob="${value.earsJob}"，共 ${value.handoff?.notes ?? 0} 个音。可传回查询或交 anyaudio_sing 演唱，不要手抄音符。`)
         if (value.handoff?.phrases_detail?.length) {
           const ranges = value.handoff.phrases_detail.slice(0, 30).map((p) => `${p.index}:${p.from}-${p.to}`)
           lines.push(`分句与音符下标：${ranges.join('，')}${value.handoff.phrases_detail.length > 30 ? ' …' : ''}`)
@@ -815,19 +867,107 @@ export const earsToolDefinition = finalizeTool({
     const workspaceRoot = (await workspaceRootOf(exec)) ?? process.cwd()
     const input = typeof args.input === 'string' ? args.input.trim() : ''
     const projectRef = typeof args.project === 'string' ? args.project.trim() : ''
+    const projectIdArg = typeof args.projectId === 'string' ? args.projectId.trim() : ''
+    const refresh = args.refresh === true
     const requested = Array.isArray(args.tasks) && args.tasks.length
       ? args.tasks.filter((task) => ALL_TASKS.includes(task))
       : [...DEFAULT_TASKS]
     if (requested.length === 0) {
       throw new Error(`anyaudio_ears: "tasks" 需要一个以上：${ALL_TASKS.join(', ')}`)
     }
+    const rawTaskList = Array.isArray(args.tasks) ? args.tasks : []
+    if (rawTaskList.some((task) => !ALL_TASKS.includes(task))) {
+      throw new Error(`anyaudio_ears: 未知的 tasks 项 ${rawTaskList.filter((task) => !ALL_TASKS.includes(task)).join('、')}（可选：${ALL_TASKS.join(', ')}）`)
+    }
+
+    // Standalone history query: never computes or writes a model result.
+    if (requested.includes(HISTORY_TASK)) {
+      if (requested.length !== 1) {
+        throw new Error('tasks:["history"] 是独立的历史查询，不能与其他分析任务混用。')
+      }
+      const inputAbs = input ? (isAbsolute(input) ? input : resolve(workspaceRoot, input)) : null
+      return queryEarsHistory({
+        workspaceRoot,
+        projectId: projectIdArg || null,
+        input: inputAbs || input || null,
+        project: projectRef || null,
+      })
+    }
+
+    let explicitProject = null
+    if (projectIdArg) {
+      explicitProject = await resolveProjectRef(workspaceRoot, projectIdArg)
+    }
+
     if (requested.includes(SCORE_COORD_TASK)) {
       if (requested.length !== 1) {
-        throw new Error('score_coord 是独立的纯谱面任务，只能写成 tasks:["score_coord"]，不能与 checkup、music、perform、coord、separate、transcribe、score 等其它任务混用。')
+        throw new Error('score_coord 是独立的纯谱面任务，只能写成 tasks:["score_coord"]，不能与 checkup、music、perform、coord、separate、transcribe、score、history 等其它任务混用。')
       }
+      if (args.outDir) assertWorkspaceWritePath(workspaceRoot, isAbsolute(args.outDir) ? args.outDir : resolve(workspaceRoot, args.outDir), 'outDir')
       const started = Date.now()
+      // Validate exclusive inputs and reject unsupported audio options first,
+      // using the pure scorer's own contract (no job folder or index touched).
       const scoreCoord = await runScoreCoord(args, { workspaceRoot })
-      return { ok: true, tasks: [SCORE_COORD_TASK], seconds: Number(((Date.now() - started) / 1000).toFixed(3)), scoreCoord }
+      if (args.project) {
+        const info = await resolveProjectRef(workspaceRoot, args.project, { required: true }).catch(() => null)
+        if (!info) {
+          await runScoreCoord(args, { workspaceRoot })
+        }
+      }
+      const scoreCoordProjectId = typeof args.project === 'string' && args.project.trim() ? args.project.trim() : (explicitProject?.projectId ?? null)
+      const scope = scoreCoordProjectId
+        ? await describeScope({ workspaceRoot, projectRef: scoreCoordProjectId })
+        : { project: null, projectId: null, partLabel: 'score' }
+      const fingerprint = await scoreCoordFingerprint({ args, projectInfo: scope, workspaceRoot })
+      const placement = scope.projectId ? 'projects' : 'sources'
+      const label = scope.project ? scope.project.name : (args.score ? basename(args.score).replace(/\.[^.]+$/, '') : (args.scoreData?.title || 'score'))
+      const key = scoreFingerprintKey(fingerprint)
+      const located = defaultJobDir({
+        workspaceRoot, scope, tasks: [SCORE_COORD_TASK], fingerprintKey: key,
+        placement, sourceLabel: label, sourceKey: fingerprint,
+      })
+      const index = await readIndex(workspaceRoot)
+      const storedEntry = !refresh
+        ? [...index.entries].reverse().find((entry) => entry.status === 'ok' && entry.tasks?.includes('score_coord') && entry.fingerprints?.score_coord === fingerprint)
+        : null
+      let scoreCoordResult = null
+      let reused = false
+      let outDir = located.dir
+      let scoreCoordFile = null
+      if (storedEntry) {
+        const dir = entryTaskDir(storedEntry, 'score_coord', workspaceRoot)
+        const stored = readJsonSafeSync(join(dir, 'score-coord.json'))
+        if (stored?.scoreCoord) {
+          scoreCoordResult = stored.scoreCoord
+          reused = true
+          outDir = dir
+          scoreCoordFile = join(dir, 'score-coord.json')
+        }
+      }
+      if (!scoreCoordResult) {
+        scoreCoordResult = scoreCoord
+        const saved = await saveScoreCoordResult(workspaceRoot, {
+          dir: outDir, scoreCoord: scoreCoordResult, fingerprint,
+          requestArgs: {
+            score: args.score, scoreTracks: args.scoreTracks, range: args.range,
+            project: args.project, hasScoreData: Boolean(args.scoreData),
+          },
+          projectIds: scope.projectId ? [scope.projectId] : [],
+        })
+        scoreCoordFile = saved.file
+      }
+      return {
+        ok: true,
+        tasks: [SCORE_COORD_TASK],
+        seconds: Number(((Date.now() - started) / 1000).toFixed(3)),
+        outDir: displayPath(workspaceRoot, outDir),
+        products: { scoreCoord: displayPath(workspaceRoot, scoreCoordFile) },
+        scoreCoord: scoreCoordResult,
+        scoreCoordReused: reused,
+        projectId: scope.projectId ?? null,
+        ...(scoreCoordFile ? { retry: { outDir: displayPath(workspaceRoot, outDir), separated: false, note: '传 outDir 可定位本谱面自检结果；谱面或工程未变时相同参数自动复用。' } } : {}),
+        workspaceRoot,
+      }
     }
     const wantsCheckup = requested.includes(CHECKUP_TASK)
     const tasks = requested.filter((task) => EARS_TASKS.includes(task))
@@ -869,7 +1009,7 @@ export const earsToolDefinition = finalizeTool({
       described = { ...described, materialId: picked[0] }
     } else if (projectRef && tasks.length) {
       throw new Error(
-        '工程只能做体检或音乐分析：带 project 时 tasks 只能是 ["checkup"] 或 ["music"]。分轨、听写、识谱、演奏核查和声部协调需要具体音频，请用 input 指定素材文件；coord 也可单独传 sources。',
+        '工程只能做体检、谱面自检或音乐分析：带 project 时 tasks 只能是 ["checkup"]、["score_coord"] 或 ["music"]（配 materials）。分轨、听写、识谱、演奏核查和声部协调需要具体音频，请用 input 指定素材文件；coord 也可单独传 sources。',
       )
     }
     if (!input && tasks.length && !described && !coordOnly) {
@@ -924,27 +1064,206 @@ export const earsToolDefinition = finalizeTool({
       sourcePath = sourceList[0].path
       musicSource = sourcePath
     }
-    // The folder is decided here so a failure can name the folder to retry in.
-    const jobDir = jobDirFor(workspaceRoot, musicSource || projectRef, args.outDir, { suffix: checkupOnly ? '-check' : '' })
+
+    const autoProjectId = input && sourcePath ? await attributeProjectFromPath(workspaceRoot, sourcePath) : null
+    const sourcesCommonProjectId = sourceList && coordOnly
+      ? await commonProjectIdOfSources(workspaceRoot, sourceList.map((s) => s.path))
+      : null
+    const projectOwnedAudio = Boolean(projectRef || autoProjectId || sourcesCommonProjectId)
+    const linkedProjectId = explicitProject?.projectId
+      ?? (projectRef ? (await resolveProjectRef(workspaceRoot, projectRef).catch(() => null))?.projectId : null)
+      ?? autoProjectId ?? sourcesCommonProjectId ?? null
+    // An external input with an explicit projectId is linked to that project(s),
+    // but the song itself belongs to the shared sources library so a second
+    // project linking the same song reuses the analysis.
+    const placementScope = projectOwnedAudio && !explicitProject
+      ? 'projects'
+      : (projectOwnedAudio && linkedProjectId && !explicitProject ? 'projects' : 'sources')
+
+    // Music-only range follow-up on an explicit folder: check fingerprint too.
+    const explicitJobDir = args.outDir ? resolveExplicitOutDir(workspaceRoot, args.outDir) : null
+    const defaultOutDir = args.outDir ? jobDirFor(workspaceRoot, musicSource || projectRef, args.outDir) : null
+    const sourceSha = musicSource && existsSync(musicSource) ? fileSha256(musicSource) : null
+
+    const pathsForModels = earsPaths(earsRoot())
+    const lyrics = typeof args.lyrics === 'string' ? args.lyrics : ''
+    const triple = Boolean(args.triple)
+    const scoreTracks = listArgs(args.scoreTracks)
+
+    // Pre-check separation reuse in this explicit folder or other job folders so
+    // cross-run reuse never runs separation a second time for the same audio.
+    let earlySeparateDir = null
+    if (explicitJobDir && !refresh) {
+      const probeIndex = await readIndex(workspaceRoot)
+      const hit = [...probeIndex.entries].reverse().find((entry) => {
+        if (entry.status !== 'ok' || !entry.tasks?.includes('separate')) return false
+        const d = entryTaskDir(entry, 'separate', workspaceRoot)
+        return d === explicitJobDir && existsSync(join(d, 'stems', 'vocal.wav'))
+      })
+      if (hit && (hit.source?.sha256 === sourceSha || hit.source?.sha256 === fileSha256(sourcePath))) earlySeparateDir = explicitJobDir
+    }
+    let backingPath = earlySeparateDir ? join(earlySeparateDir, 'stems', 'backing.wav') : null
+    let backingKey = null
+
+    const initialFingerprints = buildTaskFingerprints({
+      tasks: sortedTasks, sourcePath: musicSource, sourceSha256: sourceSha,
+      language, lyrics, triple, range: rangeArgs(args.range), scorePath,
+      scoreTracks, sources: sourceList, lead: Number.isInteger(args.lead) ? args.lead : 0,
+      modelPaths: {
+        uvr: pathsForModels.uvr, game: pathsForModels.game, music: pathsForModels.music,
+        transcribeKey: `${language}:${lyrics ? 'lyrics' : 'no-lyrics'}`,
+      },
+    })
+
+    let checkupKeyInfo = null
+    if (wantsCheckup) {
+      try {
+        checkupKeyInfo = await computeCheckupKey({
+          workspaceRoot,
+          input: sourcePath || null,
+          project: projectRef || undefined,
+          range: rangeArgs(args.range),
+          compareWith: compareArgs(args.compareWith),
+          tracks: listArgs(args.tracks),
+          clips: listArgs(args.clips),
+          materials: listArgs(args.materials),
+          ffmpeg,
+        })
+      } catch (error) {
+        if (error?.name === 'CheckupError') {
+          const failure = new Error(error.message)
+          failure.code = error.code
+          throw failure
+        }
+        throw error
+      }
+    }
+
+    // Part label for projects/<name-id>/<category>/<part-version>:
+    // - material id selection uses the material label
+    // - perform uses scoreTracks or source stem/track name
+    // - coord sources from one project use their material labels
+    // - explicit tracks use track names
+    let partLabel = null
+    const tracksArg = listArgs(args.tracks)
+    if (listArgs(args.materials).length && linkedProjectId) {
+      const pid = (projectRef || linkedProjectId)
+      partLabel = await materialLabelInProject(workspaceRoot, pid, null).catch(() => null)
+      try {
+        const { readMaterialIndex } = await import('../project/store.js')
+        const ix = await readMaterialIndex(workspaceRoot, pid)
+        const names = listArgs(args.materials).map((id) => ix.materials?.find((m) => m.id === id)?.label || id)
+        partLabel = names.length === 1 ? names[0] : `${names.length}个素材`
+      } catch {}
+    } else if (tracksArg.length && linkedProjectId && !sourceList) {
+      partLabel = tracksArg.length === 1 ? `轨-${tracksArg[0]}` : `${tracksArg.length}轨-${tracksArg[0]}`
+    } else if (tasks.includes('perform')) {
+      if (scoreTracks.length) partLabel = scoreTracks.length === 1 ? scoreTracks[0] : `${scoreTracks.length}声部`
+      else if (scorePath) {
+        const trackNames = readJsonSafeSync(scorePath)?.tracks?.map((t) => t.name).filter(Boolean) ?? []
+        if (trackNames.length === 1) partLabel = trackNames[0]
+        else if (trackNames.length > 1) partLabel = `${trackNames[0]}等${trackNames.length}声部`
+      }
+      if (!partLabel && linkedProjectId) {
+        partLabel = await materialLabelForPathInProject(workspaceRoot, linkedProjectId, musicSource)
+      }
+      if (!partLabel) partLabel = musicSource ? basename(musicSource).replace(/\.[^.]+$/, '') : '演奏'
+    } else if (sourceList && coordOnly) {
+      const labels = sourceList.map((s) => s.label || basename(s.path).replace(/\.[^.]+$/, ''))
+      partLabel = labels.slice(0, 2).join('与')
+    } else if (projectRef && tasks.length === 1 && tasks[0] === 'music') {
+      partLabel = '伴奏'
+    } else if (projectRef) {
+      partLabel = '全混'
+    }
+
+    const fingerprintForDir = checkupKeyInfo ? checkupKeyInfo.requestKey : (initialFingerprints.fps[sortedTasks[0]] ?? sourceSha ?? 'x')
+    let jobDir = args.outDir ? explicitJobDir : null
+    if (!jobDir) {
+      const placed = defaultJobDirHelper({
+        workspaceRoot,
+        projectId: placementScope === 'projects' ? linkedProjectId : null,
+        linkProjectId: explicitProject?.projectId ?? null,
+        sourcePath: musicSource || projectRef,
+        tasks: sortedTasks.length ? sortedTasks : [CHECKUP_TASK],
+        fingerprintKey: fingerprintForDir,
+        partLabel,
+        checkupOnly,
+        coordOnly,
+        hasExplicitSources: Boolean(sourceList && coordOnly),
+      })
+      jobDir = placed.dir
+    }
 
     let checkup = null
     if (wantsCheckup) {
       try {
+        if (refresh) {
+          // Never overwrite an earlier report on forced recalculation: use a
+          // sibling versioned folder when the computed directory already holds
+          // an earlier result.
+          jobDir = freshVersionDir(jobDir, checkupKeyInfo.requestKey)
+        } else if (!explicitJobDir) {
+          // Look up any previously stored checkup with the exact same
+          // fingerprint + requestKey (same arrangement, gain, range, compare).
+          const idx = await readIndex(workspaceRoot)
+          const matching = [...idx.entries].reverse().find((e) => e.status === 'ok'
+            && e.tasks?.includes(CHECKUP_TASK)
+            && e.checkupRequestKey === checkupKeyInfo.requestKey)
+          if (matching) {
+            const cand = entryTaskDir(matching, 'checkup', workspaceRoot)
+            if (existsSync(join(cand, 'checkup.json'))) jobDir = cand
+          } else if (existsSync(join(jobDir, 'checkup.json'))) {
+            // Same default folder already holds an older checkup version: keep
+            // it intact and write the new version alongside it.
+            jobDir = freshVersionDir(jobDir, checkupKeyInfo.requestKey)
+          }
+        }
+
         checkup = await runCheckup({
           workspaceRoot,
           input: sourcePath,
           project: projectRef || undefined,
           compareWith: compareArgs(args.compareWith),
           range: rangeArgs(args.range),
-          tracks: listArgs(args.tracks),
+          tracks: tracksArg,
           clips: listArgs(args.clips),
           materials: listArgs(args.materials),
           ffmpeg,
           jobDir,
-          // A follow-up naming the same folder may be answered from the stored
-          // measurement instead of rendering the project again.
-          reuseDir: checkupOnly && args.outDir ? jobDir : null,
+          reuseDir: explicitJobDir ?? jobDir,
         })
+        const storedKey = checkup.requestKey ?? checkupKeyInfo.requestKey
+        const allLinkedIds = [...new Set([
+          ...(projectRef ? [projectRef] : []),
+          ...(explicitProject ? [explicitProject.projectId] : []),
+        ])]
+        await recordIndexEntry(workspaceRoot, {
+          id: `entry-${shortId(checkup.outDir, 16)}`,
+          status: 'ok', tasks: [CHECKUP_TASK], category: CHECKUP_TASK,
+          outDir: checkup.outDir, dir: checkup.outDir,
+          taskDirs: { checkup: checkup.outDir },
+          projectIds: projectRef ? [projectRef] : (projectOwnedAudio && linkedProjectId ? [linkedProjectId] : []),
+          linkedProjectIds: allLinkedIds,
+          checkupFingerprint: checkup.fingerprint ?? checkupKeyInfo.fingerprint,
+          checkupRequestKey: storedKey,
+          source: sourcePath ? { path: sourcePath, name: basename(sourcePath), sha256: sourceSha } : null,
+          fingerprints: { checkup: storedKey },
+          requestArgs: {
+            input: sourcePath || null, project: projectRef || null,
+            range: rangeArgs(args.range), compareWith: compareArgs(args.compareWith),
+            tracks: tracksArg, clips: listArgs(args.clips), materials: listArgs(args.materials),
+          },
+        })
+        const linkIdsForCheck = [...new Set([
+          ...(linkedProjectId && !projectRef ? [linkedProjectId] : []),
+          ...(explicitProject ? [explicitProject.projectId] : []),
+        ])]
+        for (const pid of linkIdsForCheck) {
+          if (sourceSha || sourcePath) {
+            await recordSourceProjectLink(workspaceRoot, { projectId: pid, sourcePath: sourcePath || musicSource, sourceSha256: sourceSha })
+          }
+        }
       } catch (error) {
         if (error?.name === 'CheckupError') {
           const failure = new Error(error.message)
@@ -960,6 +1279,7 @@ export const earsToolDefinition = finalizeTool({
       return {
         ok: true,
         project: projectRef || null,
+        projectId: linkedProjectId,
         input: sourcePath ? relativeToWorkspace(workspaceRoot, sourcePath) : undefined,
         outDir: shown(checkup.outDir),
         tasks: [CHECKUP_TASK],
@@ -969,25 +1289,82 @@ export const earsToolDefinition = finalizeTool({
         retry: {
           outDir: shown(checkup.outDir),
           separated: false,
-          note: '追问更小的区间：把 outDir 原样传回并带 range，已存下的体检结果会直接回答，不重新渲染。',
+          note: '追问更小的区间：把 outDir 原样传回并带 range，已存下的体检结果会直接回答，不重新渲染；refresh:true 强制重新测量。',
         },
         workspaceRoot,
       }
     }
 
     // A music question that names an existing folder is answered from that
-    // folder's music.json: the analysis is deterministic, so a second run would
-    // only spend the same model again on the same bytes.
-    const storedMusic = sortedTasks.length === 1 && sortedTasks[0] === 'music' && args.outDir
-      ? await readMusicDetail(jobDir)
+    // folder's music.json when the music fingerprint still matches.
+    let musicFingerprints = buildTaskFingerprints({
+      tasks: ['music'], sourcePath: musicSource, sourceSha256: sourceSha,
+      backingKey, modelPaths: { music: pathsForModels.music },
+    }).fps.music
+    const storedMusic = !refresh && sortedTasks.length === 1 && sortedTasks[0] === 'music' && explicitJobDir
+      ? await readMusicDetail(explicitJobDir)
       : null
+    const storedMusicMatches = Boolean(storedMusic && (
+      !storedMusic.source?.sha256 || storedMusic.source.sha256 === (backingPath ? fileSha256(backingPath) : sourceSha)
+    ))
 
+    // Fingerprint-based reuse across jobs: completed matching stages are shared
+    // by path reference (no WAV copy) and only missing stages run in jobDir.
+    let reuseMap = {}
+    let reuseSeparateOnlyDir = null
+    let foundDirs = {}
+    let remainingTasks = sortedTasks
+    if (!refresh) {
+      const found = await findReusableByFingerprint(workspaceRoot, {
+        tasks: sortedTasks, fingerprints: initialFingerprints.fps, expectedSourceSha: sourceSha,
+      })
+      foundDirs = found.foundDirs
+      // Reuse an existing separated accompaniment from a separate job when
+      // music/perform is requested without separation: prefer a separation on
+      // this exact input regardless of pass count for music harmony, or same triple
+      // for perform/vocal alignment.
+      if (!foundDirs.separate && !sortedTasks.includes('separate') && (sortedTasks.includes('music') || sortedTasks.includes('perform'))) {
+        const up = await findUpstreamReuse(workspaceRoot, {
+          upstreamFingerprints: {
+            separate: buildTaskFingerprints({ tasks: ['separate'], sourcePath: musicSource, sourceSha256: sourceSha, triple, modelPaths: { uvr: pathsForModels.uvr } }).fps.separate,
+          },
+        })
+        if (up.foundDirs.separate) {
+          const sepDir = up.foundDirs.separate
+          if (existsSync(join(sepDir, 'stems', 'backing.wav'))) {
+            backingPath = join(sepDir, 'stems', 'backing.wav')
+            backingKey = initialFingerprints.fps.separate
+            const reBacked = buildTaskFingerprints({
+              tasks: sortedTasks, sourcePath: musicSource, sourceSha256: sourceSha, backingKey,
+              language, lyrics, triple, scorePath, scoreTracks, sources: sourceList, lead: Number.isInteger(args.lead) ? args.lead : 0,
+              modelPaths: { uvr: pathsForModels.uvr, game: pathsForModels.game, music: pathsForModels.music, transcribeKey: `${language}:${lyrics ? 'lyrics' : 'no-lyrics'}` },
+            })
+            Object.assign(initialFingerprints.fps, reBacked.fps)
+            const secondPass = await findReusableByFingerprint(workspaceRoot, { tasks: sortedTasks, fingerprints: initialFingerprints.fps })
+            // Reuse separated backing for music/perform even when foundDirs was
+            // only a separate-only job: pass backingPath to the worker and do
+            // not put 'separate' into tasks.
+            foundDirs = { ...secondPass.foundDirs }
+            reuseSeparateOnlyDir = sepDir
+          }
+        }
+      }
+      const resolved = resolveWorkerReuse({ tasks: sortedTasks, foundDirs, workspaceRoot })
+      // A full task set where every stage is found elsewhere still lands its
+      // summary in a real folder; reuse files in place and write result.json here.
+      reuseMap = resolved.reuse
+      remainingTasks = resolved.remaining
+    }
+
+    const hasUpstreamSeparateReuse = Boolean(reuseMap.separate)
+    const effectiveRunnerTasks = remainingTasks
+    const storedMusicHit = Boolean(storedMusic && storedMusicMatches && !refresh)
     let result
-    if (storedMusic) {
+    if (storedMusicHit) {
       result = {
         ok: true,
         input: musicSource,
-        outDir: jobDir,
+        outDir: explicitJobDir,
         tasks: sortedTasks,
         durationSec: storedMusic.source?.durationSec,
         products: { music: storedMusic.file },
@@ -996,25 +1373,52 @@ export const earsToolDefinition = finalizeTool({
         timings: {},
         reuse: { separation: 'none', music: 'reused' },
       }
+      musicFingerprints = musicFingerprints
     } else {
       try {
-        result = await jobRunner({
-          input: musicSource,
-          outDir: jobDir,
-          tasks: sortedTasks,
-          language,
-          lyrics: typeof args.lyrics === 'string' ? args.lyrics : '',
-          triple: Boolean(args.triple),
-          ffmpeg: ffmpeg?.command ?? 'ffmpeg',
-          workspaceRoot,
-          scorePath: scorePath ?? undefined,
-          scoreTracks: listArgs(args.scoreTracks).length ? listArgs(args.scoreTracks) : undefined,
-          sources: sourceList,
-          lead: Number.isInteger(args.lead) ? args.lead : 0,
-          continuePartial: true,
-        })
+        if (!effectiveRunnerTasks.length) {
+          const canonicalDir = foundDirs.score || foundDirs.music || foundDirs.transcribe || foundDirs.separate || foundDirs.perform || foundDirs.coord || jobDir
+          result = combineReusedResults({ workspaceRoot, source: musicSource, outDir: canonicalDir, sortedTasks, foundDirs, language })
+        } else {
+          result = await jobRunner({
+            input: musicSource,
+            outDir: jobDir,
+            tasks: sortedTasks,
+            effectiveTasks: effectiveRunnerTasks,
+            allTasks: sortedTasks,
+            reuse: reuseMap,
+            backingPath: (reuseSeparateOnlyDir || backingPath) && !sortedTasks.includes('separate') ? backingPath : null,
+            forceSeparate: refresh && effectiveRunnerTasks.includes('separate'),
+            language,
+            lyrics,
+            triple,
+            ffmpeg: ffmpeg?.command ?? 'ffmpeg',
+            workspaceRoot,
+            scorePath: scorePath ?? undefined,
+            scoreTracks: scoreTracks.length ? scoreTracks : undefined,
+            sources: sourceList,
+            lead: Number.isInteger(args.lead) ? args.lead : 0,
+            continuePartial: true,
+          })
+        }
       } catch (error) {
+        const failedTasks = effectiveRunnerTasks.length ? effectiveRunnerTasks : sortedTasks
         const vocalPath = join(jobDir, 'stems', 'vocal.wav')
+        await recordIndexEntry(workspaceRoot, {
+          id: `entry-${shortId(jobDir, 16)}`,
+          status: 'failed', failedTask: error?.component || failedTasks[0] || 'task',
+          tasks: sortedTasks, category: jobCategoryOf(sortedTasks),
+          outDir: jobDir, dir: jobDir,
+          projectIds: linkedProjectId ? [linkedProjectId] : [],
+          source: musicSource ? { path: musicSource, name: basename(musicSource), sha256: sourceSha } : null,
+          fingerprints: initialFingerprints.fps,
+          error: { code: error?.code ?? 'TASK_FAILED', message: String(error?.message ?? '').slice(0, 400) },
+        }).catch(() => {})
+        await writeFile(join(jobDir, 'failure.json'), `${JSON.stringify({
+          ok: false, code: error?.code ?? 'TASK_FAILED', failedAt: new Date().toISOString(),
+          tasks: failedTasks, error: error?.message,
+          retry: { outDir: displayPath(workspaceRoot, jobDir), tasks: sortedTasks },
+        }, null, 2)}\n`, 'utf8').catch(() => {})
         const failure = new Error(failureMessage({
           error,
           status,
@@ -1024,33 +1428,39 @@ export const earsToolDefinition = finalizeTool({
           vocalPath,
           workerFailure: readWorkerFailure(jobDir, error),
         }))
-        // The message is rewritten for a person to read, but a host still needs to
-        // tell "a component is missing" from "this job failed", so the engine's
-        // code rides along.
         if (error?.code) failure.code = error.code
         throw failure
       }
     }
 
-    const products = result.products ?? {}
+    const products = { ...(result.products ?? {}) }
+    for (const [t, dir] of Object.entries(foundDirs)) {
+      if (t === 'separate' && (!products.stems || !existsSync(products.stems.vocal))) {
+        products.stems = { vocal: join(dir, 'stems', 'vocal.wav'), backing: join(dir, 'stems', 'backing.wav'), peak: undefined, reused: true }
+      } else if (t === 'transcribe' && (!products.words || !existsSync(products.words))) products.words = join(dir, 'words.json')
+      else if (t === 'score' && !products.score) products.score = join(dir, 'score.json')
+      else if (t === 'music' && !products.music) products.music = join(dir, 'music.json')
+      else if (t === 'perform' && !products.perform) products.perform = join(dir, 'perform.json')
+      else if (t === 'coord' && !products.coord) products.coord = join(dir, 'coord.json')
+    }
     const resultOutDir = result.outDir ?? jobDir
     const relative = (path) => (path ? relativeToWorkspace(workspaceRoot, path) : undefined)
     const display = (path) => displayPath(workspaceRoot, path)
     // The detail document is read back here rather than trusted from the worker's
     // summary, so a range question and the short answer can never disagree.
     const musicDetail = products.music || storedMusic
-      ? await readMusicDetail(resultOutDir) ?? storedMusic
+      ? await readMusicDetail(products.music ? dirname(products.music) : resultOutDir) ?? storedMusic
       : null
     const music = musicDetail ? musicSummary(musicDetail) : null
     const musicQuery = musicDetail && rangeArgs(args.range)
       ? queryMusic(musicDetail, rangeArgs(args.range))
       : null
-    const performDetail = products.perform ? await readPerformDetail(resultOutDir) : null
+    const performDetail = products.perform ? await readPerformDetail(dirname(products.perform)) : null
     const perform = performDetail ? performSummary(performDetail) : null
     const performQuery = performDetail && rangeArgs(args.range)
       ? queryPerform(performDetail, rangeArgs(args.range))
       : null
-    const coordDetail = products.coord ? await readCoordDetail(resultOutDir) : null
+    const coordDetail = products.coord ? await readCoordDetail(dirname(products.coord)) : null
     const coord = coordDetail ? coordSummary(coordDetail) : null
     const coordQuery = coordDetail && rangeArgs(args.range)
       ? queryCoord(coordDetail, rangeArgs(args.range))
@@ -1094,7 +1504,8 @@ export const earsToolDefinition = finalizeTool({
         : '同一任务重试：把 outDir 原样传回，会接着这个任务目录继续。',
     }
     let handoff = null
-    const jobName = result.outDir ? earsJobNameOfDir(workspaceRoot, result.outDir) : null
+    const scoreDir = products.score && existsSync(products.score) ? dirname(products.score) : resultOutDir
+    const jobName = scoreDir ? earsJobNameOfDir(workspaceRoot, scoreDir) : null
     if (products.score && jobName) {
       // Read the score back through the same validator anyaudio_sing uses, so a
       // broken job is reported here instead of failing at singing time.
@@ -1112,6 +1523,70 @@ export const earsToolDefinition = finalizeTool({
     } else if (products.score) {
       warnings.push('产物目录不在 .anyaudio/ears/ 下，无法生成 earsJob 引用；已按旧方式返回 notes')
     }
+
+    const presentResultTasks = sortedTasks.filter((task) => {
+      if (task === 'separate') return Boolean(products.stems?.vocal) || result.separation?.reused
+      if (task === 'transcribe') return Boolean(products.words) || result.transcribe
+      if (task === 'score') return Boolean(products.score)
+      if (task === 'music') return Boolean(musicDetail)
+      if (task === 'perform') return Boolean(performDetail)
+      if (task === 'coord') return Boolean(coordDetail)
+      return false
+    })
+    const okTasks = presentResultTasks.filter((t) => !(result.skippedTasks ?? []).some((s) => s.task === t))
+    const taskDirs = { ...(foundDirs ?? {}) }
+    if (!taskDirs.separate && products.stems?.vocal && existsSync(products.stems.vocal)) taskDirs.separate = dirname(dirname(products.stems.vocal))
+    if (products.words) taskDirs.transcribe = dirname(products.words)
+    if (products.score) taskDirs.score = dirname(products.score)
+    if (products.music) taskDirs.music = dirname(products.music)
+    if (products.perform) taskDirs.perform = dirname(products.perform)
+    if (products.coord) taskDirs.coord = dirname(products.coord)
+    if (okTasks.length) {
+      // Preserve project ids from any entry we reused products from so reuse
+      // links every participating project to the combined result as well.
+      const reusedProjectIds = []
+      try {
+        const idx = await readIndex(workspaceRoot)
+        for (const e of idx.entries) {
+          if (e.status === 'ok' && e.outDir && Object.values(foundDirs ?? {}).some((d) => resolveCatalogPathLocal(workspaceRoot, e.outDir) === resolve(d))) {
+            for (const pid of e.projectIds ?? []) reusedProjectIds.push(pid)
+          }
+        }
+      } catch {}
+      await recordIndexEntry(workspaceRoot, {
+        id: `entry-${shortId(resultOutDir, 16)}`,
+        status: 'ok',
+        tasks: okTasks,
+        category: jobCategoryOf(okTasks),
+        outDir: resultOutDir,
+        dir: resultOutDir,
+        taskDirs,
+        earsJob: handoff?.earsJob ?? null,
+        projectIds: [...new Set([...(linkedProjectId ? [linkedProjectId] : []), ...(described?.project?.id ? [described.project.id] : [])])],
+        linkedProjectIds: [...new Set([
+          ...(linkedProjectId ? [linkedProjectId] : []),
+          ...(explicitProject ? [explicitProject.projectId] : []),
+          ...(described?.project?.id ? [described.project.id] : []),
+          ...reusedProjectIds,
+        ])],
+        source: sourcePath || musicSource
+          ? { path: sourcePath || musicSource, name: basename(sourcePath || musicSource), sha256: fileSha256(sourcePath || musicSource) }
+          : null,
+        analysisSha256: result.analysis?.sha256 ?? null,
+        analysisPath: result.analysis?.path ?? null,
+        scorePath: scorePath ?? null,
+        scoreSha256: scorePath ? fileSha256(scorePath) : null,
+        fingerprints: Object.fromEntries(okTasks.map((task) => [task, initialFingerprints.fps[task]]).filter(([, v]) => Boolean(v))),
+      }).catch(() => {})
+      const linkIds = [...new Set([
+        ...(linkedProjectId ? [linkedProjectId] : []),
+        ...(explicitProject ? [explicitProject.projectId] : []),
+        ...reusedProjectIds,
+      ])]
+      for (const pid of linkIds) {
+        if (sourceSha) await recordSourceProjectLink(workspaceRoot, { projectId: pid, sourcePath: sourcePath || musicSource, sourceSha256: sourceSha }).catch(() => {})
+      }
+    }
     let singingNotes = []
     if (!handoff && products.singingNotes && existsSync(products.singingNotes)) {
       try {
@@ -1124,6 +1599,7 @@ export const earsToolDefinition = finalizeTool({
 
     return {
       ok: true,
+      projectId: linkedProjectId ?? described?.project?.id ?? null,
       ...(result.skippedTasks?.length ? {
         skipped: result.skippedTasks.map((entry) => ({
           task: entry.task,
@@ -1173,8 +1649,7 @@ export const earsToolDefinition = finalizeTool({
         : undefined,
       missing: result.missing,
       flags: result.flags,
-      // A handoff reference replaces the note list on purpose: copying a whole
-      // score by hand is what loses the phrase boundaries.
+      // earsJob is returned whenever a score exists (or a matching score was reused).
       earsJob: handoff?.earsJob,
       handoff,
       warnings,
@@ -1203,8 +1678,128 @@ export function registerEarsTool(ctx) {
   return ctx.tools.register(earsToolDefinition)
 }
 
+function scoreFingerprintKey(fingerprint) {
+  return String(fingerprint).slice(0, 10)
+}
+
+function readJsonSafeSync(path) {
+  try {
+    return JSON.parse(readFileSync(path, 'utf8'))
+  } catch {
+    return null
+  }
+}
+
+function jobCategoryOf(tasks) {
+  return tasks.length === 1 ? tasks[0] : (tasks.join('+').length <= 60 ? tasks.join('+') : `${tasks[0]}+${tasks.length - 1}项`)
+}
+
+function freshVersionDir(baseDir, requestKey) {
+  let candidate = `${baseDir}-${String(requestKey || '').slice(0, 10)}-${Date.now().toString(36).slice(-4)}`
+  let suffix = 2
+  while (existsSync(join(candidate, 'checkup.json'))) {
+    candidate = `${baseDir}-${String(requestKey || '').slice(0, 8)}-r${suffix}`
+    suffix++
+  }
+  return candidate
+}
+
+function defaultJobDirHelper({ workspaceRoot, projectId, sourcePath, tasks, fingerprintKey, partLabel, checkupOnly, coordOnly, hasExplicitSources }) {
+  const scope = {
+    projectId,
+    project: null,
+    partLabel: partLabel || 'mix',
+  }
+  if (projectId && existsSync(join(workspaceRoot, '.anyaudio', 'projects', projectId, 'project.json'))) {
+    try {
+      const doc = JSON.parse(readFileSync(join(workspaceRoot, '.anyaudio', 'projects', projectId, 'project.json'), 'utf8'))
+      scope.project = doc
+    } catch {}
+  }
+  // Shared song analyses (sources folder) vs project-bound analyses:
+  // - explicit sources belonging to one project -> projects/<name-id>/coord/<labels-version>
+  // - project checkup / material music -> projects/<name-id>/<category>/<part-version>
+  // - external song given projectId only -> sources/<song-name-id>/... (shared)
+  // - unowned cross-project/external comparisons -> temp/ or sources/
+  const placement = projectId
+    ? 'projects'
+    : (coordOnly && hasExplicitSources ? 'temp' : 'sources')
+  const label = partLabel && placement === 'projects'
+    ? partLabel
+    : (sourcePath ? basename(sourcePath).replace(/\.[^.]+$/, '') : 'job')
+  const performPart = tasks.includes('perform') ? partLabel : null
+  return defaultJobDir({
+    workspaceRoot, scope: { ...scope, partLabel: label }, tasks, fingerprintKey,
+    placement,
+    sourceLabel: label,
+    partLabel: performPart,
+    sourceKey: placement === 'sources' && !projectId
+      ? `song:${hashFileKey(sourcePath) ?? resolve(sourcePath ?? 'x')}`
+      : `${sourcePath ? resolve(sourcePath) : ''}:${projectId ?? ''}:${label}`,
+  })
+}
+
+function resolveCatalogPathLocal(workspaceRoot, p) {
+  return isAbsolute(p) ? resolve(p) : resolve(workspaceRoot, p)
+}
+
+async function materialLabelForPathInProject(workspaceRoot, projectId, path) {
+  if (!path || !projectId) return null
+  try {
+    const { readMaterialIndex } = await import('../project/store.js')
+    const ix = await readMaterialIndex(workspaceRoot, projectId)
+    const norm = resolve(path).toLowerCase()
+    const hit = (ix.materials ?? []).find((m) => join(workspaceRoot, '.anyaudio', 'projects', projectId, 'materials', basename(m.file)).replace(/\\/g, '/').toLowerCase() === norm.replace(/\\/g, '/'))
+    return hit ? (hit.label || hit.file || null) : null
+  } catch {
+    return null
+  }
+}
+
+function hashFileKey(path) {
+  try { return fileSha256(path)?.slice(0, 16) ?? null } catch { return null }
+}
+
+function combineReusedResults({ workspaceRoot, source, outDir, sortedTasks, foundDirs, language }) {
+  const taskDirs = Object.fromEntries(Object.entries(foundDirs))
+  const merged = resolveWorkerReuse({ tasks: sortedTasks, foundDirs: taskDirs, workspaceRoot })
+  const products = {}
+  for (const [k, v] of Object.entries(merged.reusedProducts)) {
+    if (!k.startsWith('__')) products[k] = v
+  }
+  const transcribeDoc = merged.reusedProducts.__transcribeInfo
+  if (products.words) {
+    const wordsDoc = readJsonSafeSync(products.words)
+    if (wordsDoc) products.words = products.words
+  }
+  const result = {
+    ok: true,
+    __synthetic: true,
+    input: source,
+    outDir,
+    tasks: sortedTasks,
+    products,
+    seconds: 0,
+    timings: {},
+    language,
+    wordCount: transcribeDoc?.words?.length ?? undefined,
+    transcribe: transcribeDoc?.transcribe ? { ...transcribeDoc.transcribe } : undefined,
+    analysis: products.stems?.vocal
+      ? { kind: 'vocal', path: products.stems.vocal, reused: true, origin: 'manifest', modelChanged: null }
+      : undefined,
+    score: products.score ? (() => {
+      const doc = readJsonSafeSync(products.score)
+      return doc ? { notes: doc.notes?.length ?? 0, phrases: doc.review?.length ?? 0, words: doc.meta?.words ?? 0, matched: doc.meta?.matched ?? 0, missing: 0, flags: 0 } : undefined
+    })() : undefined,
+    reuse: { separation: taskDirs.separate ? 'reused-separation' : 'none', words: products.words ? 'reused' : 'none', shared: true },
+  }
+  // Materialise a score.json pointer into outDir only via a tiny symlink-free
+  // reference: earsJob points directly at the shared score folder instead.
+  return result
+}
+
 export const __earsToolTest = {
-  describeInstall, transcribeSummary, jobDirFor, timingLine, failureMessage, SEPARATION_REASON,
+  describeInstall, transcribeSummary, jobDirFor, timingLine, failureMessage, SEPARATION_REASON, defaultJobDirHelper, combineReusedResults,
 }
 
 export { TASK_LABEL, describeInstall }

@@ -579,7 +579,7 @@ export const EN = {
   '耳朵基础环境': 'Ears base environment',
   '存放位置：{0}': 'Stored in {0}',
   '该磁盘可用约 {0} GB': 'About {0} GB free on that disk',
-  '声音体检不需要任何模型：装好插件就能对已保存工程做响度、峰值、静音、尖峰和声道检查，并在剪辑台标题栏点「体检」。分轨、听写、识谱才需要下面这些组件。': 'The sound check needs no model at all: with the plugin installed, any saved project can be measured for loudness, peaks, silence, spikes and channels from the 体检 button in the clip bay title row. Separation, dictation and scoring are what need the components below.',
+  '声音体检不需要任何模型：可让 Agent 对音频文件或已保存工程做响度、峰值、静音、尖峰和声道检查。分轨、听写、识谱才需要下面这些组件。': 'The sound check needs no model at all: ask the Agent to measure loudness, peaks, silence, spikes and channels for an audio file or a saved project. Separation, dictation and scoring are what need the components below.',
   '运行环境在，但依赖没装完：请重新安装「耳朵基础环境」。': 'The runtime is there but its dependencies are incomplete: install the ears base environment again.',
   '按需勾选并一键安装': 'Tick what you need, install in one click',
   '只在明确勾选后下载。翻唱要三样；只知道词就只要耳朵基础环境 + 对应语言的听写；已有独立人声但缺谱则加识谱。': 'Nothing downloads until you tick it. A cover needs all three; timed words need only the ears base plus the dictation for that language; an isolated vocal that needs a score adds scoring.',

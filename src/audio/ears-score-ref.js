@@ -16,7 +16,7 @@ import { readFile } from 'node:fs/promises'
 import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path'
 
 export const EARS_JOB_DIR = join('.anyaudio', 'ears')
-export const MAX_JOB_NAME = 120
+export const MAX_JOB_NAME = 240
 export const MAX_SCORE_BYTES = 32 * 1024 * 1024
 export const MAX_NOTES = 20000
 export const MAX_LYRIC_LENGTH = 64
@@ -47,23 +47,27 @@ function inside(parent, child) {
  * 或符号链接指向外面同样拒绝。
  */
 export function normalizeEarsJobName(value) {
-  const name = String(value ?? '').trim()
-  if (!name) throw new Error('earsJob 需要 .anyaudio/ears/ 下的任务文件夹名')
+  let name = String(value ?? '').trim()
+  if (!name) throw new Error('earsJob 需要 .anyaudio/ears/ 下的任务目录相对路径或旧任务名')
   if (name.length > MAX_JOB_NAME) throw new Error(`earsJob 名称太长（上限 ${MAX_JOB_NAME} 字符）`)
-  if (name.includes('..') || name === '.' || name === '..') throw new Error('earsJob 不能包含 ..')
-  if (/[\\/]/.test(name) || isAbsolute(name) || /^[a-zA-Z]:/.test(name) || name.startsWith('\\\\')) {
-    throw new Error('earsJob 只能是任务文件夹名，不能是路径')
+  if (name.endsWith('/score.json')) name = name.slice(0, -'/score.json'.length)
+  if (name === '.' || name === '..' || name.split('/').includes('..')) throw new Error('earsJob 不能包含 ..')
+  if (name.includes('\\') || isAbsolute(name) || /^[a-zA-Z]:/.test(name) || name.startsWith('/')) {
+    throw new Error('earsJob 只能是 .anyaudio/ears/ 内的相对目录路径（用 / 分隔），不能是绝对路径或反斜杠路径')
   }
   if (/[\u0000-\u001f<>:"|?*]/.test(name)) throw new Error('earsJob 含有不能用于文件名的字符')
-  if (/[. ]$/.test(name)) throw new Error('earsJob 不能以点或空格结尾')
-  return name
+  const parts = name.split('/').filter(Boolean)
+  if (!parts.length || parts.some((part) => part === '.' || part === '..' || /[. ]$/.test(part))) {
+    throw new Error('earsJob 含有无效目录段，不能以点或空格结尾')
+  }
+  return parts.join('/')
 }
 
 export function resolveEarsJobDir(workspaceRoot, value) {
   const name = normalizeEarsJobName(value)
   const root = earsJobsRoot(workspaceRoot)
   if (!existsSync(root)) throw new Error(`这个工作区还没有耳朵任务目录：${root}`)
-  const dir = join(root, name)
+  const dir = resolve(root, name)
   if (!existsSync(dir)) throw new Error(`没有这个耳朵任务：.anyaudio/ears/${name}`)
   if (!statSync(dir).isDirectory()) throw new Error(`.anyaudio/ears/${name} 不是任务目录`)
   const realRoot = realPath(root)
@@ -71,16 +75,18 @@ export function resolveEarsJobDir(workspaceRoot, value) {
   if (!inside(realRoot, realDir)) throw new Error(`耳朵任务目录不在工作区的 .anyaudio/ears 里：${realDir}`)
   const scorePath = join(realDir, 'score.json')
   if (!existsSync(scorePath)) throw new Error(`任务 ${name} 没有 score.json：先跑耳朵的 score 任务`)
-  return { name, dir: realDir, root: realRoot, scorePath }
+  const realScore = realPath(scorePath)
+  if (!inside(realRoot, realScore)) throw new Error(`耳朵谱面文件不在工作区的 .anyaudio/ears 里：${realScore}`)
+  return { name, dir: realDir, root: realRoot, scorePath: realScore }
 }
 
-/** 产物目录正好是 <工作区>/.anyaudio/ears/<任务> 时返回任务名，否则 null。 */
+/** 产物目录在 <工作区>/.anyaudio/ears/ 下时返回相对目录路径（/ 分隔），否则 null。 */
 export function earsJobNameOfDir(workspaceRoot, dir) {
   try {
     const root = realPath(earsJobsRoot(workspaceRoot))
     const real = realPath(resolve(dir))
-    const rel = relative(root, real)
-    if (!rel || rel.startsWith('..') || isAbsolute(rel) || rel.includes(sep)) return null
+    if (!inside(root, real)) return null
+    const rel = relative(root, real).split(sep).join('/')
     normalizeEarsJobName(rel)
     return rel
   } catch {

@@ -30,7 +30,7 @@ const PROMPT_LINE = {
   tts: '- anyaudio_tts — spoken audio. Engine and voice come from what the user configured in Settings → AnyAudio. Always leave provider and voice out unless the person asked for a change.',
   sing: '- anyaudio_sing — synthesise editable vocals from notes or an existing score reference.',
   sfx: '- anyaudio_sfx — find, inspect and place recorded or synthesised effects.',
-  ears: '- anyaudio_ears — analyse local audio. Separate vocals and backing, transcribe timed words, extract a vocal score, or find beats, bars, chords and key for a time range. Each result can stand alone. perform checks a score against audio, coord compares parts. checkup measures levels only; it does not replace these checks before export.',
+  ears: '- anyaudio_ears — analyse local audio. Separate vocals and backing, transcribe timed words, extract a vocal score, or find beats, bars, chords and key for a time range. Each result can stand alone. perform checks a score against audio, coord compares parts. Before re-running heavy analysis in a new session, query tasks:["history"] with projectId or input to reuse valid results and earsJob references (projectId links a call to a project without replacing audio input; refresh:true forces recomputation on analysis runs). checkup is Agent-run only (no clip-bay button/panel) and measures levels only; it does not replace these checks before export.',
   project: '- anyaudio_project — create, read, edit and render multitrack projects.',
 }
 

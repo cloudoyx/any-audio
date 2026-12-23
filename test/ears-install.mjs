@@ -285,6 +285,7 @@ await step('every third-party module the engine imports is in the base packages'
   const stdlib = new Set([
     '__future__', 'argparse', 'json', 'os', 'sys', 'time', 'math', 'hashlib', 'subprocess', 'tempfile',
     'traceback', 'urllib', 'pathlib', 're', 'typing', 'dataclasses', 'collections', 'itertools',
+    'shutil', 'uuid',
   ])
   const imported = new Set()
   for (const name of files) {

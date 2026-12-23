@@ -106,8 +106,8 @@ setSingingProcessFactory(() => ({
 const exec = { agent: { workspaceRoot: workspace }, signal: new AbortController().signal }
 
 // ---------------------------------------------------------------------------
-await test('earsJob only accepts a job folder name under .anyaudio/ears', async () => {
-  for (const bad of ['../elsewhere', 'a/b', 'a\\b', 'C:/tmp/x', '.', '..', '']) {
+await test('earsJob accepts safe relative paths and folder names under .anyaudio/ears, and rejects escapes', async () => {
+  for (const bad of ['../elsewhere', 'a/../../b', 'a\\b', 'C:/tmp/x', '/abs', './a', 'a/./b', '.', '..', '']) {
     await assert.rejects(loadEarsScore(workspace, bad), /earsJob|任务|目录/, `rejects ${JSON.stringify(bad)}`)
   }
   await assert.rejects(loadEarsScore(workspace, 'no-such-job'), /没有这个耳朵任务/)
@@ -322,7 +322,7 @@ await test('anyaudio_ears hands back earsJob + a compact handoff instead of the 
   assert.equal(value.handoff.phrases, 3)
   assert.deepEqual(value.handoff.phrases_detail.map((p) => [p.from, p.to]), [[0, 2], [3, 4], [5, 6]])
   assert(JSON.stringify(value.handoff).length < 2000, 'the handoff stays compact')
-  assert(/earsJob="job-handoff"/.test(value.notesNote))
+  assert(/earsJob="job-handoff"/.test(value.notesNote), value.notesNote)
   const text = earsToolDefinition.output.render({}, value).map((block) => block.text).join('\n')
   assert(/不要手抄/.test(text))
   assert(!/undefined|NaN/.test(text), text)

@@ -69,7 +69,7 @@ await step('the schema asks only for what is needed and names the tasks', () => 
   // of a file, so neither is required by the schema alone; the tool refuses a
   // call that names neither.
   assert.deepEqual(schema.required, [])
-  assert.deepEqual(schema.properties.tasks.items.enum, [...EARS_TASKS, 'checkup', 'score_coord'])
+  assert.deepEqual(schema.properties.tasks.items.enum, [...EARS_TASKS, 'checkup', 'score_coord', 'history'])
   assert.ok(schema.properties.project, 'a saved project can be the target of a check-up')
   assert.ok(schema.properties.range, 'a time range can narrow the analysis')
   assert.ok(schema.properties.compareWith, 'a second version can be compared')
@@ -185,7 +185,7 @@ await step('the job folder is chosen by the tool, so a failure and a retry can n
   })
   const value = await definition.execute({ input: '.anyaudio/test-ears-tool/song.wav' }, exec)
   const folder = String(seen.outDir).replace(/\\/g, '/')
-  assert.match(folder, /\.anyaudio\/ears\/song-\d+$/, `the default folder is under .anyaudio/ears: ${folder}`)
+  assert.match(folder, /\.anyaudio\/ears\/sources\/song-[0-9a-f]{8}\/[^/]+\/v\d+-[0-9a-f]+$/, `the default folder is under .anyaudio/ears/sources: ${folder}`)
   assert.equal(value.retry.outDir, value.outDir, 'the retry folder is the folder that was written')
   assert(value.outDir.startsWith('.anyaudio/ears/'), `the folder is relative in the answer: ${value.outDir}`)
 })
@@ -248,7 +248,7 @@ await step('a failure after separation hands back the folder to retry in, in Chi
   assert(error, 'the failure surfaces')
   const message = error.message
   assert(/分轨已完成/.test(message), `the finished separation is stated: ${message}`)
-  assert(/outDir="\.anyaudio[\\/]ears[\\/]song-\d+"/.test(message), `the retry folder is named: ${message}`)
+  assert(/outDir="\.anyaudio[\\/]ears[\\/]sources[\\/]song-[0-9a-f]{8}[\\/]/.test(message), `the retry folder is named: ${message}`)
   assert(/不会重新分轨/.test(message), `the retry reuses the separation: ${message}`)
   assert(/分轨 12\.4s/.test(message), `the time already spent is reported: ${message}`)
 })
@@ -313,7 +313,7 @@ await step('a stale transcript says to rerun transcription on this folder', asyn
   const message = error.message
   assert(/另一段音频/.test(message), `the stale words are explained: ${message}`)
   assert(/重跑听写/.test(message), `the correct retry is named: ${message}`)
-  assert(/outDir="\.anyaudio[\\/]ears[\\/]song-\d+"/.test(message), 'the folder is named')
+  assert(/outDir="\.anyaudio[\\/]ears[\\/]sources[\\/]song-[0-9a-f]{8}[\\/]/.test(message), 'the folder is named')
 })
 
 await step('the base environment is called 耳朵基础环境', () => {

@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(HERE, '../..');
-const out = path.join(repo, 'dist', 'anyaudio');
+const out = process.argv[2] ? path.resolve(process.argv[2]) : path.join(repo, 'dist', 'anyaudio');
 const runtime = path.join(out, 'runtime');
 
 if (!existsSync(path.join(out, '.codebuddy-plugin', 'plugin.json'))) {
@@ -42,6 +42,12 @@ async function bundle(entry, outfile) {
 
 const mcpKb = await bundle(path.join(repo, 'workbuddy', 'mcp', 'server.mjs'), path.join(runtime, 'workbuddy', 'mcp', 'server-bundle.mjs'));
 const bridgeKb = await bundle(path.join(repo, 'workbuddy', 'bridge', 'main.mjs'), path.join(runtime, 'workbuddy', 'bridge', 'bridge-bundle.mjs'));
+const edgeWorkerKb = await bundle(path.join(repo, 'src', 'audio', 'edge-worker.mjs'), path.join(runtime, 'edge-worker.mjs'));
+const pluginPkg = JSON.parse(await readFile(path.join(out, '.codebuddy-plugin', 'plugin.json'), 'utf8'));
+await writeFile(
+  path.join(runtime, 'package.json'),
+  JSON.stringify({ name: 'anyaudio-runtime', version: pluginPkg.version, type: 'module', private: true }, null, 2) + '\n',
+);
 
 // 启动器优先用单文件版本。
 const launcher = await readFile(path.join(out, 'start-mcp.cmd'), 'utf8');
@@ -55,10 +61,12 @@ const before = existsSync(modulesDir) ? (await stat(modulesDir)).size : 0;
 await rm(modulesDir, { recursive: true, force: true });
 
 // 分发仓根里的插件副本必须跟着刷新：build-package 先产出多文件版，单文件化在它之后跑。
-const wrapperCopy = path.join(repo, 'dist', 'repo', 'plugins', 'anyaudio');
-if (existsSync(wrapperCopy)) {
+const wrapperCopy = process.argv[3]
+  ? path.resolve(process.argv[3])
+  : (process.argv[2] ? null : path.join(repo, 'dist', 'repo', 'plugins', 'anyaudio'));
+if (wrapperCopy && existsSync(wrapperCopy)) {
   await rm(wrapperCopy, { recursive: true, force: true });
   await cp(out, wrapperCopy, { recursive: true });
 }
 
-console.log(JSON.stringify({ mcpKb, bridgeKb, removedNodeModules: !existsSync(modulesDir), before, wrapperRefreshed: existsSync(wrapperCopy) }, null, 2));
+console.log(JSON.stringify({ mcpKb, bridgeKb, edgeWorkerKb, removedNodeModules: !existsSync(modulesDir), before, wrapperRefreshed: Boolean(wrapperCopy && existsSync(wrapperCopy)) }, null, 2));

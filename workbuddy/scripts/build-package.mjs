@@ -73,7 +73,8 @@ for (const file of ['LICENSE', 'THIRD_PARTY_NOTICES.md']) {
   if (existsSync(path.join(repo, file))) await copy(path.join(repo, file), path.join(out, file));
 }
 
-await writeFile(path.join(runtime, 'package.json'), JSON.stringify({ name: 'anyaudio-runtime', type: 'module', private: true }, null, 2) + '\n');
+const rootManifest = JSON.parse(await readFile(path.join(repo, 'package.json'), 'utf8'));
+await writeFile(path.join(runtime, 'package.json'), JSON.stringify({ name: 'anyaudio-runtime', version: rootManifest.version, type: 'module', private: true }, null, 2) + '\n');
 
 // Keep host setup instructions and the shared production guide in one skill.
 const skillPath = path.join(out, 'skills', 'anyaudio', 'SKILL.md');
@@ -84,8 +85,18 @@ if (!hostGuide.includes('anyaudio_ears') || !hostGuide.includes('earScore')) {
   throw new Error('host skill setup is missing the pre-delivery ear checks');
 }
 const syncedGuide = await readFile(path.join(repo, 'src', 'skills', 'anyaudio.md'), 'utf8');
-const requiredGuideText = ['音乐分析用 `music`', '演奏核查用 `perform`', '协调性用 `coord`', '原创与重编曲的导出前流程'];
+const requiredGuideText = [
+  '音乐分析用 `music`',
+  '演奏核查用 `perform`',
+  '协调性用 `coord`',
+  '原创与重编曲的导出前流程',
+  '`history`',
+  '`projectId`',
+];
 const loaded = await readFile(skillPath, 'utf8');
+for (const banned of ['标题栏点「体检」', '点标题栏「体检」', '剪辑台标题栏点「体检」', 'Press 体检 in the title row', '体检按钮打开', '体检面板里点']) {
+  if (loaded.includes(banned)) throw new Error(`packed guide promises removed clip-bay checkup UI: ${banned}`);
+}
 if (!loaded.includes(hostGuide.trimEnd() + '\n\n' + syncedGuide)) {
   throw new Error('skill sync failed: packed guide differs from src/skills/anyaudio.md');
 }

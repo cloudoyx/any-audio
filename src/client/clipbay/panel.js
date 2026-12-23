@@ -13,7 +13,6 @@
  * data exists. The host re-checks the path against its own registry, so a
  * mismatched root fails closed (403) rather than reading someone else's folder.
  */
-import { EarsPanel, EarsButton } from './ears-panel.js'
 import { h, useState, useEffect, useCallback, useRef, S, C, Btn, Notice, Select, Slider, Switch, useSurface } from '../ui.js'
 import { api, API } from '../api.js'
 import { t, language, detectLanguage, setLanguage, languageFromLocale, setLanguagePreference } from '../i18n.js'
@@ -562,10 +561,6 @@ function ProjectShell({ root, projectId, onBack, inputActions, useInput, setting
   // surface the person is looking at, so leaving that surface to read it would
   // defeat the point (2026-11-10).
   const [helpOpen, setHelpOpen] = useState(false)
-  // 耳朵体检 lives in the same drawer pattern as the guide: it explains and
-  // measures the surface being looked at, so it belongs over it rather than in
-  // the shell. Nothing is measured until the person presses the button.
-  const [earsOpen, setEarsOpen] = useState(false)
   const [mentionNotice, setMentionNotice] = useState('')
   // The right column shows one thing at a time: the selected clip, the material
   // bin, or the bus chain. The bin is no longer a permanent row of its own — the
@@ -1033,7 +1028,6 @@ function ProjectShell({ root, projectId, onBack, inputActions, useInput, setting
       },
         h(Glyph, { d: GLYPH.send, size: 14 }), t('添加到对话')),
       h(HelpDot, { title: t('添加到对话'), text: t('把选中的片段或轨道作为引用放进输入框。它不会自己发消息，你可以先引用，再给指令。举例：「这段台词换个音色」「重新编排这段旋律」。') }),
-      h(EarsButton, { onClick: () => setEarsOpen(true) }),
       exporter.running
         ? h(Btn, { onClick: () => void exporter.cancel() }, t('取消导出'))
         : h('div', { style: { position: 'relative' } },
@@ -1382,18 +1376,6 @@ function ProjectShell({ root, projectId, onBack, inputActions, useInput, setting
       )
       : null,
     h(HelpDrawer, { open: helpOpen, onClose: () => setHelpOpen(false), surface }),
-    h(EarsPanel, {
-      open: earsOpen,
-      onClose: () => setEarsOpen(false),
-      root,
-      projectId,
-      project,
-      materials,
-      selection,
-      range,
-      transport,
-      dirty,
-    }),
   )
 }
 
@@ -1453,10 +1435,6 @@ function HelpDrawer({ open, onClose, surface }) {
       section(t('添加到对话'),
         p(t('选中片段或轨道 → 点「添加到对话」→ 输入框出现引用 → 切到「对话」补充要求再发送。')),
         p(t('它不会自己发消息，只是把引用放进输入框。你可以先引用，再给指令，例如「这段台词换个音色」。')),
-      ),
-      section(tr('耳朵体检', 'Sound check'),
-        p(tr('标题栏点「体检」，可以听整首工程、选中的片段，或选中的时间段。它测响度、峰值、静音、尖峰和左右声道，列出值得复听的位置。', 'Press 体检 in the title row to measure the whole project, the selected clip or the selected range: loudness, peaks, silence, spikes and channels, with a list of places worth a re-listen.')),
-        p(tr('体检看的是已保存的版本；有没保存的修改时它会明说。点一条疑点会跳到那个时间试听，工程本身不会被改动。', 'It reads the saved version and says so when there are unsaved edits. Clicking a finding jumps there and plays; the project itself is never changed.')),
       ),
       section(t('导出'),
         h('ul', { style: { margin: 0, paddingLeft: 18 } },

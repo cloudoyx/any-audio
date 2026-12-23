@@ -299,31 +299,36 @@ def write_words_meta(out_dir, analysis, language, source, count):
         "createdAt": round(time.time(), 3),
         "language": language,
         "count": int(count),
-        "source": {"path": os.path.abspath(source), "name": os.path.basename(source)},
+        "source": {"path": os.path.abspath(source), "name": os.path.basename(source),
+                   "sha256": analysis.get("sourceSha256")},
         "analysis": {
             "kind": analysis.get("kind"),
             "path": os.path.abspath(analysis.get("path") or ""),
             "size": analysis.get("size"),
             "sha256": analysis.get("sha256"),
+            "sourceSha256": analysis.get("sourceSha256"),
         },
     }
     _atomic_json(words_meta_path(out_dir), document)
     return document
 
 
-def read_words(out_dir, analysis):
+def read_words(out_dir, analysis, words_dir=None):
     """-> (words document | None, state, detail).
 
     state: verified | legacy-unverified | stale | absent. A transcript without a
     record is still usable (old job folders), but it is never called verified.
+    `words_dir` lets a run attach a verified transcript stored in another job
+    folder without copying files; `out_dir` is still used when omitted.
     """
-    words_path = os.path.join(out_dir, "words.json")
+    source_dir = words_dir or out_dir
+    words_path = os.path.join(source_dir, "words.json")
     if not os.path.isfile(words_path):
         return None, "absent", REASON_TEXT["no-words"]
     document = _read_json(words_path)
     if not isinstance(document, dict) or not isinstance(document.get("words"), list):
         return None, "stale", REASON_TEXT["words-unreadable"]
-    meta_path = words_meta_path(out_dir)
+    meta_path = words_meta_path(source_dir)
     if not os.path.isfile(meta_path):
         return document, "legacy-unverified", "words.json predates the record"
     meta = _read_json(meta_path)
@@ -335,5 +340,7 @@ def read_words(out_dir, analysis):
             os.path.normcase(os.path.abspath(analysis.get("path") or "")):
         return None, "stale", REASON_TEXT["words-for-another-signal"]
     if recorded.get("sha256") != analysis.get("sha256"):
+        if words_dir and (recorded.get("sourceSha256") and recorded.get("sourceSha256") == analysis.get("sourceSha256")):
+            return document, "verified", ""
         return None, "stale", REASON_TEXT["words-for-another-signal"]
     return document, "verified", ""

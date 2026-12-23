@@ -9,7 +9,9 @@ import { fileURLToPath } from 'node:url';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(HERE, '../..');
-const pluginDir = path.join(repo, 'dist-codex', 'market', 'plugins', 'anyaudio');
+const pluginDir = process.argv[2]
+  ? path.resolve(process.argv[2])
+  : path.join(repo, 'dist-codex', 'market', 'plugins', 'anyaudio');
 const runtime = path.join(pluginDir, 'runtime');
 
 if (!existsSync(path.join(pluginDir, '.codex-plugin', 'plugin.json'))) {
@@ -48,6 +50,18 @@ const bridgeKb = await bundle(
   path.join(repo, 'codex', 'bridge', 'main.mjs'),
   path.join(runtime, 'codex', 'bridge', 'bridge-bundle.mjs'),
 );
+// Edge 配音子进程在独立 Node 进程里运行，必须连同 node-edge-tts 自包含打包；
+// 放在 runtime/ 根目录，单文件 MCP/bridge 通过 ../../../edge-worker.mjs 找到它。
+const edgeWorkerKb = await bundle(
+  path.join(repo, 'src', 'audio', 'edge-worker.mjs'),
+  path.join(runtime, 'edge-worker.mjs'),
+);
+// 运行时 package.json 带上真实版本号，否则打包后 routes.js 向上读 package.json 版本为 0.0.0。
+const pluginPkg = JSON.parse(await readFile(path.join(pluginDir, '.codex-plugin', 'plugin.json'), 'utf8'));
+await writeFile(
+  path.join(runtime, 'package.json'),
+  JSON.stringify({ name: 'anyaudio-runtime', version: pluginPkg.version, type: 'module', private: true }, null, 2) + '\n',
+);
 
 // 启动器优先用单文件版本。
 const launcher = await readFile(path.join(pluginDir, 'start-mcp.cmd'), 'utf8');
@@ -61,4 +75,4 @@ const modulesDir = path.join(runtime, 'node_modules');
 const before = existsSync(modulesDir) ? (await stat(modulesDir)).size : 0;
 await rm(modulesDir, { recursive: true, force: true });
 
-console.log(JSON.stringify({ mcpKb, bridgeKb, removedNodeModules: !existsSync(modulesDir), before }, null, 2));
+console.log(JSON.stringify({ mcpKb, bridgeKb, edgeWorkerKb, removedNodeModules: !existsSync(modulesDir), before }, null, 2));

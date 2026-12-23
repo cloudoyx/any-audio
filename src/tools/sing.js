@@ -123,7 +123,7 @@ export const singToolDefinition = finalizeTool({
       },
       earsJob: {
         type: 'string',
-        description: 'Folder name of a completed anyaudio_ears score under .anyaudio/ears/ in this workspace. No paths or .. segments. Uses the recorded phrase breaks and skips lyric-less interludes.',
+        description: 'Folder name (legacy flat job) or relative directory path (using /) of a completed anyaudio_ears score under .anyaudio/ears/ in this workspace, exactly as returned in earsJob. No absolute paths or .. segments. Uses the recorded phrase breaks and skips lyric-less interludes.',
       },
       lyricEdits: {
         type: 'array',

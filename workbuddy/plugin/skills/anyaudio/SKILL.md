@@ -11,7 +11,7 @@ description: AnyAudio 音频工作台。需要生成或编辑音频（配音、�
 
 - 工程：`anyaudio_project`（`mode`: `create` 建、`add_material` 放素材、`read` 看结构、`update` 按 id 改、`render` 导出）
 - 制作：`anyaudio_music`（编曲）/ `anyaudio_sfx`（音效）/ `anyaudio_sing`（歌声）/ `anyaudio_tts`（配音）
-- 听：`anyaudio_ears`（分轨 / 听写 / 识谱 / 体检，以及音乐分析 `music`、谱面演奏核查 `perform`、声部协调 `coord`、谱面协调核查 `score_coord`；翻唱、扒谱、给旧录音取词谱都从它开始）
+- 听：`anyaudio_ears`（分轨 / 听写 / 识谱 / 体检，以及音乐分析 `music`、谱面演奏核查 `perform`、声部协调 `coord`、谱面协调核查 `score_coord`、历史查询 `tasks:["history"]`；翻唱、扒谱、给旧录音取词谱都从它开始）
 - 素材：`anyaudio_sources`（已安装的音源 / VST3 / 音效包）
 - 入口：`anyaudio_open_editor`（剪辑台）、`anyaudio_settings`（配置页）
 
@@ -56,7 +56,10 @@ description: AnyAudio 音频工作台。需要生成或编辑音频（配音、�
 
 ## 规矩
 
-- `workspaceRoot` 一律传当前任务的工作空间绝对路径。
+- `workspaceRoot` 一律传当前任务工作区的绝对路径。
+- 重跑耳朵分析前先查历史：在新会话或隔了一段时间继续同一来源时，先单独调 `anyaudio_ears` 的 `tasks:["history"]`，配 `projectId`（已保存工程 id）或 `input`（音频路径）查询，不要与其它任务混写，也不必为它调用 `anyaudio_settings`。查历史不需要耳朵模型环境；`refresh:true` 只用于跑分析任务时强制重算，查历史不用传。读 `entries` 的 `taskStatus`（`status`、`usable`、`reason`、`products`）按任务和声部判断有效性：同一工作区内跨会话可复用，不同工程共享同一来源音频（`links`／`sha256`）时也能关联查到，但工程编排类结论不可跨工程照搬。过期的 `stale`、`missing`、`failed` 不复用；`legacy:true` 的旧扁平目录只读兼容、不自动迁移（`legacy-unverified` 分轨传 `outDir` 核验后再用，`legacySmall` 听写注明是旧小模型）。
+- 复用与绑定边界：返回或历史里的 `earsJob`（`.anyaudio/ears/` 下的相对目录路径）直接传给 `anyaudio_sing` 的 `earsJob`；它是返回字段而非 `anyaudio_ears` 入参名，要传回 `anyaudio_ears` 查询或追问时优先传返回的 `outDir`（含 `.anyaudio/ears/` 前缀）给 `outDir`，或作为 `input` 传给 `tasks:["history"]`，不要只传裸文件夹名给 `input`。`project` 是当音频/谱面读取的工程参数，`projectId` 只是把这次 `input` 或素材的检查显式关联到现有工程，不替代音频输入，也不会因此渲染工程混音；跨工作区目录与 `earsJob` 不通用。无 `separation.json` 来源清单的旧目录按原曲 `input` 可能查不到，可改传旧任务目录路径作为 `input` 查询。不提供全局历史开关或自动迁移。
+- 体检只由 Agent 调工具：体检是 Agent 调用 `tasks:["checkup"]` 完成的电平检查，剪辑台没有专用体检按钮或体检面板，不要让用户去界面里点「体检」。`checkup` 只量电平，不替代音乐分析、演奏核查和声部协调。
 - 耳朵是可选能力：没装不影响配音、编曲、音效、歌声。缺什么就按设置页链接让用户装，不要因此判定整个任务做不了。
 - 不要凭猜测写 itemId，先读。
 - 用户说“我改过了”时重新用 `anyaudio_project` 的 `mode:"read"` 读一遍再回答，不要用旧数据。

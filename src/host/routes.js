@@ -44,11 +44,13 @@ const CLIENT_HEADER = 'any-audio/1'
 // Read the version from the package manifest so the settings page never shows a
 // stale number after a release bump.
 const VERSION = (() => {
-  try {
-    return JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version
-  } catch {
-    return '0.0.0'
+  for (const candidate of ['../../package.json', '../../../package.json']) {
+    try {
+      const version = JSON.parse(readFileSync(new URL(candidate, import.meta.url), 'utf8')).version
+      if (version) return version
+    } catch {}
   }
+  return '0.0.0'
 })()
 
 const jobs = new Map()

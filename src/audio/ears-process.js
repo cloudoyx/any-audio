@@ -133,6 +133,10 @@ export async function runEarsJob(options = {}) {
   const outDir = options.outDir
     ? (isAbsolute(options.outDir) ? options.outDir : resolve(options.workspaceRoot ?? process.cwd(), options.outDir))
     : join(options.workspaceRoot ?? process.cwd(), '.anyaudio', 'ears', `${basename(source).replace(/\.[^.]+$/, '')}-${Date.now()}`)
+  if (options.assertOutDir !== false && options.workspaceRoot) {
+    const { assertWorkspaceWritePath } = await import('./ears-store.js')
+    assertWorkspaceWritePath(options.workspaceRoot, outDir, 'outDir')
+  }
   await mkdir(outDir, { recursive: true })
 
   if (!config.injected) {
@@ -276,6 +280,9 @@ export async function runEarsJob(options = {}) {
     scoreTracks: options.scoreTracks ?? null,
     sources: options.sources ?? null,
     lead: Number.isInteger(options.lead) ? options.lead : 0,
+    reuse: options.reuse && typeof options.reuse === 'object' ? options.reuse : null,
+    backingPath: options.backingPath ?? null,
+    forceSeparate: Boolean(options.forceSeparate),
     skippedTasks,
     resultPath,
   }
@@ -324,9 +331,11 @@ export async function runEarsJob(options = {}) {
     let detail = ''
     try { detail = readFileSync(errPath, 'utf8') } catch {}
     try { detail += readFileSync(outPath, 'utf8') } catch {}
+    await writeFile(join(outDir, 'worker-failure.log'), detail.slice(-20000) || 'no worker output', 'utf8').catch(() => {})
     await rm(scratch, { recursive: true, force: true }).catch(() => {})
-    throw new EarsError(`the ears worker produced no result${detail ? `: ${detail.trim().slice(-600)}` : ''}`,
+    const failure = new EarsError(`the ears worker produced no result${detail ? `: ${detail.trim().slice(-600)}` : ''}`,
       { code: 'NO_RESULT' })
+    throw failure
   }
   await rm(scratch, { recursive: true, force: true }).catch(() => {})
   if (partial && result.skipped?.length && (result.ok || (musicWithoutBeat && result.code === 'MISSING_COMPONENT' && result.component === 'music' && result.partial?.music))) {
