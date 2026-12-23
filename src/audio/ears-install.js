@@ -163,12 +163,13 @@ function mb(bytes) {
 /**
  * Bumped when /ears/status gains something an older host cannot report.
  * 2: dictation split per language (Chinese FunASR environment + models).
+ * 3: per-item repair/partial state, incremental costMb and music presence.
  * The settings page compares its own copy of this number, because a client
  * bundle cannot import this module (it carries node:fs). A mismatch means the
  * host still runs older code, which is a "reload once" state, not an install
  * state — and the page must say exactly that instead of "not installed".
  */
-export const EARS_STATUS_SCHEMA = 2
+export const EARS_STATUS_SCHEMA = 3
 
 /** One file of one model, with the digest the mirror published for it. */
 function modelFile(path, bytes, sha256) {
@@ -1126,9 +1127,22 @@ export async function earsStatus(options = {}) {
       }
     }
     const installed = filesInstalled && (!env || env.ready)
+    const missingModelMb = component.files.reduce((total, spec) => {
+      const file = files.find((entry) => entry.path === join(root, spec.path))
+      const intact = file?.sizeMatches && file?.digestMatches !== false
+      return total + (intact ? 0 : (spec.bytes / (1024 * 1024)))
+    }, 0)
+    const costMb = Math.round((missingModelMb + (env && !env.ready ? (component.pipMb ?? 0) : 0)) * 10) / 10
+    const state = installed
+      ? 'ready'
+      : filesInstalled && env
+        ? 'env-missing'
+        : (files.some((file) => file.present) || env?.runtimeInstalled ? 'partial' : 'missing')
     components.push({
       id: component.id,
       mb: component.mb,
+      costMb,
+      state,
       installed,
       filesInstalled,
       files,
@@ -1149,6 +1163,8 @@ export async function earsStatus(options = {}) {
   const base = {
     id: 'base',
     installed: runtimeInstalled && depsReady,
+    state: runtimeInstalled && depsReady ? 'ready' : (runtimeInstalled ? 'partial' : 'missing'),
+    costMb: runtimeInstalled && depsReady ? 0 : (runtimeInstalled ? manifest.base.pipMb : manifest.base.mb),
     runtimeInstalled,
     depsReady,
     python,

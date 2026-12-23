@@ -253,6 +253,7 @@ function startJob(kind, runner, label = '') {
   jobs.set(id, job)
   runner(job)
     .then((result) => {
+      if (job.status === 'cancelled') return
       job.status = 'done'
       job.result = result
       job.finishedAt = Date.now()
@@ -1433,6 +1434,18 @@ function makeRoutes({ ctx, log, workspaceRoot }) {
       if (path === `${PREFIX}/singing/install-zip`) return json(res, 200, await singingInstallZipRoute(body))
       if (path === `${PREFIX}/singing/gpu-install`) return json(res, 200, await singingGpuInstallRoute(body))
       if (path === `${PREFIX}/ears/install`) return json(res, 200, await earsInstallRoute(body))
+      if (path === `${PREFIX}/ears/cancel`) {
+        const job = body?.jobId
+          ? jobs.get(String(body.jobId))
+          : runningJob('ears-install')
+        if (job && job.kind === 'ears-install' && job.status === 'running') {
+          job.status = 'cancelled'
+          job.finishedAt = Date.now()
+          job.abort.abort()
+          return json(res, 200, { ok: true, job: publicJob(job) })
+        }
+        return json(res, 200, { ok: true, job: job ? publicJob(job) : null })
+      }
       if (path === `${PREFIX}/ears/remove`) return json(res, 200, await earsRemoveRoute(body))
       if (path === `${PREFIX}/sources/install`) return json(res, 200, await installSource(body))
       if (path === `${PREFIX}/sources/verify`) return json(res, 200, await verifySource(body))

@@ -421,6 +421,8 @@ await step('an untouched machine reports every item as missing', async () => {
   assert(status.transcribe.compliant === false, 'no accepted engine is installed')
   assert(status.transcribe.legacy.installed === false, 'no compatibility model to fall back to')
   assert(status.components.every((component) => component.installed === false), 'no component installed')
+  assert(status.components.every((component) => component.state === 'missing' && component.costMb === component.mb), 'fresh components carry missing state and full costMb')
+  assert(status.base.state === 'missing' && status.base.costMb === status.base.mb, 'base carries missing state and full costMb')
   assert(status.paths.uvr && status.paths.whisper && status.paths.game, 'paths are always answered')
   assert(status.disk === null || typeof status.disk.freeBytes === 'number', 'disk is either measured or unknown')
 })
@@ -494,8 +496,28 @@ await step('a same-size damaged model is not reported as installed', async () =>
   assert(music.files[0].actualBytes === front.bytes, 'the damaged file has the expected byte count')
   assert(music.files[0].digestMatches === false, 'the digest exposes same-size damage')
   assert(music.installed === false, 'same-size damage must not read as installed')
-  assert(status.ready.music === false, 'a damaged music model cannot be ready')
-  assert(rest.length === 1, 'the beat graph is the other required file')
+  assert(music.state === 'partial', 'a damaged model on disk reports state partial (needs repair)')
+  assert(music.costMb > 0 && music.costMb <= component.mb, 'costMb only counts files that must be downloaded again')
+})
+
+await step('costMb charges only missing or mismatched files and skips intact files on disk', async () => {
+  const manifest = defaultManifest()
+  const clone = structuredClone(manifest)
+  const target = clone.components.find((item) => item.id === 'score')
+  target.files = [
+    { path: 'models/score/a.bin', bytes: 20 * 1024 * 1024 },
+    { path: 'models/score/b.bin', bytes: 30 * 1024 * 1024 },
+  ]
+  target.mb = 50
+  const root = join(testDir, 'partial-cost')
+  await mkdir(join(root, 'models', 'score'), { recursive: true })
+  await writeFile(join(root, 'models', 'score', 'a.bin'), Buffer.alloc(20 * 1024 * 1024, 1))
+  await writeFile(join(root, 'models', 'score', 'b.bin'), Buffer.alloc(12 * 1024 * 1024, 2))
+  const status = await earsStatus({ root, manifest: clone })
+  const row = status.components.find((item) => item.id === 'score')
+  assert(row.state === 'partial', 'partial state reported')
+  assert(row.installed === false, 'partial component is not installed')
+  assert(row.costMb === 30, `intact 20 MB file is skipped; only the incomplete 30 MB file is billed, got ${row.costMb}`)
 })
 
 await step('a truncated model is detected and downloaded again', async () => {

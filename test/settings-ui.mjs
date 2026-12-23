@@ -583,7 +583,7 @@ step('the singing step shows the same three voicebank download sources', () => {
 step('the ears step comes with an introduction and an install that can be skipped', () => {
   const status = {
     ok: true,
-    schema: 2,
+    schema: 3,
     base: { installed: false, mb: 185.1 },
     ready: { separate: false, transcribe: false, 'transcribe-zh': false, score: false },
   }
@@ -606,7 +606,7 @@ step('the ears step comes with an introduction and an install that can be skippe
   const done = EarsStep({
     status: {
       ok: true,
-      schema: 2,
+      schema: 3,
       base: { installed: true },
       ready: { separate: true, transcribe: true, 'transcribe-zh': true, score: true },
     },

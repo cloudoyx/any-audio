@@ -160,6 +160,43 @@ await step('removing nothing is refused', async () => {
   assert.equal(data.code, 'BAD_ITEMS')
 })
 
+await step('an explicit empty install selection is refused (never expands to all)', async () => {
+  let called = 0
+  setEarsInstallRunner(async () => { called++; return statusFixture })
+  const { data } = await call('/ears/install', { method: 'POST', body: { items: [] } })
+  assert.equal(data.ok, false)
+  assert.equal(data.code, 'BAD_ITEMS')
+  await new Promise((ok) => setTimeout(ok, 30))
+  assert.equal(called, 0, 'installer never runs for an empty list')
+})
+
+await step('cancelling a running ears install aborts its signal and marks it cancelled', async () => {
+  let aborted = false
+  setEarsInstallRunner(async ({ signal }) => {
+    await new Promise((resolve, reject) => {
+      signal.addEventListener('abort', () => { aborted = true; reject(new Error('install cancelled')) }, { once: true })
+    })
+    return statusFixture
+  })
+  const { data: started } = await call('/ears/install', { method: 'POST', body: { items: ['separate'] } })
+  assert.equal(started.ok, true)
+  const { data: cancelled } = await call('/ears/cancel', { method: 'POST', body: { jobId: started.job.id } })
+  assert.equal(cancelled.ok, true)
+  assert.equal(cancelled.job.status, 'cancelled')
+  await new Promise((ok) => setTimeout(ok, 30))
+  assert.equal(aborted, true, 'abort signal reached the installer')
+  const { data: fetched } = await call(`/jobs?id=${started.job.id}`)
+  assert.equal(fetched.job.status, 'cancelled', 'cancelled status is never overwritten by a late settle')
+  // Idempotent second cancel on a non-running job is harmless.
+  const { data: again } = await call('/ears/cancel', { method: 'POST', body: { jobId: started.job.id } })
+  assert.equal(again.ok, true)
+  assert.equal(again.job.status, 'cancelled')
+  // Without jobId it cancels the active ears-install job if one is running; none now.
+  const { data: idle } = await call('/ears/cancel', { method: 'POST', body: {} })
+  assert.equal(idle.ok, true)
+  assert.equal(idle.job, null)
+})
+
 await step('the ears routes require the settings-page header', async () => {
   const { status } = await call('/ears/status', { headers: {} })
   assert.equal(status, 403)
