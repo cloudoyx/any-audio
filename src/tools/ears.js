@@ -1171,35 +1171,34 @@ export const earsToolDefinition = finalizeTool({
     } else if (priorFolderMusic?.source?.kind === 'backing') {
       const folderBacking = join(explicitJobDir, 'stems', 'backing.wav')
       if (existsSync(folderBacking)) {
-        folderMusicPin = { kind: 'backing', backingPath: folderBacking, backingSha: fileSha256(folderBacking) }
+        const bSha = fileSha256(folderBacking)
+        folderMusicPin = { kind: 'backing', backingPath: folderBacking, backingSha: bSha }
         backingPath = folderBacking
-        expectedBackingSha = folderMusicPin.backingSha
+        expectedBackingSha = bSha
         reusedSepDir = explicitJobDir
-        backingKey = `folder:${fileSha256(folderBacking)}`
       }
     }
 
     const planVocal = wantsVoice && Boolean(reusedSepDir || separateWillRun)
     const planBacking = wantsBackingTask && Boolean(folderMusicPin ? folderMusicPin.kind === 'backing' : (reusedSepDir || separateWillRun))
-    if (!folderMusicPin && reusedSepDir && (planVocal || planBacking)) {
+    if (reusedSepDir && (planVocal || planBacking) && !folderMusicPin) {
       const hashes = separationSignalHashes(reusedSepDir)
-      if (planVocal) {
-        vocalKey = separateSpec
-        expectedVocalSha = hashes.vocalSha || fileSha256(join(reusedSepDir, 'stems', 'vocal.wav'))
-      }
+      if (planVocal) expectedVocalSha = hashes.vocalSha || fileSha256(join(reusedSepDir, 'stems', 'vocal.wav'))
       if (planBacking) {
         backingPath = join(reusedSepDir, 'stems', 'backing.wav')
-        backingKey = separateSpec
         expectedBackingSha = hashes.backingSha || (existsSync(backingPath) ? fileSha256(backingPath) : null)
       }
-    } else if (!folderMusicPin) {
-      if (planVocal) vocalKey = separateSpec
-      if (planBacking) backingKey = separateSpec
     }
+    if (folderMusicPin?.kind === 'backing') expectedBackingSha = folderMusicPin.backingSha
+    // Signal fingerprints are keyed by actual audio content sha256. When a fresh
+    // separation has not run yet, the exact stem sha is unknown, so those tasks
+    // run now and their index fingerprints are recorded from the finished files.
+    vocalKey = planVocal && expectedVocalSha ? expectedVocalSha : null
+    backingKey = planBacking ? expectedBackingSha : null
 
     const initialFingerprints = buildTaskFingerprints({
       tasks: sortedTasks, sourcePath: musicSource, sourceSha256: sourceSha,
-      backingKey, vocalKey, backingSha: expectedBackingSha, vocalSha: null,
+      backingKey: null, backingSha: expectedBackingSha, vocalSha: planVocal ? expectedVocalSha : null,
       language, lyrics, triple, range: rangeArgs(args.range), scorePath,
       scoreTracks, sources: sourceList, lead: Number.isInteger(args.lead) ? args.lead : 0,
       modelPaths: {
@@ -1207,6 +1206,14 @@ export const earsToolDefinition = finalizeTool({
         transcribeKey: `${language}:${lyrics ? 'lyrics' : 'no-lyrics'}`,
       },
     })
+    // When a fresh separation is planned its stem sha is not yet known; never
+    // reuse by a guessed placeholder — run the task and record the real sha after.
+    const signalKeyKnown = {
+      transcribe: !planVocal || Boolean(expectedVocalSha),
+      score: !planVocal || Boolean(expectedVocalSha),
+      music: !planBacking || Boolean(expectedBackingSha),
+      perform: !planBacking || Boolean(expectedBackingSha),
+    }
     const expectedSignals = {
       transcribe: planVocal ? { kind: 'vocal', sha256: expectedVocalSha } : { kind: 'mix', sha256: sourceSha },
       score: planVocal ? { kind: 'vocal', sha256: expectedVocalSha } : { kind: 'mix', sha256: sourceSha },
@@ -1432,7 +1439,7 @@ export const earsToolDefinition = finalizeTool({
       if (sortedTasks.includes('separate')) remainingTasks = remainingTasks.filter((t) => t !== 'separate')
     }
     if (!refresh) {
-      const remainingLookup = remainingTasks
+      const remainingLookup = remainingTasks.filter((t) => signalKeyKnown[t] !== false)
       const found = remainingLookup.length
         ? await findReusableByFingerprint(workspaceRoot, {
           tasks: remainingLookup, fingerprints: initialFingerprints.fps,
@@ -1666,7 +1673,9 @@ export const earsToolDefinition = finalizeTool({
       if (task === 'coord') return Boolean(coordDetail)
       return false
     })
-    const okTasks = presentResultTasks.filter((t) => !(result.skippedTasks ?? []).some((s) => s.task === t))
+    // A degraded task (music harmony without the beat model) still produced a
+    // valid result on disk; only non-degraded skips mean the task did not run.
+    const okTasks = presentResultTasks.filter((t) => !(result.skippedTasks ?? []).some((s) => s.task === t && !s.degraded))
     const taskDirs = { ...(foundDirs ?? {}) }
     if (!taskDirs.separate && products.stems?.vocal && existsSync(products.stems.vocal)) taskDirs.separate = dirname(dirname(products.stems.vocal))
     if (products.words) taskDirs.transcribe = dirname(products.words)
@@ -1686,6 +1695,12 @@ export const earsToolDefinition = finalizeTool({
           }
         }
       } catch {}
+      // Persist fingerprints computed from the exact signals the products
+      // actually read, so fresh-separation runs and later stem-reusing runs
+      // produce identical cache keys.
+      const finalFingerprints = computeFinalFingerprints({
+        initialFingerprints, okTasks, products, foundDirs, remainingTasks, resultOutDir, scoreDir, planVocal, language, lyrics, triple, scorePath, scoreTracks, sourceList, args, pathsForModels, sourceSha,
+      })
       await recordIndexEntry(workspaceRoot, {
         id: `entry-${shortId(resultOutDir, 16)}-${Date.now().toString(36)}`,
         runKey: `run:${resultOutDir}:${Date.now()}:${Math.random().toString(36).slice(2, 7)}`,
@@ -1712,7 +1727,7 @@ export const earsToolDefinition = finalizeTool({
         analysisPath: result.analysis?.path ?? null,
         scorePath: scorePath ?? null,
         scoreSha256: scorePath ? fileSha256(scorePath) : null,
-        fingerprints: Object.fromEntries(okTasks.map((task) => [task, initialFingerprints.fps[task]]).filter(([, v]) => Boolean(v))),
+        fingerprints: Object.fromEntries(okTasks.map((task) => [task, finalFingerprints[task]]).filter(([, v]) => Boolean(v))),
       }).catch(() => {})
       const linkIds = [...new Set([
         ...(linkedProjectId ? [linkedProjectId] : []),
@@ -1888,6 +1903,61 @@ async function materialLabelForPathInProject(workspaceRoot, projectId, path) {
 
 function hashFileKey(path) {
   try { return fileSha256(path)?.slice(0, 16) ?? null } catch { return null }
+}
+
+function computeFinalFingerprints({ initialFingerprints, okTasks, products, foundDirs, resultOutDir, scoreDir, planVocal, language, lyrics, triple, scorePath, scoreTracks, sourceList, args, pathsForModels, sourceSha }) {
+  const finalFingerprints = { ...initialFingerprints.fps }
+  const fpOpts = {
+    language, lyrics, triple, scorePath, scoreTracks, sources: sourceList,
+    lead: Number.isInteger(args.lead) ? args.lead : 0,
+    modelPaths: { uvr: pathsForModels.uvr, game: pathsForModels.game, music: pathsForModels.music, transcribeKey: `${language}:${lyrics ? 'lyrics' : 'no-lyrics'}` },
+  }
+  const transcribeDirForMeta = (foundDirs.transcribe && existsSync(join(foundDirs.transcribe, 'words.meta.json')))
+    ? foundDirs.transcribe : resultOutDir
+  const wordsMetaForFp = readJsonSyncSafe(join(transcribeDirForMeta, 'words.meta.json'))
+  const scoreReportForFp = scoreDir && existsSync(join(scoreDir, 'report.json')) ? readJsonSyncSafe(join(scoreDir, 'report.json')) : null
+  const scoreDocForFp = products.score && existsSync(products.score) ? readJsonSyncSafe(products.score) : null
+  const actualVoiceKind = wordsMetaForFp?.analysis?.kind ?? scoreReportForFp?.analysis?.kind ?? scoreDocForFp?.meta?.analysis?.kind
+    ?? (planVocal ? 'vocal' : 'mix')
+  const actualVocalSha = (wordsMetaForFp?.analysis?.kind === 'vocal' ? wordsMetaForFp.analysis.sha256 : null)
+    || (scoreReportForFp?.analysis?.kind === 'vocal' ? scoreReportForFp.analysis.sha256 : null)
+    || (scoreDocForFp?.meta?.analysis?.kind === 'vocal' ? scoreDocForFp.meta.analysis.sha256 : null)
+  const isVocalSignal = actualVoiceKind === 'vocal' && Boolean(actualVocalSha)
+  if (okTasks.includes('transcribe')) {
+    finalFingerprints.transcribe = buildTaskFingerprints({
+      ...fpOpts, tasks: ['transcribe'], sourceSha256: sourceSha,
+      vocalSha: isVocalSignal ? actualVocalSha : null,
+    }).fps.transcribe
+  }
+  if (okTasks.includes('score')) {
+    finalFingerprints.score = buildTaskFingerprints({
+      ...fpOpts, tasks: ['score'], sourceSha256: sourceSha,
+      vocalSha: isVocalSignal ? actualVocalSha : null,
+    }).fps.score
+  }
+  if (okTasks.includes('music')) {
+    const mDet = readMusicDetail(products.music ? dirname(products.music) : resultOutDir)
+    if (mDet?.source?.kind === 'backing' && mDet.source.sha256) {
+      finalFingerprints.music = buildTaskFingerprints({ ...fpOpts, tasks: ['music'], sourceSha256: sourceSha, backingSha: mDet.source.sha256 }).fps.music
+    } else if (mDet?.source?.kind === 'input') {
+      finalFingerprints.music = buildTaskFingerprints({ ...fpOpts, tasks: ['music'], sourceSha256: sourceSha }).fps.music
+    }
+  }
+  if (okTasks.includes('perform')) {
+    const pfPath = products.perform ?? join(resultOutDir, 'perform.json')
+    const pfDet = readJsonSyncSafe(pfPath)
+    if (pfDet?.audio?.path) {
+      const absA = isAbsolute(pfDet.audio.path) ? pfDet.audio.path : resolve(dirname(pfPath), pfDet.audio.path)
+      const aSha = fileSha256(absA)
+      if (aSha) {
+        finalFingerprints.perform = buildTaskFingerprints({
+          ...fpOpts, tasks: ['perform'], sourceSha256: sourceSha,
+          backingSha: pfDet.audio.kind === 'backing' ? aSha : null,
+        }).fps.perform
+      }
+    }
+  }
+  return finalFingerprints
 }
 
 function combineReusedResults({ workspaceRoot, source, outDir, sortedTasks, foundDirs, language, planVocal = false, planBacking = false }) {

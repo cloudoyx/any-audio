@@ -114,10 +114,11 @@ const PY_WRAPPER = [
   '    return orig_eng(job, mono, language, out_dir, threads, timings)',
   'ears_worker.transcribe_words = spy_transcribe',
   'import ears_perform',
-  'def fake_perform(source, score_path, **kw):',
+  'orig_perform = ears_perform.analyze',
+  'def spy_perform(source, score_path, **kw):',
   '    calls_log.append({"task": "perform", "source": source, "kind": kw.get("kind"), "scoreTracks": kw.get("track_names")})',
-  '    return {"schema": "anyaudio-perform-v1", "score": "stub", "audio": {"path": source, "kind": kw.get("kind")}, "summary": {"attacks": 1, "heard": 1}, "tracks": []}',
-  'ears_perform.analyze = fake_perform',
+  '    return orig_perform(source, score_path, **kw)',
+  'ears_perform.analyze = spy_perform',
   'try:',
   '    rc = ears_worker.main(sys.argv[1:])',
   'except SystemExit as e:',
@@ -151,6 +152,7 @@ function makeIsolatedWorkspace(label) {
   return { root, earsDir, paths, pyWrapper, callsLog, songPath }
 }
 
+const workingDirStack = []
 function withEnv(ws, fn) {
   const keys = ['ANYAUDIO_EARS_DIR', 'ANYAUDIO_CONFIG', 'ANYAUDIO_SCORE_DIR', 'STUB_CALLS_LOG']
   const prev = Object.fromEntries(keys.map((k) => [k, process.env[k]]))
@@ -158,15 +160,22 @@ function withEnv(ws, fn) {
   process.env.ANYAUDIO_CONFIG = join(ws.root, 'config.json')
   process.env.ANYAUDIO_SCORE_DIR = join(ws.root, 'scores')
   process.env.STUB_CALLS_LOG = ws.callsLog
-  return Promise.resolve()
-    .then(fn)
-    .finally(() => {
-      for (const k of keys) {
-        if (prev[k] === undefined) delete process.env[k]
-        else process.env[k] = prev[k]
-      }
-    })
+  workingDirStack.push(ws.root)
+  return import('../src/tools/shared.js').then(({ setWorkingDirectoryService }) => {
+    setWorkingDirectoryService({ ensure: async () => workingDirStack[workingDirStack.length - 1] ?? ws.root })
+    return Promise.resolve()
+      .then(fn)
+      .finally(() => {
+        workingDirStack.pop()
+        for (const k of keys) {
+          if (prev[k] === undefined) delete process.env[k]
+          else process.env[k] = prev[k]
+        }
+        setWorkingDirectoryService({ ensure: async () => workingDirStack[workingDirStack.length - 1] ?? process.cwd() })
+      })
+  })
 }
+
 
 function readCalls(ws) {
   if (!existsSync(ws.callsLog)) return []
@@ -294,12 +303,123 @@ await step('问题1（真实 Python 子进程）：music/perform 区分原曲与
       assert.ok(qMix.musicQuery || qMix.music, 'stored mix music.json answers range query')
       assert.equal(qMix.music?.sourceKind ?? 'input', 'input')
 
+      // Sequential calls on the same song without refresh/outDir after separation:
+      // ['separate','music'], then ['music'], ['music'] must reuse after the first separation.
+      const seqWs = makeIsolatedWorkspace('music-seq')
+      try {
+        await withEnv(seqWs, async () => {
+          setWorkingDirectoryService({ ensure: async () => seqWs.root })
+          let realCalls = 0
+          const baseRunner = realPyRunner(seqWs)
+          setEarsJobRunner(async (opts) => { realCalls++; return baseRunner(opts) })
+          const rA = await earsToolDefinition.execute({ input: seqWs.songPath, tasks: ['separate', 'music'] }, exec)
+          assert.equal(rA.ok, true)
+          assert.equal(rA.music.sourceKind, 'backing')
+          assert.equal(realCalls, 1, 'separate+music first run executes once')
+
+          const rB = await earsToolDefinition.execute({ input: seqWs.songPath, tasks: ['music'] }, exec)
+          const rC = await earsToolDefinition.execute({ input: seqWs.songPath, tasks: ['music'] }, exec)
+          assert.equal(realCalls, 1, `standalone music must reuse backing analysis (executed ${realCalls} times instead of 1)`)
+          assert.equal(rB.music.sourceKind, 'backing')
+          assert.equal(rC.music.sourceKind, 'backing')
+          assert.equal(rB.outDir, rC.outDir, 'identical standalone music calls point to same job')
+          // Reused music must point to a real, intact music.json with matching signal sha.
+          const { fileSha256 } = await import('../src/audio/ears-store.js')
+          const backingFile = readFileSync(join(seqWs.root, rA.products.music), 'utf8')
+          const firstMJson = JSON.parse(backingFile)
+          assert.equal(rB.products.music, rA.products.music, 'second music returns the exact cached music.json path')
+          assert.equal(existsSync(join(seqWs.root, rB.products.music)), true)
+          assert.equal(firstMJson.source.sha256, fileSha256(firstMJson.source.path), 'cached music.json sha matches actual backing file')
+          assert.equal(JSON.stringify(JSON.parse(readFileSync(join(seqWs.root, rB.products.music), 'utf8')).chords), JSON.stringify(firstMJson.chords), 'reused chords identical to first backing analysis')
+
+          // Corrupt cached music.json -> next standalone music must NOT reuse it and must run the worker again.
+          writeFileSync(join(seqWs.root, rB.products.music), '{broken-json')
+          const rD = await earsToolDefinition.execute({ input: seqWs.songPath, tasks: ['music'] }, exec)
+          assert.equal(realCalls, 2, 'corrupted cached music.json forces a real re-run')
+          assert.equal(rD.music.sourceKind, 'backing')
+          // After re-run writes valid music.json, a further call reuses again.
+          await earsToolDefinition.execute({ input: seqWs.songPath, tasks: ['music'] }, exec)
+          assert.equal(realCalls, 2, 'repaired music.json is reusable again')
+
+          // Also check explicit separate-only then music then music:
+          const sepWs = makeIsolatedWorkspace('music-sep-first')
+          try {
+            await withEnv(sepWs, async () => {
+              setWorkingDirectoryService({ ensure: async () => sepWs.root })
+              let calls2 = 0
+              const base2 = realPyRunner(sepWs)
+              setEarsJobRunner(async (opts) => { calls2++; return base2(opts) })
+              await earsToolDefinition.execute({ input: sepWs.songPath, tasks: ['separate'] }, exec)
+              assert.equal(calls2, 1)
+              await earsToolDefinition.execute({ input: sepWs.songPath, tasks: ['music'] }, exec)
+              assert.equal(calls2, 2, 'music after separate runs once')
+              const m2 = await earsToolDefinition.execute({ input: sepWs.songPath, tasks: ['music'] }, exec)
+              assert.equal(calls2, 2, 'second standalone music after separate reuses (calls=' + calls2 + ')')
+              assert.equal(m2.music.sourceKind, 'backing')
+
+              // Damaged backing must force recompute or reject reuse:
+              const hist = await earsToolDefinition.execute({ tasks: ['history'], input: sepWs.songPath }, exec)
+              const me = hist.entries.find(e => e.outDir === m2.outDir)
+              assert.equal(me.taskStatus.find(t => t.task === 'music').status, 'valid')
+
+              // Now test perform with real ears_perform engine (called via Python worker).
+              let pfRunnerCalls = 0
+              const pfRunner = async (opts) => { pfRunnerCalls++; return base2(opts) }
+              setEarsJobRunner(pfRunner)
+              const scPath = join(sepWs.root, 'pf-score.json')
+              writeFileSync(scPath, JSON.stringify({ tracks: [{ name: 'lead', notes: [[0.1, 0.5, 60], [1.1, 0.5, 64]] }] }))
+              // sepWs already has a separation, so standalone perform plans backing (reusedSepDir).
+              const pfB1 = await earsToolDefinition.execute({ input: sepWs.songPath, tasks: ['perform'], score: scPath, scoreTracks: 'lead' }, exec)
+              assert.equal(pfB1.ok, true)
+              assert.equal(pfRunnerCalls, 1, 'first perform runs once')
+              assert.equal(pfB1.perform?.sourceKind, 'backing', 'perform read backing')
+              await earsToolDefinition.execute({ input: sepWs.songPath, tasks: ['perform'], score: scPath, scoreTracks: 'lead' }, exec)
+              assert.equal(pfRunnerCalls, 1, 'repeated perform on same backing reuses without running again')
+
+              // Corrupt perform.json -> must not be reused.
+              writeFileSync(join(sepWs.root, pfB1.products.perform), '{corrupt')
+              await earsToolDefinition.execute({ input: sepWs.songPath, tasks: ['perform'], score: scPath, scoreTracks: 'lead' }, exec)
+              assert.equal(pfRunnerCalls, 2, 'corrupted perform.json triggers real re-run')
+
+              // Replace backing.wav with different audio (without updating manifest) -> separationSignalHashes rejects mismatch, no stale reuse.
+              writeFileSync(join(sepWs.root, pfB1.products.perform), '{corrupt2')
+              const goodPf = await earsToolDefinition.execute({ input: sepWs.songPath, tasks: ['perform'], score: scPath, scoreTracks: 'lead' }, exec)
+              const pfJson = JSON.parse(readFileSync(join(sepWs.root, goodPf.products.perform), 'utf8'))
+              const sepDirAbs = pfJson.audio.path
+              assert.equal(sepDirAbs.endsWith('backing.wav'), true, 'perform audio is backing.wav')
+              writeFileSync(sepDirAbs, makeSong(777))
+              await earsToolDefinition.execute({ input: sepWs.songPath, tasks: ['perform'], score: scPath, scoreTracks: 'lead' }, exec)
+              assert.ok(pfRunnerCalls >= 3, 'replaced backing audio never serves old perform cache')
+
+              // Fresh separate+perform on a brand-new song -> subsequent standalone perform reuses the just-computed perform.
+              const freshSong = join(sepWs.root, 'fresh-song.wav')
+              writeFileSync(freshSong, makeSong(520))
+              const freshPfA = await earsToolDefinition.execute({ input: freshSong, tasks: ['separate', 'perform'], score: scPath, scoreTracks: 'lead' }, exec)
+              assert.equal(freshPfA.ok, true)
+              const callsBeforeStandalone = pfRunnerCalls
+              const freshPfB = await earsToolDefinition.execute({ input: freshSong, tasks: ['perform'], score: scPath, scoreTracks: 'lead' }, exec)
+              assert.equal(pfRunnerCalls, callsBeforeStandalone, 'perform after fresh separate+perform must reuse (not re-run)')
+              assert.equal(freshPfB.perform?.sourceKind, 'backing')
+              assert.equal(freshPfB.products.perform, freshPfA.products.perform, 'reused standalone perform points to same perform.json')
+              assert.equal(existsSync(join(sepWs.root, freshPfB.products.perform)), true)
+              // A music-only mix read on an explicit fresh mix folder (no stems) reads input and labels itself input.
+              const mixOnlyDir = join(sepWs.root, 'no-stems-mix-music')
+              const mixM = await earsToolDefinition.execute({ input: sepWs.songPath, tasks: ['music'], outDir: mixOnlyDir }, exec)
+              assert.equal(mixM.ok, true)
+              assert.equal(mixM.music.sourceKind, 'input', `fresh explicit folder without stems labels music as input (got ${mixM.music.sourceKind}, outDir=${mixM.outDir}, exists=${existsSync(mixM.products?.music ?? 'none')})`)
+              assert.equal(existsSync(resolve(sepWs.root, mixM.products.music)), true)
+            })
+          } finally { await cleanup(sepWs) }
+        })
+      } finally { await cleanup(seqWs) }
+
       // Corrupt music.json in mixMusic folder: productsPresent / history must refuse it, and a fresh request re-runs.
       writeFileSync(join(ws.root, mixMusic.outDir, 'music.json'), '{broken-json')
       const { productsPresent } = await import('../src/audio/ears-store.js')
       assert.equal(productsPresent(join(ws.root, mixMusic.outDir), 'music'), false, 'corrupt music.json not present')
       const hist = await earsToolDefinition.execute({ tasks: ['history'], input: ws.songPath }, exec)
       const eMix = hist.entries.find(e => e.outDir === mixMusic.outDir)
+      assert.ok(eMix, `history has entry for ${mixMusic.outDir}: ${hist.entries.map(e => e.outDir).join(' | ')}`)
       assert.equal(eMix.taskStatus.find(t => t.task === 'music').status, 'missing')
     })
   } finally { await cleanup(ws) }

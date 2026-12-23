@@ -314,9 +314,11 @@ export function buildTaskFingerprints({
   // read the separated accompaniment when available, else the input itself.
   // The exact content hash of that signal belongs in the fingerprint so a mix
   // transcript/score is never recycled as a vocal one (or vice versa).
-  const vocalSignalKey = vocalSha || (vocalKey ? hashJson({ vocal: vocalKey }) : mixSha)
-  const backingSignalSha = backingSha || (backingKey ? hashJson({ sep: backingKey }) : null)
+  const vocalSignalKey = vocalSha || (vocalKey && !backingSha ? vocalKey : null) || mixSha
+  const backingSignalSha = backingSha || null
   const backingSourceKey = backingSignalSha || backingKey || mixSha
+  const vocalKind = vocalSha || (vocalKey && !backingSha) ? 'vocal' : 'mix'
+  const backingKind = backingSha ? 'backing' : (backingKey ? 'backing' : 'input')
   if (tasks.includes('separate')) {
     specs.separate = {
       v: specVersion, task: 'separate', inputSha256: baseSha, triple: Boolean(triple),
@@ -328,7 +330,7 @@ export function buildTaskFingerprints({
     specs.transcribe = {
       v: specVersion, task: 'transcribe',
       signalKey: vocalSignalKey,
-      signalKind: (vocalSha || vocalKey) ? 'vocal' : 'mix',
+      signalKind: vocalKind,
       language: language || 'auto',
       lyrics: lyrics || '', pitch: options.pitch !== false,
       engine: modelPaths.transcribeKey ?? 'default',
@@ -336,12 +338,20 @@ export function buildTaskFingerprints({
     fps.transcribe = hashJson(specs.transcribe)
   }
   if (tasks.includes('score')) {
+    const wordsKey = hashJson({
+      v: specVersion, task: 'transcribe',
+      signalKey: vocalSignalKey,
+      signalKind: vocalKind,
+      language: language || 'auto',
+      lyrics: lyrics || '', pitch: options.pitch !== false,
+      engine: modelPaths.transcribeKey ?? 'default',
+    })
     specs.score = {
       v: specVersion, task: 'score',
       signalKey: vocalSignalKey,
-      signalKind: (vocalSha || vocalKey) ? 'vocal' : 'mix',
+      signalKind: vocalKind,
       lyrics: lyrics || '',
-      wordsKey: fps.transcribe ?? hashJson({ language: language || 'auto', lyrics: lyrics || '' }),
+      wordsKey,
       game: modelFileStamp(modelPaths.game),
     }
     fps.score = hashJson(specs.score)
@@ -350,7 +360,7 @@ export function buildTaskFingerprints({
     specs.music = {
       v: specVersion, task: 'music',
       sourceKey: backingSourceKey,
-      sourceKind: (backingSignalSha || backingKey) ? 'backing' : 'input',
+      sourceKind: backingKind,
       beatModel: dirModelStamp(modelPaths.music, ['logmel.onnx', 'beat_this_final0.onnx']),
     }
     fps.music = hashJson(specs.music)
@@ -359,7 +369,7 @@ export function buildTaskFingerprints({
     specs.perform = {
       v: specVersion, task: 'perform',
       audioKey: backingSourceKey,
-      audioKind: (backingSignalSha || backingKey) ? 'backing' : 'input',
+      audioKind: backingKind,
       scoreSha256: scorePath ? fileSha256(scorePath) : null,
       scoreTracks: [...normTracks],
     }
@@ -381,9 +391,12 @@ export function separationSignalHashes(dir) {
   const manifest = readJsonSyncSafe(join(dir, 'separation.json'))
   const vocalPath = join(dir, 'stems', 'vocal.wav')
   const backingPath = join(dir, 'stems', 'backing.wav')
-  const vocalSha = manifest?.vocal?.sha256 || (existsSync(vocalPath) ? fileSha256(vocalPath) : null)
-  const backingSha = manifest?.backing?.sha256 || (existsSync(backingPath) ? fileSha256(backingPath) : null)
-  return { vocalSha: vocalSha ?? null, backingSha: backingSha ?? null }
+  const vocalActual = existsSync(vocalPath) ? fileSha256(vocalPath) : null
+  const backingActual = existsSync(backingPath) ? fileSha256(backingPath) : null
+  // A stem whose bytes no longer match its manifest is replaced/damaged, never trusted.
+  if (vocalActual && manifest?.vocal?.sha256 && vocalActual !== manifest.vocal.sha256) return { vocalSha: null, backingSha: null }
+  if (backingActual && manifest?.backing?.sha256 && backingActual !== manifest.backing.sha256) return { vocalSha: null, backingSha: null }
+  return { vocalSha: vocalActual ?? null, backingSha: backingActual ?? null }
 }
 
 export async function scoreCoordFingerprint({ args, projectInfo, workspaceRoot }) {
@@ -919,74 +932,54 @@ export async function findReusableByFingerprint(workspaceRoot, { tasks, fingerpr
 
 // Cross-check the signal recorded inside a product with the signal this run
 // plans to feed that task. Legacy entries without signal evidence never pass.
-function vocalShaOfManifestIn(dir) {
-  return readJsonSyncSafe(join(dir, 'separation.json'))?.vocal?.sha256 ?? null
-}
-
 function reusableSignalMatches(workspaceRoot, entry, taskDir, task, expected) {
   if (!expected || typeof expected !== 'object') return true
-  const baseSepDir = entryTaskDir(entry, 'separate', workspaceRoot)
   if (task === 'transcribe') {
     const meta = readJsonSyncSafe(join(taskDir, 'words.meta.json'))
     const actual = meta?.analysis?.sha256
-    if (!actual) return false
-    if (expected.sha256) return actual === expected.sha256
-    if (expected.kind === 'vocal') {
-      // New separation not on disk yet: the words must have been heard from a
-      // verified vocal of this exact source (not the decoded mix).
-      return meta?.analysis?.kind !== 'mix' && Boolean(vocalShaOfManifestIn(taskDir) === actual || vocalShaOfManifestIn(baseSepDir) === actual || meta?.analysis?.sourceSha256)
-        && meta?.analysis?.path && /vocal\.wav$/i.test(String(meta.analysis.path))
-    }
+    if (!actual || !expected.sha256) return false
     if (expected.kind === 'mix') {
-      const mainSha = entry.source?.sha256
-      return Boolean(mainSha && actual === mainSha)
+      return meta.analysis.kind === 'mix' && meta?.analysis?.sourceSha256 === expected.sha256
     }
-    return false
+    return meta.analysis.kind === 'vocal' && actual === expected.sha256
   }
   if (task === 'score') {
     const doc = readJsonSyncSafe(join(taskDir, 'score.json'))
     const report = readJsonSyncSafe(join(taskDir, 'report.json'))
     const wordsMeta = readJsonSyncSafe(join(taskDir, 'words.meta.json'))
-    const kind = report?.analysis?.kind ?? doc?.meta?.analysis?.kind
+    const kind = report?.analysis?.kind ?? doc?.meta?.analysis?.kind ?? wordsMeta?.analysis?.kind
     const actual = wordsMeta?.analysis?.sha256 ?? report?.analysis?.sha256 ?? doc?.meta?.analysis?.sha256
+    const sourceSha = wordsMeta?.analysis?.sourceSha256 ?? report?.analysis?.sourceSha256
+    if (!actual || !expected.sha256) return false
     if (expected.kind === 'mix') {
-      if (kind && kind !== 'mix') return false
-      const mainSha = entry.source?.sha256
-      if (actual) return Boolean(mainSha && actual === mainSha)
-      return false
+      return kind === 'mix' && sourceSha === expected.sha256
     }
-    if (kind && kind !== 'vocal') return false
-    if (!actual) return false
-    if (expected.sha256) return actual === expected.sha256
-    if (vocalShaOfManifestIn(taskDir) === actual || vocalShaOfManifestIn(baseSepDir) === actual) return true
-    // The transcript metadata beside the score proves a vocal signal was read.
-    return Boolean(wordsMeta?.analysis?.kind === 'vocal' && wordsMeta?.analysis?.sha256 === actual)
+    return kind === 'vocal' && actual === expected.sha256
   }
   if (task === 'music') {
     const detail = readMusicDetail(taskDir)
     if (!detail?.source?.sha256 || !detail?.source?.kind) return false
     if (expected.kind && detail.source.kind !== expected.kind) return false
-    if (expected.sha256) return detail.source.sha256 === expected.sha256
-    if (expected.kind === 'backing') {
-      return readJsonSyncSafe(join(taskDir, 'separation.json'))?.backing?.sha256 === detail.source.sha256
-        || readJsonSyncSafe(join(baseSepDir, 'separation.json'))?.backing?.sha256 === detail.source.sha256
+    if (!expected.sha256) return false
+    if (detail.source.sha256 !== expected.sha256) return false
+    // Confirm the analysed audio still exists and still holds those exact bytes.
+    if (detail.source.path) {
+      const absAudio = resolveCatalogPath(workspaceRoot, detail.source.path)
+      if (!existsSync(absAudio) || fileSha256(absAudio) !== expected.sha256) return false
     }
-    const mainSha = entry.source?.sha256
-    return Boolean(mainSha && detail.source.sha256 === mainSha)
+    return true
   }
   if (task === 'perform') {
     const detail = readPerformDetail(taskDir)
     const audioPath = detail?.audio?.path
     if (!audioPath || !existsSync(audioPath)) return false
-    const actualSha = detail.audio.sha256 || fileSha256(audioPath)
     if (expected.kind && detail.audio.kind && detail.audio.kind !== expected.kind) return false
-    if (expected.sha256) return actualSha === expected.sha256
-    if (expected.kind === 'backing') {
-      return readJsonSyncSafe(join(taskDir, 'separation.json'))?.backing?.sha256 === actualSha
-        || readJsonSyncSafe(join(baseSepDir, 'separation.json'))?.backing?.sha256 === actualSha
-    }
-    const mainSha = entry.source?.sha256
-    return Boolean(mainSha && actualSha === mainSha)
+    const actualSha = fileSha256(audioPath)
+    if (!actualSha) return false
+    if (detail.audio.sha256 && detail.audio.sha256 !== actualSha) return false
+    if (expected.sha256 && actualSha !== expected.sha256) return false
+    if (!expected.sha256) return false
+    return true
   }
   return true
 }
