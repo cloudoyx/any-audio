@@ -62,14 +62,22 @@ const fakeScoreDoc = {
   meta: { language: 'zh', song_dur: 4 },
 }
 
-function writeFakeJobFiles(outDir) {
+function writeFakeJobFiles(outDir, inputFile = inputPath) {
   mkdirSync(join(outDir, 'stems'), { recursive: true })
   writeFileSync(join(outDir, 'stems', 'vocal.wav'), makeToneWav(4, 440))
   writeFileSync(join(outDir, 'stems', 'backing.wav'), makeToneWav(4, 220))
+  const vocalSha = fileSha256(join(outDir, 'stems', 'vocal.wav'))
+  const backingSha = fileSha256(join(outDir, 'stems', 'backing.wav'))
+  writeFileSync(join(outDir, 'separation.json'), JSON.stringify({
+    schema: 'anyaudio-separation-manifest-v1',
+    input: { path: inputFile, sha256: fileSha256(inputFile) },
+    vocal: { path: join(outDir, 'stems', 'vocal.wav'), sha256: vocalSha },
+    backing: { path: join(outDir, 'stems', 'backing.wav'), sha256: backingSha },
+  }))
+  writeFileSync(join(outDir, 'report.json'), JSON.stringify({ phrases_detail: fakeScoreDoc.review, language: 'zh', phrases: 1, analysis: { kind: 'vocal', path: join(outDir, 'stems', 'vocal.wav'), sha256: vocalSha } }))
   writeFileSync(join(outDir, 'words.json'), JSON.stringify({ language: 'zh', engine: 'funasr-seaco-paraformer-zh', words: [{ text: '春眠', start: 0, end: 1 }] }))
-  writeFileSync(join(outDir, 'words.meta.json'), JSON.stringify({ kind: 'anyaudio-ears-words', version: 1, analysis: { path: join(outDir, 'stems', 'vocal.wav'), sha256: fileSha256(join(outDir, 'stems', 'vocal.wav')) } }))
-  writeFileSync(join(outDir, 'score.json'), JSON.stringify(fakeScoreDoc, null, 1))
-  writeFileSync(join(outDir, 'report.json'), JSON.stringify({ phrases_detail: fakeScoreDoc.review, language: 'zh', phrases: 1 }))
+  writeFileSync(join(outDir, 'words.meta.json'), JSON.stringify({ kind: 'anyaudio-ears-words', version: 1, analysis: { kind: 'vocal', path: join(outDir, 'stems', 'vocal.wav'), sha256: vocalSha } }))
+  writeFileSync(join(outDir, 'score.json'), JSON.stringify({ ...fakeScoreDoc, meta: { ...fakeScoreDoc.meta, analysis: { kind: 'vocal', sha256: vocalSha } } }, null, 1))
   writeFileSync(join(outDir, 'singing_notes.json'), JSON.stringify([[0, 0.5, 60, '春'], [0.5, 0.5, 62, '眠']]))
   writeFileSync(join(outDir, 'music.json'), JSON.stringify({ schema: 'anyaudio-music-v1', source: { durationSec: 4, kind: 'backing' }, tempo: { bpm: 120 }, meter: { beatsPerBar: 4, identified: true }, key: { name: 'C major' }, bars: [], beats: [], chords: [] }))
 }
@@ -110,7 +118,7 @@ try {
     let calls = 0
     setEarsJobRunner(async (options) => {
       calls++
-      writeFakeJobFiles(options.outDir)
+      writeFakeJobFiles(options.outDir, options.input)
       return fakeResultFor(options)
     })
     const first = await earsToolDefinition.execute({ input: inputPath, tasks: ['separate', 'transcribe', 'score'], language: 'zh' }, exec)
@@ -126,7 +134,7 @@ try {
     let calls = 0
     setEarsJobRunner(async (options) => {
       calls++
-      writeFakeJobFiles(options.outDir)
+      writeFakeJobFiles(options.outDir, options.input)
       return fakeResultFor(options)
     })
     const again = await earsToolDefinition.execute({ input: inputPath, tasks: ['score'], language: 'zh' }, exec)
@@ -153,7 +161,7 @@ try {
     let calls = 0
     setEarsJobRunner(async (options) => {
       calls++
-      writeFakeJobFiles(options.outDir)
+      writeFakeJobFiles(options.outDir, options.input)
       return fakeResultFor(options)
     })
     const forced = await earsToolDefinition.execute({ input: inputPath, tasks: ['transcribe'], language: 'zh', refresh: true }, exec)
@@ -171,7 +179,7 @@ try {
     await writeFile(copyB, origBytes)
 
     setEarsJobRunner(async (options) => {
-      writeFakeJobFiles(options.outDir)
+      writeFakeJobFiles(options.outDir, options.input)
       return fakeResultFor(options)
     })
     const runA = await earsToolDefinition.execute({ input: copyA, tasks: ['separate'], projectId: pA.id, refresh: true }, exec)
@@ -239,7 +247,7 @@ try {
   await step('a failed run is indexed as failed, never reused as a success, keeps retry info, and is never deleted', async () => {
     const failDir = join(scratch, 'fail-target')
     setEarsJobRunner(async (options) => {
-      writeFakeJobFiles(options.outDir)
+      writeFakeJobFiles(options.outDir, options.input)
       await writeFile(join(options.outDir, 'result.json'), JSON.stringify({ ok: false, code: 'TASK_FAILED', error: 'boom in transcribe' }), 'utf8')
       throw new EarsError('boom in transcribe', { code: 'TASK_FAILED' })
     })
@@ -258,7 +266,7 @@ try {
     const changedAudio = join(scratch, 'will-change.wav')
     await writeFile(changedAudio, makeToneWav(4, 330))
     setEarsJobRunner(async (options) => {
-      writeFakeJobFiles(options.outDir)
+      writeFakeJobFiles(options.outDir, options.input)
       return fakeResultFor(options)
     })
     await earsToolDefinition.execute({ input: changedAudio, tasks: ['separate'] }, exec)

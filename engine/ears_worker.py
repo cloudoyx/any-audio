@@ -384,8 +384,13 @@ def run_job(job, state, started):
     reused_transcribe_dir = reuse_map.get("transcribe") if "score" in tasks and "transcribe" not in tasks else None
 
     # Reuse a separated vocal from another verified folder without copying WAVs.
-    if reuse_map.get("separate") and "separate" not in tasks:
-        reuse_sep_dir = reuse_map["separate"]
+    reuse_sep_target = reuse_map.get("separate") or (
+        os.path.dirname(os.path.dirname(os.path.abspath(str(job["vocalPath"]))))
+        if job.get("vocalPath") and os.path.basename(os.path.dirname(os.path.abspath(str(job["vocalPath"])))) == "stems"
+        else None
+    )
+    if reuse_sep_target and "separate" not in tasks:
+        reuse_sep_dir = reuse_sep_target
         with Timer(timings, "fingerprint"):
             decision = ears_resume.verify(reuse_sep_dir, source, model_path, need_stems=False)
         if not decision.get("ok"):
@@ -469,7 +474,10 @@ def run_job(job, state, started):
     needs_audio = "transcribe" in tasks or "score" in tasks
     analysis = None
     if needs_audio:
-        if vocal_path is None:
+        if vocal_path is None and job.get("useFolderSeparation") is False:
+            separation = {"reused": False, "origin": "none", "reason": "planned-mix"}
+            state["reuse"]["separation"] = "none"
+        elif vocal_path is None:
             # A retry that did not ask for separation still belongs to the folder
             # that did: reuse its vocal when the fingerprints hold, and refuse
             # (never mix) when the folder claims a separation that no longer
@@ -553,6 +561,8 @@ def run_job(job, state, started):
         explicit_backing = job.get("backingPath")
         if explicit_backing and os.path.isfile(str(explicit_backing)):
             perform_source, perform_kind = str(explicit_backing), "backing"
+        elif job.get("useFolderSeparation") is False:
+            perform_source, perform_kind = source, "input"
         elif vocal_path and os.path.isfile(backing_path):
             perform_source, perform_kind = backing_path, "backing"
         elif model_path and os.path.isfile(model_path) and os.path.isfile(backing_path):
@@ -622,6 +632,8 @@ def run_job(job, state, started):
         # fills the spectrum with exactly the melody the words will ask about.
         if explicit_backing and os.path.isfile(str(explicit_backing)):
             music_source, music_kind = str(explicit_backing), "backing"
+        elif job.get("useFolderSeparation") is False:
+            music_source, music_kind = source, "input"
         elif backing and os.path.isfile(backing):
             music_source, music_kind = backing, "backing"
         else:
@@ -714,6 +726,8 @@ def run_job(job, state, started):
             document, words_state, detail = ears_resume.read_words(out_dir, analysis)
             if document is not None:
                 words = document.get("words") or []
+                result["products"]["words"] = os.path.join(out_dir, "words.json")
+                result["wordCount"] = result.get("wordCount") or len(words)
                 state["reuse"]["words"] = words_state
                 result["language"] = document.get("language", language)
                 if document.get("engine"):
@@ -738,7 +752,11 @@ def run_job(job, state, started):
                 state["reuse"]["words"] = "reused"
                 result["language"] = document.get("language", language)
                 result["wordCount"] = len(words)
-                result["products"]["words"] = os.path.join(reused_transcribe_dir, "words.json")
+                local_words = os.path.join(out_dir, "words.json")
+                with open(local_words, "w", encoding="utf-8") as handle:
+                    json.dump(document, handle, ensure_ascii=False, indent=1)
+                result["products"]["words"] = local_words
+                ears_resume.write_words_meta(out_dir, analysis, document.get("language", language), source, len(words))
                 result["transcribe"] = {
                     "engine": document.get("engine"),
                     "compliant": bool(document.get("compliant", True)),
@@ -791,6 +809,7 @@ def run_job(job, state, started):
                 "phrases": report["phrases"], "words": report["words"],
                 "matched": report["matched"], "generated_by": "anyaudio_ears",
                 "analysis": {"kind": analysis["kind"], "source": os.path.basename(analysis_path),
+                             "path": analysis["path"], "sha256": analysis.get("sha256"),
                              "reused": analysis["reused"], "origin": analysis["origin"]},
             },
         })

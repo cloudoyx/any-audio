@@ -592,15 +592,12 @@ try {
     assert.equal(await ev(`!!document.querySelector('[data-ears-footer]')`), false)
     assert.ok(await ev(`[...document.querySelectorAll('button')].every(b=>b.textContent!=='安装所选')`))
 
-    // Schema 2 without music
+    // Schema 2 (pre-costMb) is stale too: prompt one host reload instead of rendering rows
     await openPage({ preset: '0.7.2-full', schema: 2 })
-    assert.ok(await ev(`document.body.innerText.includes('当前宿主还没有提供「节拍、拍号与小节」的安装状态')`))
+    assert.ok(await ev(`document.body.innerText.includes('需要重新加载一次')`))
     assert.ok(await ev(`document.body.innerText.includes('重新加载对应宿主')`))
-    await ev(`__clickHeader('compose')`)
-    assert.equal(await ev(`document.querySelector('[data-ear-row="music"]')`), null, 'missing music row is never invented from schema 2')
-    assert.equal(await ev(`__qa('[data-ear-toggle][aria-expanded="true"]').length`), 1)
-    assert.equal(await ev(`[...document.querySelectorAll('button')].find(b=>b.textContent==='安装所选').disabled`), true)
-    await shot('ears-settings-schema2-missing-music.png')
+    assert.equal(await ev(`!!document.querySelector('[data-ears-footer]')`), false)
+    await shot('ears-settings-schema2-stale-reload.png')
 
     // Legacy whisper small
     await openPage({ preset: 'legacy-small' })

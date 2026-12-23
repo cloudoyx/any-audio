@@ -1225,7 +1225,7 @@ function SingingTab({ state, reload, notify }) {
 }
 
 // Must equal EARS_STATUS_SCHEMA in src/audio/ears-install.js.
-const EARS_STATUS_SCHEMA = 2
+const EARS_STATUS_SCHEMA = 3
 
 function earsStatusStale(status) {
   if (!status?.ok) return false

@@ -97,10 +97,15 @@ function readWorkerOutput(path) {
  */
 export async function runEarsJob(options = {}) {
   const config = resolveEarsConfig(options)
-  const tasks = (options.tasks ?? EARS_TASKS).filter((task) => EARS_TASKS.includes(task))
-  if (tasks.length === 0) throw new EarsError('no task selected', { code: 'BAD_TASKS' })
+  const allTasks = (options.allTasks ?? options.tasks ?? EARS_TASKS).filter((task) => EARS_TASKS.includes(task))
+  const requestedRun = options.runTasks ?? options.effectiveTasks
+  const runList = Array.isArray(requestedRun)
+    ? allTasks.filter((task) => requestedRun.includes(task))
+    : [...allTasks]
+  const tasks = runList
+  if (!allTasks.length || (!tasks.length && !Object.keys(options.reuse ?? {}).length)) throw new EarsError('no task selected', { code: 'BAD_TASKS' })
   const input = String(options.input ?? '').trim()
-  const coordOnly = tasks.length === 1 && tasks[0] === 'coord'
+  const coordOnly = allTasks.length === 1 && allTasks[0] === 'coord'
   const listedSource = coordOnly && !input && Array.isArray(options.sources) && options.sources.length >= 2
     ? String(options.sources[0]?.path ?? '').trim()
     : ''
@@ -203,7 +208,7 @@ export async function runEarsJob(options = {}) {
       : { what: 'the beat model (Beat This!)', component: 'music' },
   }
   const musicWithoutBeat = tasks.includes('music') && needs.music !== null
-  const partial = options.tasks !== undefined && options.continuePartial === true
+  const partial = Array.isArray(requestedRun) || (options.tasks !== undefined && options.continuePartial === true)
   const missingTasks = tasks.filter((task) => task !== 'music' && needs[task])
   const skippedTasks = partial
     ? missingTasks.map((task) => ({ task, component: needs[task].component, what: needs[task].what }))
@@ -255,7 +260,11 @@ export async function runEarsJob(options = {}) {
   const job = {
     input: source,
     outDir,
+    // Only tasks not already satisfied by verified upstream folders run here;
+    // the worker also reads vocalPath/vocalFrom to adopt a verified stem without
+    // running separation again.
     tasks,
+    allTasks,
     continuePartial: partial,
     language: options.language ?? 'auto',
     lyrics: options.lyrics ?? '',
@@ -282,6 +291,8 @@ export async function runEarsJob(options = {}) {
     lead: Number.isInteger(options.lead) ? options.lead : 0,
     reuse: options.reuse && typeof options.reuse === 'object' ? options.reuse : null,
     backingPath: options.backingPath ?? null,
+    vocalPath: options.vocalPath ?? null,
+    useFolderSeparation: options.useFolderSeparation !== false,
     forceSeparate: Boolean(options.forceSeparate),
     skippedTasks,
     resultPath,
@@ -351,17 +362,17 @@ export async function runEarsJob(options = {}) {
       .map((entry) => (musicWithoutBeat && entry.task === 'music'
         ? { ...entry, component: 'music', what: 'the beat model (Beat This!)', degraded: true }
         : entry))]
-    return resultOut(merged, mergedSkipped, outDir, requestPath, started)
+    return resultOut(mergeReusedIntoResult(merged, options.reusedProducts), mergedSkipped, outDir, requestPath, started)
   }
   if (musicWithoutBeat && result.ok) {
     // The worker only degrades music when its beat component is absent; any
     // other requested task keeps its own answer. Report the optional gap beside
     // it rather than turning a usable harmony answer into a failed job.
     const musicGap = { task: 'music', component: 'music', what: 'the beat model (Beat This!)', missing: true, degraded: true }
-    return resultOut({
+    return resultOut(mergeReusedIntoResult({
       ...result,
       ...(result.music ? { music: { ...result.music, beatModelAvailable: false, harmonyDegraded: true } } : {}),
-    }, [...skippedTasks, ...(skippedTasks.some((entry) => entry.task === 'music') ? [] : [musicGap])], outDir, requestPath, started)
+    }, options.reusedProducts), [...skippedTasks, ...(skippedTasks.some((entry) => entry.task === 'music') ? [] : [musicGap])], outDir, requestPath, started)
   }
   if (!result.ok) {
     const hint = result.component
@@ -374,7 +385,7 @@ export async function runEarsJob(options = {}) {
     })
     throw failure
   }
-  return resultOut(result, skippedTasks, outDir, requestPath, started)
+  return resultOut(mergeReusedIntoResult(result, options.reusedProducts), skippedTasks, outDir, requestPath, started)
 }
 
 /** Import self-check for the installer's last step and for diagnostics. */
@@ -403,6 +414,22 @@ export async function checkEarsPython(options = {}) {
   } finally {
     await out.close().catch(() => {})
     await rm(scratch, { recursive: true, force: true }).catch(() => {})
+  }
+}
+
+function mergeReusedIntoResult(result, reusedProducts) {
+  if (!reusedProducts || typeof reusedProducts !== 'object') return result
+  const products = { ...reusedProducts }
+  for (const key of Object.keys(products)) {
+    if (key.startsWith('__') || products[key] === undefined) delete products[key]
+  }
+  return {
+    ...result,
+    products: { ...products, ...(result.products ?? {}) },
+    reuse: { ...(reusedProducts.__reuse ?? {}), ...(result.reuse ?? {}) },
+    ...(!result.transcribe && reusedProducts.__transcribeInfo?.transcribe ? { transcribe: reusedProducts.__transcribeInfo.transcribe } : {}),
+    ...(result.language || reusedProducts.__transcribeInfo?.language ? { language: result.language || reusedProducts.__transcribeInfo?.language } : {}),
+    ...(result.wordCount !== undefined || reusedProducts.__transcribeInfo?.words ? { wordCount: result.wordCount ?? reusedProducts.__transcribeInfo?.words?.length } : {}),
   }
 }
 

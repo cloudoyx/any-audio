@@ -179,6 +179,18 @@ def _pick(row, names):
     return None
 
 
+def _file_sha256(path):
+    try:
+        import hashlib
+        digest = hashlib.sha256()
+        with open(path, 'rb') as handle:
+            for chunk in iter(lambda: handle.read(1 << 20), b''):
+                digest.update(chunk)
+        return digest.hexdigest()
+    except OSError:
+        return None
+
+
 def _entry_fields(entry):
     if isinstance(entry, (list, tuple)):
         if len(entry) < 3:
@@ -188,7 +200,7 @@ def _entry_fields(entry):
     elif isinstance(entry, dict):
         start = _pick(entry, ('t', 'start', 'time'))
         length = _pick(entry, ('d', 'dur', 'duration'))
-        pitch = _pick(entry, ('p', 'pitch', 'n', 'note'))
+        pitch = _pick(entry, ('p', 'pitch', 'n', 'note', 'midi'))
         velocity = _pick(entry, ('v', 'velocity'))
     else:
         return None
@@ -1981,6 +1993,12 @@ def analyze(audio_path, score_path, ffmpeg='ffmpeg', threads=4, track_names=None
                     warnings.append('音高：混合音频或同时核多轨时只核对起音；要逐音核对音高，请把 scoreTracks 设为单独一条旋律轨并对它的分轨单独跑。')
                     mixed_pitch_warned = True
                 continue
+            sub_midis = [int(n['midi']) for n in sub_attack['notes']]
+            if not any(24 <= m < 108 for m in sub_midis):
+                track_pitch[name]['skipped'] += 1
+                pitches_by_track[name] = 'unknown'
+                row_item['pitchReason'] = '音高超出逐键核查范围（24–107）'
+                continue
             track_pitch[name]['covered'] += 1
             observation = fundamental_obs.get(row_index)
             decision = octave_plan['decisions'].get(row_index) if octave_plan is not None else None
@@ -2218,7 +2236,8 @@ def analyze(audio_path, score_path, ffmpeg='ffmpeg', threads=4, track_names=None
         'sourceInfo': {'source': origin_info.get('source'), 'preset': origin_info.get('preset') or origin_info.get('presetName'),
                        'instrument': origin_info.get('instrument') if not isinstance(origin_info.get('instrument'), dict) else origin_info['instrument'].get('name'),
                        'abplDefault': _is_abpl_default(origin_info), 'basis': _source_label(origin_info)},
-        'audio': {'path': audio_path, 'file': os.path.basename(audio_path), 'durationSec': round(duration, 3), 'kind': kind},
+        'audio': {'path': audio_path, 'file': os.path.basename(audio_path), 'durationSec': round(duration, 3), 'kind': kind,
+                  'sha256': _file_sha256(audio_path)},
         'alignment': {
             'offsetSec': round(offset, 3),
             'confidence': 0.8 if timing['confirmed'] else 0.0,

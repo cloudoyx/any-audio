@@ -565,26 +565,35 @@ await step('damaged/partial and env-missing rows show repair, only charge missin
   assert.equal(dl.roundedMb, 185)
 })
 
-await step('stale hosts: schema 1 prompts reload without install; schema 2 missing music prompts host reload without guessing', async () => {
-  const old = await mountWithStatus(makeStatus({ schema: 1 }))
-  try {
-    assert.ok(text(old.tree).includes('需要重新加载一次'), text(old.tree))
-    assert.ok(text(old.tree).includes('重新加载对应宿主'))
-    assert.equal(findAttr(old.tree, 'data-ears-footer', '1').length, 0)
-    assert.ok(!findClickable(old.tree, '安装所选'), 'old host never offers install from stale rows')
-  } finally { old.restore() }
+await step('stale hosts: schema 1 and schema 2 (pre-costMb) prompt reload without install; schema 3 renders normally', async () => {
+  const { EARS_STATUS_SCHEMA } = await import('../src/audio/ears-install.js')
+  assert.equal(EARS_STATUS_SCHEMA, 3, 'server status schema')
+  for (const schema of [1, 2]) {
+    const old = await mountWithStatus(makeStatus({ schema }))
+    try {
+      assert.ok(text(old.tree).includes('需要重新加载一次'), `schema ${schema} must prompt reload`)
+      assert.ok(text(old.tree).includes('重新加载对应宿主'))
+      assert.equal(findAttr(old.tree, 'data-ears-footer', '1').length, 0)
+      assert.ok(!findClickable(old.tree, '安装所选'), 'old host never offers install from stale rows')
+    } finally { old.restore() }
+  }
 
   const noMusic = makeStatus({ base: true, installed: ['separate', 'transcribe', 'score'] })
-  noMusic.schema = 2
+  noMusic.schema = 3
   noMusic.components = noMusic.components.filter((c) => c.id !== 'music')
-  const sameSchema = await mountWithStatus(noMusic)
+  const missingMusic = await mountWithStatus(noMusic)
   try {
     assert.ok(earsHasMusic(noMusic) === false)
-    assert.ok(text(sameSchema.tree).includes('当前宿主还没有提供「节拍、拍号与小节」的安装状态'), text(sameSchema.tree))
-    assert.ok(text(sameSchema.tree).includes('重新加载对应宿主'))
-    const installBtn = findClickable(sameSchema.tree, '安装所选')
+    assert.ok(text(missingMusic.tree).includes('当前宿主还没有提供「节拍、拍号与小节」的安装状态'), text(missingMusic.tree))
+    assert.ok(text(missingMusic.tree).includes('重新加载对应宿主'))
+    const installBtn = findClickable(missingMusic.tree, '安装所选')
     assert.equal(installBtn.props.disabled, true, 'missing music status disables install to prevent blind reinstall')
-  } finally { sameSchema.restore() }
+  } finally { missingMusic.restore() }
+
+  const current = await mountWithStatus(makeStatus())
+  try {
+    assert.ok(!text(current.tree).includes('需要重新加载一次'), 'schema 3 host never prompts reload')
+  } finally { current.restore() }
 })
 
 await step('install progress, cancel and failure retry all call the real routes; install refreshes groups on completion', async () => {

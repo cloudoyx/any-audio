@@ -5,8 +5,7 @@
 // model and scipy. Everything a follow-up question needs is already in
 // music.json, so a question about a time range is answered here without a second
 // run: the same file, the same numbers, no re-analysis.
-import { existsSync } from 'node:fs'
-import { readFile } from 'node:fs/promises'
+import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 export const MUSIC_SCHEMA = 'anyaudio-music-v1'
@@ -15,12 +14,12 @@ const DEFAULT_QUERY_BARS = 12
 const DEFAULT_QUERY_RUNS = 8
 const BASS_LOW_CONFIDENCE = 0.62
 
-export async function readMusicDetail(dir) {
+export function readMusicDetail(dir) {
   if (!dir) return null
   const path = join(dir, 'music.json')
   if (!existsSync(path)) return null
   try {
-    const detail = JSON.parse(await readFile(path, 'utf8'))
+    const detail = JSON.parse(readFileSync(path, 'utf8'))
     if (detail?.schema !== MUSIC_SCHEMA) return null
     return { ...detail, file: path }
   } catch {

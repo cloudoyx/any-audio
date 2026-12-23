@@ -89,7 +89,7 @@
     "smoke": "node scripts/smoke.mjs",
     "render": "node scripts/anyaudio-cli.mjs",
     "music:show": "node scripts/ears-music-show.mjs",
-    "test": "node test/verify.mjs && node test/ears-store.mjs && node test/ears-store-regression.mjs && node test/ears-source-staleness.mjs && node test/ears-source-unverified-assets.mjs && node test/ears-history-guidance.mjs",
+    "test": "node test/verify.mjs && node test/ears-store.mjs && node test/ears-store-regression.mjs && node test/ears-source-staleness.mjs && node test/ears-source-unverified-assets.mjs && node test/ears-history-guidance.mjs && node test/ears-review-073-regressions.mjs",
     "test:workbuddy": "node --test workbuddy/bridge/test/security.test.mjs workbuddy/bridge/test/address.test.mjs workbuddy/mcp/test/workspace.test.mjs workbuddy/mcp/test/switches.test.mjs workbuddy/mcp/test/startup.test.mjs workbuddy/mcp/test/ears-history.test.mjs",
     "test:client": "node test/client-bundle.mjs",
     "test:settings": "node test/settings.mjs",

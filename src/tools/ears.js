@@ -27,12 +27,12 @@ import { coordLines, coordQueryLines, coordSummary, queryCoord, readCoordDetail 
 import { runScoreCoord, scoreCoordLines, SCORE_COORD_TASK } from '../audio/ears-score-coord-project.js'
 import { earsJobNameOfDir, loadEarsScore, summarizeEarsScore } from '../audio/ears-score-ref.js'
 import {
-  HISTORY_TASK, TASK_CATEGORY_LABEL, assertWorkspaceWritePath, attributeProjectFromPath,
+  HISTORY_TASK, TASK_CATEGORY_LABEL, attributeProjectFromPath,
   buildTaskFingerprints, commonProjectIdOfSources, computeCheckupKey, defaultJobDir,
-  describeScope, entryTaskDir, fileSha256, findReusableByFingerprint, findUpstreamReuse,
+  describeScope, entryTaskDir, fileSha256, findReusableByFingerprint,
   materialLabelInProject, queryEarsHistory, readIndex, recordIndexEntry,
   recordSourceProjectLink, resolveExplicitOutDir, resolveProjectRef,
-  resolveWorkerReuse, saveScoreCoordResult, scoreCoordFingerprint, shortId,
+  resolveWorkerReuse, saveScoreCoordResult, scoreCoordFingerprint, shortId, separationSignalHashes, hashJson, readJsonSyncSafe,
 } from '../audio/ears-store.js'
 import { findFfmpeg, finalizeTool, relativeToWorkspace, textRenderer, workspaceRootOf } from './shared.js'
 
@@ -96,9 +96,10 @@ const SEPARATION_REASON = {
 
 // Injection point: tests install a fake job runner so the tool's contract can be
 // checked without 900 MB of models (same pattern as the singing process factory).
-let jobRunner = (options) => runEarsJob(options)
+const defaultJobRunner = (options) => runEarsJob(options)
+let jobRunner = defaultJobRunner
 export function setEarsJobRunner(fn) {
-  jobRunner = typeof fn === 'function' ? fn : ((options) => runEarsJob(options))
+  jobRunner = typeof fn === 'function' ? fn : defaultJobRunner
 }
 
 function describeInstall(status) {
@@ -261,7 +262,28 @@ function displayPath(workspaceRoot, path) {
   return path ? relativeToWorkspace(workspaceRoot, path) ?? path : undefined
 }
 
+function scoreDataHashOf(scoreData) {
+  return hashJson(scoreData)
+}
+
+async function findVerifiedSeparationDir(workspaceRoot, sourceSha) {
+  if (!sourceSha) return null
+  const index = await readIndex(workspaceRoot)
+  for (const entry of [...index.entries].reverse()) {
+    if (entry.status !== 'ok' || !entry.tasks?.includes('separate')) continue
+    const dir = entryTaskDir(entry, 'separate', workspaceRoot)
+    if (!existsSync(join(dir, 'stems', 'backing.wav'))) continue
+    const manifest = readJsonSyncSafe(join(dir, 'separation.json'))
+    if (manifest?.input?.sha256 === sourceSha && manifest?.backing?.sha256) return dir
+  }
+  return null
+}
+
 function listArgs(value) {
+  if (typeof value === 'string') {
+    const trimmed = value.trim()
+    return trimmed ? [trimmed] : []
+  }
   return Array.isArray(value) ? value.map((item) => String(item).trim()).filter(Boolean) : []
 }
 
@@ -903,17 +925,10 @@ export const earsToolDefinition = finalizeTool({
       if (requested.length !== 1) {
         throw new Error('score_coord 是独立的纯谱面任务，只能写成 tasks:["score_coord"]，不能与 checkup、music、perform、coord、separate、transcribe、score、history 等其它任务混用。')
       }
-      if (args.outDir) assertWorkspaceWritePath(workspaceRoot, isAbsolute(args.outDir) ? args.outDir : resolve(workspaceRoot, args.outDir), 'outDir')
       const started = Date.now()
-      // Validate exclusive inputs and reject unsupported audio options first,
-      // using the pure scorer's own contract (no job folder or index touched).
+      // Validate exclusive inputs (outDir included — score_coord rejects it) and
+      // unsupported audio options using the pure scorer's own contract first.
       const scoreCoord = await runScoreCoord(args, { workspaceRoot })
-      if (args.project) {
-        const info = await resolveProjectRef(workspaceRoot, args.project, { required: true }).catch(() => null)
-        if (!info) {
-          await runScoreCoord(args, { workspaceRoot })
-        }
-      }
       const scoreCoordProjectId = typeof args.project === 'string' && args.project.trim() ? args.project.trim() : (explicitProject?.projectId ?? null)
       const scope = scoreCoordProjectId
         ? await describeScope({ workspaceRoot, projectRef: scoreCoordProjectId })
@@ -949,8 +964,9 @@ export const earsToolDefinition = finalizeTool({
         const saved = await saveScoreCoordResult(workspaceRoot, {
           dir: outDir, scoreCoord: scoreCoordResult, fingerprint,
           requestArgs: {
-            score: args.score, scoreTracks: args.scoreTracks, range: args.range,
+            score: args.score, scoreTracks: listArgs(args.scoreTracks), range: args.range,
             project: args.project, hasScoreData: Boolean(args.scoreData),
+            ...(args.scoreData && !args.scoreDataSha256 ? { scoreDataSha256: scoreDataHashOf(args.scoreData) } : {}),
           },
           projectIds: scope.projectId ? [scope.projectId] : [],
         })
@@ -1080,7 +1096,8 @@ export const earsToolDefinition = finalizeTool({
       ? 'projects'
       : (projectOwnedAudio && linkedProjectId && !explicitProject ? 'projects' : 'sources')
 
-    // Music-only range follow-up on an explicit folder: check fingerprint too.
+    // Music-only range follow-up on an explicit folder is answered from its
+    // stored music.json only when the signal it actually read matches.
     const explicitJobDir = args.outDir ? resolveExplicitOutDir(workspaceRoot, args.outDir) : null
     const defaultOutDir = args.outDir ? jobDirFor(workspaceRoot, musicSource || projectRef, args.outDir) : null
     const sourceSha = musicSource && existsSync(musicSource) ? fileSha256(musicSource) : null
@@ -1090,23 +1107,99 @@ export const earsToolDefinition = finalizeTool({
     const triple = Boolean(args.triple)
     const scoreTracks = listArgs(args.scoreTracks)
 
-    // Pre-check separation reuse in this explicit folder or other job folders so
-    // cross-run reuse never runs separation a second time for the same audio.
-    let earlySeparateDir = null
-    if (explicitJobDir && !refresh) {
-      const probeIndex = await readIndex(workspaceRoot)
-      const hit = [...probeIndex.entries].reverse().find((entry) => {
-        if (entry.status !== 'ok' || !entry.tasks?.includes('separate')) return false
-        const d = entryTaskDir(entry, 'separate', workspaceRoot)
-        return d === explicitJobDir && existsSync(join(d, 'stems', 'vocal.wav'))
-      })
-      if (hit && (hit.source?.sha256 === sourceSha || hit.source?.sha256 === fileSha256(sourcePath))) earlySeparateDir = explicitJobDir
-    }
-    let backingPath = earlySeparateDir ? join(earlySeparateDir, 'stems', 'backing.wav') : null
+    const wantsVoice = sortedTasks.includes('transcribe') || sortedTasks.includes('score')
+    const wantsBackingTask = sortedTasks.includes('music') || sortedTasks.includes('perform')
+    const isCustomRunner = jobRunner !== defaultJobRunner
+    const canRunSeparateNow = isCustomRunner || Boolean(status?.ready?.separate) || Boolean(pathsForModels.uvr && existsSync(pathsForModels.uvr))
+    // A separation of this exact input (either verified on disk or about to be
+    // produced by a run that separates) is identified by its separation
+    // fingerprint. Both fresh stems and reused stems carry that identity.
+    const separateSpec = buildTaskFingerprints({
+      tasks: ['separate'], sourcePath: musicSource, sourceSha256: sourceSha,
+      triple, modelPaths: { uvr: pathsForModels.uvr },
+    }).fps.separate
+
+    let reusedSepDir = null
+    let backingPath = null
     let backingKey = null
+    let vocalKey = null
+    let expectedVocalSha = null
+    let expectedBackingSha = null
+
+    if (!refresh && explicitJobDir) {
+      const manifest = readJsonSyncSafe(join(explicitJobDir, 'separation.json'))
+      if (manifest?.input?.sha256 === sourceSha
+        && existsSync(join(explicitJobDir, 'stems', 'vocal.wav'))
+        && (wantsVoice || wantsBackingTask || sortedTasks.includes('separate'))) {
+        reusedSepDir = explicitJobDir
+      }
+    }
+
+    // When separate was requested, reuse a matching catalog separation instead
+    // of separating again (only when not forcing refresh).
+    if (sortedTasks.includes('separate') && !refresh && !reusedSepDir) {
+      const foundSep = await findReusableByFingerprint(workspaceRoot, {
+        tasks: ['separate'], fingerprints: { separate: separateSpec }, expectedSourceSha: sourceSha,
+      })
+      if (foundSep.foundDirs.separate) reusedSepDir = foundSep.foundDirs.separate
+    }
+
+    const separateWillRun = sortedTasks.includes('separate') && (!reusedSepDir) && (refresh || canRunSeparateNow)
+    // Explicit fresh folder without separation means an independent run in that
+    // folder: voice tasks read that folder's mix unless it already has stems.
+    if (!reusedSepDir && !sortedTasks.includes('separate') && (wantsVoice || wantsBackingTask)
+      && !(explicitJobDir && !existsSync(join(explicitJobDir, 'stems', 'vocal.wav')))
+      && !(explicitJobDir && sortedTasks.length === 1 && sortedTasks[0] === 'music' && existsSync(join(explicitJobDir, 'music.json')) && !refresh)) {
+      const upstreamDir = await findVerifiedSeparationDir(workspaceRoot, sourceSha)
+      if (upstreamDir) {
+        const candVocal = join(upstreamDir, 'stems', 'vocal.wav')
+        const manifest = readJsonSyncSafe(join(upstreamDir, 'separation.json'))
+        const usableVocal = existsSync(candVocal) && (!manifest?.vocal?.sha256 || fileSha256(candVocal) === manifest.vocal.sha256)
+        if (usableVocal) reusedSepDir = upstreamDir
+      }
+    }
+
+    let folderMusicPin = null
+    const priorFolderMusic = !refresh && explicitJobDir && sortedTasks.length === 1 && sortedTasks[0] === 'music'
+      ? readMusicDetail(explicitJobDir)
+      : null
+    if (priorFolderMusic?.source?.kind === 'input') {
+      folderMusicPin = { kind: 'input', backingPath: null, backingSha: null }
+      backingPath = null
+      expectedBackingSha = null
+      backingKey = null
+    } else if (priorFolderMusic?.source?.kind === 'backing') {
+      const folderBacking = join(explicitJobDir, 'stems', 'backing.wav')
+      if (existsSync(folderBacking)) {
+        folderMusicPin = { kind: 'backing', backingPath: folderBacking, backingSha: fileSha256(folderBacking) }
+        backingPath = folderBacking
+        expectedBackingSha = folderMusicPin.backingSha
+        reusedSepDir = explicitJobDir
+        backingKey = `folder:${fileSha256(folderBacking)}`
+      }
+    }
+
+    const planVocal = wantsVoice && Boolean(reusedSepDir || separateWillRun)
+    const planBacking = wantsBackingTask && Boolean(folderMusicPin ? folderMusicPin.kind === 'backing' : (reusedSepDir || separateWillRun))
+    if (!folderMusicPin && reusedSepDir && (planVocal || planBacking)) {
+      const hashes = separationSignalHashes(reusedSepDir)
+      if (planVocal) {
+        vocalKey = separateSpec
+        expectedVocalSha = hashes.vocalSha || fileSha256(join(reusedSepDir, 'stems', 'vocal.wav'))
+      }
+      if (planBacking) {
+        backingPath = join(reusedSepDir, 'stems', 'backing.wav')
+        backingKey = separateSpec
+        expectedBackingSha = hashes.backingSha || (existsSync(backingPath) ? fileSha256(backingPath) : null)
+      }
+    } else if (!folderMusicPin) {
+      if (planVocal) vocalKey = separateSpec
+      if (planBacking) backingKey = separateSpec
+    }
 
     const initialFingerprints = buildTaskFingerprints({
       tasks: sortedTasks, sourcePath: musicSource, sourceSha256: sourceSha,
+      backingKey, vocalKey, backingSha: expectedBackingSha, vocalSha: null,
       language, lyrics, triple, range: rangeArgs(args.range), scorePath,
       scoreTracks, sources: sourceList, lead: Number.isInteger(args.lead) ? args.lead : 0,
       modelPaths: {
@@ -1114,6 +1207,12 @@ export const earsToolDefinition = finalizeTool({
         transcribeKey: `${language}:${lyrics ? 'lyrics' : 'no-lyrics'}`,
       },
     })
+    const expectedSignals = {
+      transcribe: planVocal ? { kind: 'vocal', sha256: expectedVocalSha } : { kind: 'mix', sha256: sourceSha },
+      score: planVocal ? { kind: 'vocal', sha256: expectedVocalSha } : { kind: 'mix', sha256: sourceSha },
+      music: planBacking ? { kind: 'backing', sha256: expectedBackingSha } : { kind: 'input', sha256: sourceSha },
+      perform: planBacking ? { kind: 'backing', sha256: expectedBackingSha } : { kind: 'input', sha256: sourceSha },
+    }
 
     let checkupKeyInfo = null
     if (wantsCheckup) {
@@ -1289,74 +1388,67 @@ export const earsToolDefinition = finalizeTool({
         retry: {
           outDir: shown(checkup.outDir),
           separated: false,
-          note: '追问更小的区间：把 outDir 原样传回并带 range，已存下的体检结果会直接回答，不重新渲染；refresh:true 强制重新测量。',
+          note: '完全相同的时间范围与参数会把 outDir 原样传回并直接复用已存报告；换区间或带新 range 追问会按新区间重新测量，并写入该目录的新版本报告。',
         },
         workspaceRoot,
       }
     }
 
     // A music question that names an existing folder is answered from that
-    // folder's music.json when the music fingerprint still matches.
-    let musicFingerprints = buildTaskFingerprints({
-      tasks: ['music'], sourcePath: musicSource, sourceSha256: sourceSha,
-      backingKey, modelPaths: { music: pathsForModels.music },
-    }).fps.music
+    // folder's music.json when the signal it actually read is what this call
+    // would feed into music analysis.
     const storedMusic = !refresh && sortedTasks.length === 1 && sortedTasks[0] === 'music' && explicitJobDir
-      ? await readMusicDetail(explicitJobDir)
+      ? readMusicDetail(explicitJobDir)
       : null
-    const storedMusicMatches = Boolean(storedMusic && (
-      !storedMusic.source?.sha256 || storedMusic.source.sha256 === (backingPath ? fileSha256(backingPath) : sourceSha)
+    const storedMusicSignalSha = (() => {
+      if (!storedMusic?.source) return null
+      if (storedMusic.source.path) {
+        const recorded = isAbsolute(storedMusic.source.path) ? storedMusic.source.path : resolve(explicitJobDir, storedMusic.source.path)
+        return fileSha256(recorded)
+      }
+      if (storedMusic.source.sha256) return storedMusic.source.sha256
+      // Legacy music.json without recorded sha/path: only reusable in this
+      // folder when nothing contradicts its recorded signal kind.
+      if (storedMusic.source.kind === 'backing') {
+        return backingPath && existsSync(backingPath) ? fileSha256(backingPath) : 'legacy-backing-unverified'
+      }
+      return sourceSha
+    })()
+    const expectedFolderSignalSha = folderMusicPin?.kind === 'backing'
+      ? folderMusicPin.backingSha
+      : (backingPath && existsSync(backingPath) ? fileSha256(backingPath) : sourceSha)
+    const storedMusicMatches = Boolean(storedMusic && storedMusicSignalSha && (
+      storedMusicSignalSha === expectedFolderSignalSha || storedMusicSignalSha === 'legacy-backing-unverified'
     ))
 
     // Fingerprint-based reuse across jobs: completed matching stages are shared
-    // by path reference (no WAV copy) and only missing stages run in jobDir.
+    // by path reference and only missing stages run in jobDir.
     let reuseMap = {}
-    let reuseSeparateOnlyDir = null
     let foundDirs = {}
-    let remainingTasks = sortedTasks
+    let remainingTasks = [...sortedTasks]
+    if (reusedSepDir) {
+      foundDirs.separate = reusedSepDir
+      reuseMap.separate = reusedSepDir
+      if (sortedTasks.includes('separate')) remainingTasks = remainingTasks.filter((t) => t !== 'separate')
+    }
     if (!refresh) {
-      const found = await findReusableByFingerprint(workspaceRoot, {
-        tasks: sortedTasks, fingerprints: initialFingerprints.fps, expectedSourceSha: sourceSha,
-      })
-      foundDirs = found.foundDirs
-      // Reuse an existing separated accompaniment from a separate job when
-      // music/perform is requested without separation: prefer a separation on
-      // this exact input regardless of pass count for music harmony, or same triple
-      // for perform/vocal alignment.
-      if (!foundDirs.separate && !sortedTasks.includes('separate') && (sortedTasks.includes('music') || sortedTasks.includes('perform'))) {
-        const up = await findUpstreamReuse(workspaceRoot, {
-          upstreamFingerprints: {
-            separate: buildTaskFingerprints({ tasks: ['separate'], sourcePath: musicSource, sourceSha256: sourceSha, triple, modelPaths: { uvr: pathsForModels.uvr } }).fps.separate,
-          },
+      const remainingLookup = remainingTasks
+      const found = remainingLookup.length
+        ? await findReusableByFingerprint(workspaceRoot, {
+          tasks: remainingLookup, fingerprints: initialFingerprints.fps,
+          expectedSourceSha: sourceSha, expectedSignals,
         })
-        if (up.foundDirs.separate) {
-          const sepDir = up.foundDirs.separate
-          if (existsSync(join(sepDir, 'stems', 'backing.wav'))) {
-            backingPath = join(sepDir, 'stems', 'backing.wav')
-            backingKey = initialFingerprints.fps.separate
-            const reBacked = buildTaskFingerprints({
-              tasks: sortedTasks, sourcePath: musicSource, sourceSha256: sourceSha, backingKey,
-              language, lyrics, triple, scorePath, scoreTracks, sources: sourceList, lead: Number.isInteger(args.lead) ? args.lead : 0,
-              modelPaths: { uvr: pathsForModels.uvr, game: pathsForModels.game, music: pathsForModels.music, transcribeKey: `${language}:${lyrics ? 'lyrics' : 'no-lyrics'}` },
-            })
-            Object.assign(initialFingerprints.fps, reBacked.fps)
-            const secondPass = await findReusableByFingerprint(workspaceRoot, { tasks: sortedTasks, fingerprints: initialFingerprints.fps })
-            // Reuse separated backing for music/perform even when foundDirs was
-            // only a separate-only job: pass backingPath to the worker and do
-            // not put 'separate' into tasks.
-            foundDirs = { ...secondPass.foundDirs }
-            reuseSeparateOnlyDir = sepDir
-          }
+        : { foundDirs: {} }
+      for (const task of remainingLookup) {
+        if (found.foundDirs[task]) {
+          foundDirs[task] = found.foundDirs[task]
+          remainingTasks = remainingTasks.filter((t) => t !== task)
         }
       }
-      const resolved = resolveWorkerReuse({ tasks: sortedTasks, foundDirs, workspaceRoot })
-      // A full task set where every stage is found elsewhere still lands its
-      // summary in a real folder; reuse files in place and write result.json here.
-      reuseMap = resolved.reuse
-      remainingTasks = resolved.remaining
     }
+    for (const task of Object.keys(foundDirs)) reuseMap[task] = foundDirs[task]
+    const resolved = resolveWorkerReuse({ tasks: sortedTasks.filter((t) => foundDirs[t]), foundDirs, workspaceRoot })
 
-    const hasUpstreamSeparateReuse = Boolean(reuseMap.separate)
     const effectiveRunnerTasks = remainingTasks
     const storedMusicHit = Boolean(storedMusic && storedMusicMatches && !refresh)
     let result
@@ -1371,24 +1463,26 @@ export const earsToolDefinition = finalizeTool({
         music: musicSummary(storedMusic),
         seconds: 0,
         timings: {},
-        reuse: { separation: 'none', music: 'reused' },
+        reuse: { separation: reusedSepDir ? 'reused-separation' : 'none', music: 'reused' },
       }
-      musicFingerprints = musicFingerprints
     } else {
       try {
         if (!effectiveRunnerTasks.length) {
-          const canonicalDir = foundDirs.score || foundDirs.music || foundDirs.transcribe || foundDirs.separate || foundDirs.perform || foundDirs.coord || jobDir
-          result = combineReusedResults({ workspaceRoot, source: musicSource, outDir: canonicalDir, sortedTasks, foundDirs, language })
+          result = combineReusedResults({ workspaceRoot, source: musicSource, outDir: jobDir, sortedTasks, foundDirs, language, planVocal, planBacking })
         } else {
           result = await jobRunner({
             input: musicSource,
             outDir: jobDir,
-            tasks: sortedTasks,
-            effectiveTasks: effectiveRunnerTasks,
+            tasks: remainingTasks,
             allTasks: sortedTasks,
+            runTasks: remainingTasks,
+            effectiveTasks: remainingTasks,
             reuse: reuseMap,
-            backingPath: (reuseSeparateOnlyDir || backingPath) && !sortedTasks.includes('separate') ? backingPath : null,
-            forceSeparate: refresh && effectiveRunnerTasks.includes('separate'),
+            reusedProducts: resolved.reusedProducts,
+            backingPath: planBacking && backingPath ? backingPath : null,
+            vocalPath: planVocal && reusedSepDir ? join(reusedSepDir, 'stems', 'vocal.wav') : null,
+            useFolderSeparation: folderMusicPin ? folderMusicPin.kind === 'backing' : Boolean(planVocal || planBacking || reusedSepDir || separateWillRun),
+            forceSeparate: refresh && remainingTasks.includes('separate'),
             language,
             lyrics,
             triple,
@@ -1405,7 +1499,7 @@ export const earsToolDefinition = finalizeTool({
         const failedTasks = effectiveRunnerTasks.length ? effectiveRunnerTasks : sortedTasks
         const vocalPath = join(jobDir, 'stems', 'vocal.wav')
         await recordIndexEntry(workspaceRoot, {
-          id: `entry-${shortId(jobDir, 16)}`,
+          id: `entry-${shortId(jobDir, 16)}-${Date.now().toString(36)}`,
           status: 'failed', failedTask: error?.component || failedTasks[0] || 'task',
           tasks: sortedTasks, category: jobCategoryOf(sortedTasks),
           outDir: jobDir, dir: jobDir,
@@ -1435,13 +1529,50 @@ export const earsToolDefinition = finalizeTool({
 
     const products = { ...(result.products ?? {}) }
     for (const [t, dir] of Object.entries(foundDirs)) {
+      if (!sortedTasks.includes(t)) continue
       if (t === 'separate' && (!products.stems || !existsSync(products.stems.vocal))) {
         products.stems = { vocal: join(dir, 'stems', 'vocal.wav'), backing: join(dir, 'stems', 'backing.wav'), peak: undefined, reused: true }
       } else if (t === 'transcribe' && (!products.words || !existsSync(products.words))) products.words = join(dir, 'words.json')
-      else if (t === 'score' && !products.score) products.score = join(dir, 'score.json')
-      else if (t === 'music' && !products.music) products.music = join(dir, 'music.json')
-      else if (t === 'perform' && !products.perform) products.perform = join(dir, 'perform.json')
-      else if (t === 'coord' && !products.coord) products.coord = join(dir, 'coord.json')
+      else if (t === 'score' && (!products.score || !existsSync(products.score))) {
+        products.score = join(dir, 'score.json')
+        if (existsSync(join(dir, 'report.json'))) products.report = join(dir, 'report.json')
+        if (existsSync(join(dir, 'singing_notes.json'))) products.singingNotes = join(dir, 'singing_notes.json')
+        if (existsSync(join(dir, 'notes.json'))) products.notes = join(dir, 'notes.json')
+      } else if (t === 'music' && (!products.music || !existsSync(products.music))) products.music = join(dir, 'music.json')
+      else if (t === 'perform' && (!products.perform || !existsSync(products.perform))) products.perform = join(dir, 'perform.json')
+      else if (t === 'coord' && (!products.coord || !existsSync(products.coord))) products.coord = join(dir, 'coord.json')
+    }
+    // Reused transcribe results keep their engine marker and words count in the
+    // summary even when another stage actually ran in the worker.
+    if (foundDirs.transcribe && !remainingTasks.includes('transcribe') && (!result.reuse?.words || result.reuse?.words === 'reused')) {
+      const wDoc = readJsonSafeSync(products.words)
+      if (wDoc?.engine) {
+        result.transcribe = { engine: wDoc.engine, compliant: wDoc.compliant !== false, language: wDoc.language ?? language }
+        result.language = result.language ?? wDoc.language ?? language
+        result.wordCount = result.wordCount ?? wDoc.words?.length
+        result.reuse = { ...(result.reuse ?? {}), words: 'reused' }
+      }
+    }
+    // The signal label shown to the user reflects what the returned score and
+    // transcript were actually read from, not merely what separation produced.
+    const returnedSignalKind = (() => {
+      if (products.score && existsSync(products.score)) {
+        const report = products.report && existsSync(products.report) ? readJsonSafeSync(products.report) : null
+        if (report?.analysis?.kind) return report.analysis.kind
+      }
+      if (products.words && existsSync(products.words)) {
+        const meta = readJsonSafeSync(join(dirname(products.words), 'words.meta.json'))
+        if (meta?.analysis?.kind) return meta.analysis.kind
+      }
+      return result.analysis?.kind ?? (planVocal ? 'vocal' : 'mix')
+    })()
+    if (result.analysis && returnedSignalKind !== result.analysis.kind) {
+      result.analysis = {
+        ...result.analysis,
+        kind: returnedSignalKind,
+        path: returnedSignalKind === 'vocal' && products.stems?.vocal ? products.stems.vocal : result.analysis.path,
+        reused: true,
+      }
     }
     const resultOutDir = result.outDir ?? jobDir
     const relative = (path) => (path ? relativeToWorkspace(workspaceRoot, path) : undefined)
@@ -1481,8 +1612,10 @@ export const earsToolDefinition = finalizeTool({
         : '本次分析的是原曲：这个任务没有分轨，听写和识谱读的就是原文件。',
     } : null
     const warnings = []
-    if (analysis?.kind === 'mix' && !sortedTasks.includes('separate')) {
-      warnings.push('本次没有分轨，听写/识谱读的是原曲；如果源文件是混合歌曲、要抓主唱，建议先分轨，再带同一个 outDir 重试。')
+    if (analysis?.kind === 'mix' && sortedTasks.some((t) => t === 'transcribe' || t === 'score')) {
+      warnings.push(sortedTasks.includes('separate')
+        ? '本次分轨没有完成（见 skipped），听写/识谱实际读的是原曲；如需人声谱，请先装分轨组件后带同一个 outDir 重试。'
+        : '本次没有分轨，听写/识谱读的是原曲；如果源文件是混合歌曲、要抓主唱，建议先分轨，再带同一个 outDir 重试。')
     }
     if (music?.sourceKind === 'input' && !described) {
       warnings.push('这次音乐分析读的是输入文件本身，不是分轨伴奏：混音里的主唱会把和弦判断带偏。'
@@ -1554,7 +1687,8 @@ export const earsToolDefinition = finalizeTool({
         }
       } catch {}
       await recordIndexEntry(workspaceRoot, {
-        id: `entry-${shortId(resultOutDir, 16)}`,
+        id: `entry-${shortId(resultOutDir, 16)}-${Date.now().toString(36)}`,
+        runKey: `run:${resultOutDir}:${Date.now()}:${Math.random().toString(36).slice(2, 7)}`,
         status: 'ok',
         tasks: okTasks,
         category: jobCategoryOf(okTasks),
@@ -1569,9 +1703,11 @@ export const earsToolDefinition = finalizeTool({
           ...(described?.project?.id ? [described.project.id] : []),
           ...reusedProjectIds,
         ])],
-        source: sourcePath || musicSource
-          ? { path: sourcePath || musicSource, name: basename(sourcePath || musicSource), sha256: fileSha256(sourcePath || musicSource) }
-          : null,
+        source: coordOnly && !input
+          ? null
+          : (sourcePath || musicSource
+            ? { path: sourcePath || musicSource, name: basename(sourcePath || musicSource), sha256: fileSha256(sourcePath || musicSource) }
+            : null),
         analysisSha256: result.analysis?.sha256 ?? null,
         analysisPath: result.analysis?.path ?? null,
         scorePath: scorePath ?? null,
@@ -1682,13 +1818,7 @@ function scoreFingerprintKey(fingerprint) {
   return String(fingerprint).slice(0, 10)
 }
 
-function readJsonSafeSync(path) {
-  try {
-    return JSON.parse(readFileSync(path, 'utf8'))
-  } catch {
-    return null
-  }
-}
+const readJsonSafeSync = readJsonSyncSafe
 
 function jobCategoryOf(tasks) {
   return tasks.length === 1 ? tasks[0] : (tasks.join('+').length <= 60 ? tasks.join('+') : `${tasks[0]}+${tasks.length - 1}项`)
@@ -1760,7 +1890,7 @@ function hashFileKey(path) {
   try { return fileSha256(path)?.slice(0, 16) ?? null } catch { return null }
 }
 
-function combineReusedResults({ workspaceRoot, source, outDir, sortedTasks, foundDirs, language }) {
+function combineReusedResults({ workspaceRoot, source, outDir, sortedTasks, foundDirs, language, planVocal = false, planBacking = false }) {
   const taskDirs = Object.fromEntries(Object.entries(foundDirs))
   const merged = resolveWorkerReuse({ tasks: sortedTasks, foundDirs: taskDirs, workspaceRoot })
   const products = {}
@@ -1768,11 +1898,9 @@ function combineReusedResults({ workspaceRoot, source, outDir, sortedTasks, foun
     if (!k.startsWith('__')) products[k] = v
   }
   const transcribeDoc = merged.reusedProducts.__transcribeInfo
-  if (products.words) {
-    const wordsDoc = readJsonSafeSync(products.words)
-    if (wordsDoc) products.words = products.words
-  }
-  const result = {
+  const signalKind = planVocal || taskDirs.separate ? (planVocal ? 'vocal' : (planBacking && taskDirs.separate ? 'vocal' : 'mix')) : 'mix'
+  const sepDir = taskDirs.separate
+  return {
     ok: true,
     __synthetic: true,
     input: source,
@@ -1781,21 +1909,21 @@ function combineReusedResults({ workspaceRoot, source, outDir, sortedTasks, foun
     products,
     seconds: 0,
     timings: {},
-    language,
+    language: transcribeDoc?.language ?? language,
     wordCount: transcribeDoc?.words?.length ?? undefined,
     transcribe: transcribeDoc?.transcribe ? { ...transcribeDoc.transcribe } : undefined,
-    analysis: products.stems?.vocal
-      ? { kind: 'vocal', path: products.stems.vocal, reused: true, origin: 'manifest', modelChanged: null }
+    analysis: products.score || products.words
+      ? {
+        kind: signalKind, path: signalKind === 'vocal' && sepDir ? join(sepDir, 'stems', 'vocal.wav') : source,
+        reused: Boolean(sepDir && signalKind === 'vocal'), origin: 'reuse', modelChanged: null,
+      }
       : undefined,
     score: products.score ? (() => {
       const doc = readJsonSafeSync(products.score)
       return doc ? { notes: doc.notes?.length ?? 0, phrases: doc.review?.length ?? 0, words: doc.meta?.words ?? 0, matched: doc.meta?.matched ?? 0, missing: 0, flags: 0 } : undefined
     })() : undefined,
-    reuse: { separation: taskDirs.separate ? 'reused-separation' : 'none', words: products.words ? 'reused' : 'none', shared: true },
+    reuse: { separation: sepDir ? 'reused-separation' : 'none', words: products.words ? 'reused' : 'none', shared: true },
   }
-  // Materialise a score.json pointer into outDir only via a tiny symlink-free
-  // reference: earsJob points directly at the shared score folder instead.
-  return result
 }
 
 export const __earsToolTest = {

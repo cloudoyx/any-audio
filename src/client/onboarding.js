@@ -276,7 +276,7 @@ export function EarsStep({ status, job, note, busy, onInstall, onClose, onNext }
   // instead of showing installed files as missing. The number mirrors
   // EARS_STATUS_SCHEMA (src/audio/ears-install.js); a client bundle cannot
   // import that module.
-  const staleHost = Boolean(status?.ok && Number(status.schema ?? 0) < 2)
+  const staleHost = Boolean(status?.ok && Number(status.schema ?? 0) < 3)
   const ready = Boolean(status?.ok
     && status.base?.installed && status.ready?.separate && languageReady && status.ready?.score)
   const parts = status?.ok

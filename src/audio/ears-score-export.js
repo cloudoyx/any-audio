@@ -172,7 +172,7 @@ export function inspectMusicMaterials(workspaceRoot, projectId, attached = [], {
   const coord = onDisk.length >= 2
     ? [{
       sources: onDisk.map((entry) => ({ path: entry.audio, label: entry.trackName || entry.materialId })),
-      args: { input: onDisk[0].audio, tasks: ['coord'], sources: onDisk.map((entry) => ({ path: entry.audio, label: entry.trackName || entry.materialId })) },
+      args: { tasks: ['coord'], lead: 0, sources: onDisk.map((entry) => ({ path: entry.audio, label: entry.trackName || entry.materialId })) },
       note: '把同一次渲染的各分轨原样填进 sources；第一条是参考声部。只比较节奏错位与持续和声冲突，错位不等于任何一方有错。',
     }]
     : []

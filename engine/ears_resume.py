@@ -336,11 +336,15 @@ def read_words(out_dir, analysis, words_dir=None):
     if meta is None:
         return document, "legacy-unverified", "the transcript record is unreadable"
     recorded_path = str(recorded.get("path") or "")
+    # Signal identity is content, not folder placement: the same separated
+    # vocal bytes referenced from another job folder still carry these words.
+    if recorded.get("sha256") and analysis.get("sha256"):
+        if recorded.get("sha256") == analysis.get("sha256"):
+            return document, "verified", ""
+        return None, "stale", REASON_TEXT["words-for-another-signal"]
     if recorded_path and os.path.normcase(os.path.abspath(recorded_path)) != \
             os.path.normcase(os.path.abspath(analysis.get("path") or "")):
         return None, "stale", REASON_TEXT["words-for-another-signal"]
     if recorded.get("sha256") != analysis.get("sha256"):
-        if words_dir and (recorded.get("sourceSha256") and recorded.get("sourceSha256") == analysis.get("sourceSha256")):
-            return document, "verified", ""
         return None, "stale", REASON_TEXT["words-for-another-signal"]
     return document, "verified", ""
