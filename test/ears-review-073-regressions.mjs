@@ -785,7 +785,10 @@ await step('问题6完整链路：earCalls.coord 预生成参数不含 input，�
 await step('问题4引导页（EarsStep 真实渲染）：schema 1 / 2 旧后台显示重载提示且禁用安装，schema 3 正常', async () => {
   const { build } = await import('esbuild')
   const out = await build({
-    entryPoints: [join(repoRoot, 'src', 'client', 'onboarding.js')],
+    stdin: {
+      contents: `export { EarsStep } from './src/client/onboarding.js'; export { setLanguage } from './src/client/i18n.js';`,
+      resolveDir: repoRoot, loader: 'js',
+    },
     bundle: true, write: false, format: 'esm', platform: 'browser',
     plugins: [{
       name: 'mock-react-h',
@@ -809,6 +812,7 @@ await step('问题4引导页（EarsStep 真实渲染）：schema 1 / 2 旧后台
   })
   const code = out.outputFiles[0].text
   const mod = await import('data:text/javascript;base64,' + Buffer.from(code).toString('base64'))
+  mod.setLanguage('zh')
   const renderText = (node) => {
     if (node == null || typeof node === 'boolean') return ''
     if (typeof node === 'string' || typeof node === 'number') return String(node)
