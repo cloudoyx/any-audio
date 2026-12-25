@@ -1,0 +1,73 @@
+// Real decoder smoke test. Requires ffmpeg, playwright-core and Edge or ROLL_CHROME.
+import { createRequire } from 'node:module'
+import { execFileSync } from 'node:child_process'
+import { build } from 'esbuild'
+import assert from 'node:assert/strict'
+import { createServer } from 'node:http'
+import { once } from 'node:events'
+const { chromium } = createRequire(import.meta.url)('playwright-core')
+const data = execFileSync('ffmpeg', ['-loglevel','error',...['red','lime','blue'].flatMap(c=>['-f','lavfi','-i','color='+c+':size=320x180:rate=24:duration=4']),'-filter_complex','[0:v][1:v][2:v]concat=n=3:v=1:a=0','-c:v','libvpx','-g','96','-f','webm','pipe:1'])
+const bundle = await build({
+  stdin:{resolveDir:process.env.PREVIEW_ROOT || process.cwd(),contents:`
+    import React from 'react'
+    import {createRoot} from 'react-dom/client'
+    import {Preview} from './src/client/clipbay/preview.js'
+    const view=createRoot(document.getElementById('app'))
+    let timer
+    window.move=(offset,playing,projectId='a')=>{
+      clearInterval(timer)
+      const start=performance.now()
+      const render=()=>view.render(React.createElement(Preview,{root:'test',projectId,project:{video:{path:'a.webm'}},transport:{playing,positionSec:offset+(playing?(performance.now()-start)/1000:0)}}))
+      render()
+      if(playing)timer=setInterval(render,20)
+    }
+    move(5,false)
+  `}, bundle:true,write:false,define:{'process.env.NODE_ENV':'"production"'}
+})
+const server=createServer((req,res)=>{
+  if(!req.url.includes('/clipbay/video')) return res.end('<div id="app"></div>')
+  const [,a,b]=/bytes=(\d+)-(\d*)/.exec(req.headers.range||'')||[]
+  const lo=Number(a||0),hi=Number(b||data.length-1)
+  setTimeout(()=>{
+    res.writeHead(a?206:200,{'Content-Type':'video/webm','Accept-Ranges':'bytes','Content-Length':hi-lo+1,...(a?{'Content-Range':'bytes '+lo+'-'+hi+'/'+data.length}:{})})
+    res.end(data.subarray(lo,hi+1))
+  },160)
+})
+server.listen(0,'127.0.0.1')
+await once(server,'listening')
+let browser
+try {
+  browser=await chromium.launch({executablePath:process.env.ROLL_CHROME||'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',headless:true})
+  const page=await browser.newPage()
+  page.on('pageerror',err=>console.error(err.message))
+  await page.goto('http://127.0.0.1:'+server.address().port)
+  await page.addScriptTag({content:bundle.outputFiles[0].text})
+  const move=(sec,play=true)=>page.evaluate(([s,p])=>window.move(s,p),[sec,play])
+  async function check(sec,playing=true){
+    await page.waitForFunction(s=>{
+      const v=document.querySelector('video')
+      return v && !v.seeking && v.readyState>=2 && v.currentTime>=s-.09 && v.currentTime<s+1.8
+    },sec,{timeout:4000})
+    const sample=()=>page.evaluate(()=>{
+      const v=document.querySelector('video'), c=document.createElement('canvas').getContext('2d')
+      c.drawImage(v,0,0,1,1)
+      return [v.currentTime,...c.getImageData(0,0,1,1).data]
+    })
+    const first=await sample()
+    await page.waitForTimeout(330)
+    const last=await sample()
+    console.log(sec,playing,first,last)
+    assert.ok(last[1+Math.floor(sec/4)]>190)
+    assert.ok(playing?last[0]-first[0]>.12:Math.abs(last[0]-sec)<.1)
+  }
+  await check(5,false)
+  await move(5); await check(5)
+  for(const s of [9,1,0]) {await move(s);await check(s)}
+  for(const s of [9,2,6,1,9]) {await move(s);await page.waitForTimeout(35)}
+  await check(9)
+  await move(6,false);await check(6,false)
+  await move(6);await check(6)
+  await page.evaluate(()=>window.move(9,true,'b'))
+  await check(9)
+  await move(11,false);await check(11,false)
+} finally {await browser?.close();server.closeAllConnections();server.close()}

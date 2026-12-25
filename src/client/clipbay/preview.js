@@ -31,26 +31,59 @@ export function Preview({ root, projectId, project, transport }) {
   const positionSec = transport?.positionSec ?? 0
   const playing = Boolean(transport?.playing)
 
-  /**
-   * Seek the picture, and say so when it will not go.
-   *
-   * A `currentTime` assignment throws while `readyState` is still HAVE_NOTHING,
-   * which is what a file with its `moov` atom after `mdat` looks like before the
-   * browser has all of it. Swallowing that silently is how the picture sat on
-   * frame one for a whole playback while nothing anywhere said why. Three
-   * consecutive failures become a visible line, because a person who cannot see
-   * the picture move needs to know it is the file's layout and not their work.
-   */
+  // A seek before loadedmetadata (readyState HAVE_NOTHING) is dropped or
+  // rejected depending on the container, and the three-failure warning used to
+  // fire before the file could even seek. Hold the target until metadata lands.
+  const latestRef = useRef({ positionSec, playing })
+  latestRef.current = { positionSec, playing }
+  const pendingSeekRef = useRef(null)
+  const lastSeekRef = useRef({ target: -1, at: 0 })
+  const src = previewUrl(root, projectId)
+
+  const clampTarget = (node, seconds) => {
+    const value = Math.max(0, Number(seconds) || 0)
+    const duration = Number(node.duration)
+    return Number.isFinite(duration) && duration > 0.1 ? Math.min(value, duration - 0.05) : value
+  }
+
   const seekTo = useCallback((node, target) => {
+    if (node.readyState < 1) {
+      pendingSeekRef.current = target
+      return false
+    }
+    const next = clampTarget(node, target)
     try {
-      node.currentTime = target
+      node.currentTime = next
+      lastSeekRef.current = { target: next, at: performance.now() }
+      pendingSeekRef.current = null
       failedSeeks.current = 0
       setSeekError('')
+      return true
     } catch {
+      pendingSeekRef.current = next
       failedSeeks.current += 1
       if (failedSeeks.current >= 3) setSeekError('画面读得比声音慢，播放时可能停住；导出完整成片后播放即可。')
+      return false
     }
   }, [])
+
+  const settleSeek = useCallback(() => {
+    const node = videoRef.current
+    if (!node || node.readyState < 1) return
+    const { positionSec: nowPos, playing: nowPlaying } = latestRef.current
+    const target = clampTarget(node, pendingSeekRef.current ?? nowPos)
+    if (pendingSeekRef.current !== null || (!nowPlaying && Math.abs(node.currentTime - target) > 0.03)) {
+      seekTo(node, target)
+    }
+  }, [seekTo])
+
+  useEffect(() => {
+    failedSeeks.current = 0
+    pendingSeekRef.current = null
+    lastSeekRef.current = { target: -1, at: 0 }
+    setSeekError('')
+    setVideoError('')
+  }, [src])
 
   // Follow the audio clock. While playing, a small drift is ignored so the two
   // clocks do not fight; a large one re-seeks. While paused, the picture follows
@@ -64,13 +97,25 @@ export function Preview({ root, projectId, project, transport }) {
   useEffect(() => {
     const node = videoRef.current
     if (!node || !hasVideo) return
-    const target = Math.max(0, positionSec)
-    if (!playing) {
-      if (Math.abs(node.currentTime - target) > 0.03) seekTo(node, target)
+    const target = clampTarget(node, positionSec)
+    if (node.readyState < 1) {
+      pendingSeekRef.current = target
       return
     }
+    if (!playing) {
+      if (Math.abs(node.currentTime - target) > 0.03 || pendingSeekRef.current !== null) seekTo(node, target)
+      return
+    }
+    // Do not stack a second seek on an in-flight one unless it is heading
+    // somewhere else: interrupting decode every frame keeps the picture black.
+    if (node.seeking) {
+      const last = lastSeekRef.current
+      const elapsed = (performance.now() - last.at) / 1000
+      if (Math.abs(last.target - target) < DRIFT_LIMIT_SEC ||
+          Math.abs(last.target + elapsed - target) < DRIFT_LIMIT_SEC) return
+    }
     if (Math.abs(node.currentTime - target) > DRIFT_LIMIT_SEC) seekTo(node, target)
-  }, [positionSec, playing, hasVideo, seekTo])
+  }, [positionSec, playing, hasVideo, seekTo, src])
 
   // Starting the audio transport should also start the picture; pausing should
   // freeze it, otherwise the two drift apart while the person reads the timeline.
@@ -83,7 +128,7 @@ export function Preview({ root, projectId, project, transport }) {
     } else if (typeof node.pause === 'function') {
       node.pause()
     }
-  }, [playing, hasVideo])
+  }, [playing, hasVideo, src])
 
   return h('div', {
     style: {
@@ -98,12 +143,21 @@ export function Preview({ root, projectId, project, transport }) {
   },
     hasVideo
       ? h('video', {
+        key: src,
         ref: videoRef,
-        src: previewUrl(root, projectId),
+        src,
         style: { width: '100%', height: '100%', objectFit: 'contain', background: '#000' },
         muted: true,
         playsInline: true,
         preload: 'auto',
+        onLoadedMetadata: settleSeek,
+        onLoadedData: settleSeek,
+        onCanPlay: settleSeek,
+        onSeeked: () => {
+          const node = videoRef.current
+          if (!node || latestRef.current.playing || node.seeking) return
+          if (Math.abs(node.currentTime - clampTarget(node, latestRef.current.positionSec)) > 0.05) settleSeek()
+        },
         onError: () => setVideoError(t('读不出这个工程的视频，时间轴还能用。')),
       })
       : h('div', { style: { color: C.muted, fontSize: 12, textAlign: 'center', padding: 16 } },
