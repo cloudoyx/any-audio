@@ -35,6 +35,7 @@ import { createPiano } from './piano.js'
 import { auditionProject } from './audition.js'
 import { previewMatches, takeSource } from './preview-state.js'
 import { tr } from '../copy.js'
+import { useComposerCollapse, collapsedRootStyle, ComposerCollapseButton } from '../composer-collapse.js'
 
 const RULER_HEIGHT = 24
 const WAVE_HEIGHT = 56
@@ -230,6 +231,7 @@ export function SingRoll({
   onMentionPayload,
   refreshMaterials,
   onClose,
+  composerCollapse = null,
   embedded = false,
   // 测试或独立页面可以直接注入初始谱，省掉一次请求。
   initialScore = null,
@@ -316,6 +318,8 @@ export function SingRoll({
   const sourceKeyRef = useRef('')
 
   const playback = usePlayback(root, projectId)
+  const ownComposerCollapse = useComposerCollapse(composerCollapse ? false : true)
+  const composer = composerCollapse ?? ownComposerCollapse
 
   const scoreDuration = (editor && Number(editor.durationSec)) || Number(info?.durationSec) || 1
 
@@ -1597,9 +1601,9 @@ export function SingRoll({
   })()
   const editable = info?.editable === true
 
-  const overlayStyle = {
+  const baseOverlayStyle = {
     position: embedded ? 'absolute' : 'fixed',
-    inset: 0,
+    top: 0, left: 0, right: 0, bottom: embedded ? 'var(--aa-composer-inset, 0px)' : 0,
     zIndex: 60,
     display: 'flex',
     flexDirection: 'column',
@@ -1611,6 +1615,9 @@ export function SingRoll({
     minWidth: 0,
     minHeight: 0,
   }
+  const overlayStyle = !embedded && composer.collapsed
+    ? { ...collapsedRootStyle(baseOverlayStyle, composer.bounds, true), zIndex: 61, background: baseOverlayStyle.background }
+    : baseOverlayStyle
 
   if (load.status === 'error') {
     return h('div', { style: overlayStyle },
@@ -1663,7 +1670,11 @@ export function SingRoll({
         onClick: applyChanges,
         disabled: !dirty || applyState.status === 'applying' || (editor?.notes.length ?? 0) === 0,
         title: tr('生成新素材并只替换这个片段，原演唱保留', 'Render a new take and replace only this clip; the original is kept'),
-      }, applyState.status === 'applying' ? tr('应用修改…', 'Applying…') : tr('应用修改', 'Apply changes')) : null),
+      }, applyState.status === 'applying' ? tr('应用修改…', 'Applying…') : tr('应用修改', 'Apply changes')) : null,
+      composer.supported ? h(ComposerCollapseButton, {
+        collapsed: composer.collapsed,
+        onToggle: () => composer.setCollapsed(!composer.collapsed),
+      }) : null),
 
     // 试听与编辑工具
     h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, padding: '6px 10px', borderBottom: `1px solid ${C.border}`, flexWrap: 'wrap' } },

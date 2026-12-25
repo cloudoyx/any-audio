@@ -84,6 +84,7 @@ export function rollPropsFromOpen(context, { onClose } = {}) {
     onMentionPayload: context.onMentionPayload,
     refreshMaterials: context.refreshMaterials,
     onClose,
+    composerCollapse: context.composerCollapse ?? null,
   }
 }
 

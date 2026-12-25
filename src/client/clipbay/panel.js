@@ -29,6 +29,7 @@ import { FxEditor } from './fx-editor.js'
 import { buildMention, appendToDraft } from './mention.js'
 import { CREATION_ENTRIES, ENTRY_ICONS, draftWithEntry, entryText } from './entries.js'
 import { tr } from './copy.js'
+import { useComposerCollapse, collapsedRootStyle, ComposerCollapseButton, COMPOSER_COLLAPSED_ATTR } from './composer-collapse.js'
 import { currentPianoRoll } from './roll-hook.js'
 import { setClipMaterial } from './roll/material-edit.js'
 import { unappliedRollDrafts } from './roll/index.js'
@@ -507,9 +508,13 @@ function useNoInput() {
  * track off the input. Re-measured when the composer changes size (the draft
  * wraps), when the panel changes size, and when the window does.
  */
-function useComposerInset(panel) {
+function useComposerInset(panel, enabled = true) {
   const [inset, setInset] = useState(0)
   useEffect(() => {
+    if (!enabled) {
+      setInset(0)
+      return undefined
+    }
     if (typeof document === 'undefined') return undefined
     const seat = document.querySelector('[data-composer-seat]')
     if (!seat || !panel) return undefined
@@ -542,11 +547,11 @@ function useComposerInset(panel) {
     // renders a loading placeholder first, so on the first commit there is no node
     // yet. With a `useRef` the effect ran once, found `null`, bailed — and never
     // attached when the real panel appeared, so the inset stayed 0 forever.
-  }, [panel])
+  }, [panel, enabled])
   return inset
 }
 
-function ProjectShell({ root, projectId, onBack, inputActions, useInput, settingsEntry = 'none' }) {
+function ProjectShell({ root, projectId, onBack, inputActions, useInput, settingsEntry = 'none', composerCollapse = null }) {
   const { status, error, project, materials, dirty, hasDraft, reload, refreshMaterials, update, undo, redo, save, discard, canUndo, canRedo } = useProject(root, projectId)
   const transport = usePlayback(root, projectId)
   const setTransportProject = transport.setProject
@@ -604,7 +609,9 @@ function ProjectShell({ root, projectId, onBack, inputActions, useInput, setting
   // "reserve the part of it that actually overlaps". A callback ref, because the
   // loading placeholder renders before the panel does.
   const [panelNode, setPanelNode] = useState(null)
-  const composerInset = useComposerInset(panelNode)
+  const ownComposerCollapse = useComposerCollapse(composerCollapse ? false : true)
+  const composer = composerCollapse ?? ownComposerCollapse
+  const composerInset = useComposerInset(panelNode, !composer.collapsed)
   // A floating surface has no shell ancestor to inherit from, so it names the
   // shell background explicitly (2026-11-10).
   const surface = useSurface()
@@ -974,7 +981,8 @@ function ProjectShell({ root, projectId, onBack, inputActions, useInput, setting
   return h('div', {
     ref: setPanelNode,
     'data-conversation-composer-overlay': '',
-    style: {
+    ...(composer.collapsed ? { [COMPOSER_COLLAPSED_ATTR]: 'true' } : {}),
+    style: collapsedRootStyle({
       ...S.workbench,
       height: '100%',
       minHeight: 300,
@@ -982,12 +990,13 @@ function ProjectShell({ root, projectId, onBack, inputActions, useInput, setting
       // Only the overlapping part of the composer: 0 when the host already ends
       // the view above it (measured 675px view → 9 rows, was 8).
       paddingBottom: composerInset,
+      '--aa-composer-inset': composer.collapsed ? '0px' : composerInset + 'px',
       // The guide is a drawer over the clip bay, not over the whole window: it
       // explains the surface the person is looking at, so it must not cover the
       // session list or the right sidebar. `position: relative` is what gives it
       // this box to fill (2026-11-10).
       position: 'relative',
-    },
+    }, composer.bounds, composer.collapsed),
   },
     // The title row, and only the title row: 返回 · 工程名 · 保存 · 撤销重做 ·
     // 添加到对话 · 导出 (方案 §3). Everything that used to share this row — the
@@ -1081,6 +1090,10 @@ function ProjectShell({ root, projectId, onBack, inputActions, useInput, setting
             )
             : null,
         ),
+      composer.supported ? h(ComposerCollapseButton, {
+        collapsed: composer.collapsed,
+        onToggle: () => composer.setCollapsed(!composer.collapsed),
+      }) : null,
       h(Btn, { onClick: () => setHelpOpen(true), title: tr('剪辑台使用说明', 'Clip bay guide') }, t('帮助')),
       // 只有宿主声明了独立设置页才出现。开新标签页是必须的：设置页没有回剪辑台
       // 的入口，当前页跳过去就等于回不来了（2026-12-02）。
@@ -1343,7 +1356,7 @@ function ProjectShell({ root, projectId, onBack, inputActions, useInput, setting
     // this is only the slot it draws into.
     rollState?.roll?.Render
       ? h(rollState.roll.Render, {
-        context: rollState.context,
+        context: { ...rollState.context, composerCollapse: composer },
         onClose: () => { setRollState(null); setRollMention(null) },
       })
       : null,
@@ -1473,7 +1486,17 @@ function HelpDrawer({ open, onClose, surface }) {
   )
 }
 
-export function ClipBayPanel({ useWorkspaces, sessionId, inputActions, useInput, locale }) {
+export function ClipBayPanel({ useWorkspaces, sessionId, inputActions, useInput, locale, standalone = false }) {
+  const composerCollapse = useComposerCollapse(!standalone)
+  useEffect(() => {
+    if (!composerCollapse.collapsed) return undefined
+    const closeOnTabSwitch = (event) => {
+      const tab = event.target?.closest?.('[role="tab"]')
+      if (tab && tab.getAttribute('aria-selected') !== 'true') composerCollapse.setCollapsed(false)
+    }
+    document.addEventListener('click', closeOnTabSwitch, true)
+    return () => document.removeEventListener('click', closeOnTabSwitch, true)
+  }, [composerCollapse.collapsed, composerCollapse.setCollapsed])
   const snapshot = useWorkspaces ? useWorkspaces((value) => value) : undefined
   const workspace = workspaceForSession(snapshot?.items, sessionId)
   const [opened, setOpened] = useState(null)
@@ -1614,9 +1637,10 @@ export function ClipBayPanel({ useWorkspaces, sessionId, inputActions, useInput,
     return h(ProjectShell, {
       root: workspace.path,
       projectId: opened.id,
-      onBack: () => setOpened(null),
+      onBack: () => { composerCollapse.setCollapsed(false); setOpened(null) },
       inputActions,
       useInput,
+      composerCollapse,
       // The host capability is read once, by the panel; the shell draws the
       // button that uses it. Passing it down keeps one fetch for both.
       settingsEntry,

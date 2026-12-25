@@ -80,7 +80,7 @@ test('the panel opts into the host composer overlay', () => {
   // magic calc() number.
   assert.match(panel, /'data-conversation-composer-overlay': ''/, 'the panel carries the overlay attribute')
   const at = panel.indexOf("'data-conversation-composer-overlay'")
-  const root = panel.slice(Math.max(0, at - 200), at + 400)
+  const root = panel.slice(Math.max(0, at - 200), at + 600)
   assert.match(root, /height: '100%'/, 'and fills the view area the host then gives it')
   assert.match(root, /paddingBottom: composerInset/, 'while reserving the composer band itself')
 })
@@ -116,8 +116,8 @@ test('the panel reserves only the part of the composer that really overlaps', ()
   // the listeners (measured: the composer overlapped by 84px and the inset stayed 0).
   assert.match(panel, /const \[panelNode, setPanelNode\] = useState\(null\)/, 'it needs a handle on itself to measure')
   assert.match(panel, /ref: setPanelNode,/, 'and the handle is attached to the root')
-  assert.match(panel, /function useComposerInset\(panel\)/, 'the effect takes the node, so it re-runs when the node appears')
-  assert.match(panel, /\}, \[panel\]\)/, 'and depends on that node')
+  assert.match(panel, /function useComposerInset\(panel(?:, enabled = true)?\)/, 'the effect takes the node, so it re-runs when the node appears')
+  assert.match(panel, /\}, \[panel, enabled\]\)/, 'and depends on that node')
 })
 
 test('icon and label sit on one centred line in the tool rows', () => {

@@ -26,5 +26,6 @@ createRoot(host).render(
     useWorkspaces,
     sessionId,
     locale: navigator.language,
+    standalone: true,
   }),
 );
