@@ -375,7 +375,9 @@ if (!chromium || !chromePath || !ffmpegOk) {
       await page.waitForFunction((s) => {
         const v = document.querySelector('video')
         return v && !v.seeking && v.readyState >= 2 && v.currentTime >= s - 0.15 && v.currentTime < s + 1.5
-      }, sec, { timeout: 5000 })
+      }, sec, { timeout: 5000 }).catch(async error => {
+        throw new Error('Target ' + sec + ': ' + JSON.stringify(await sample()) + ' ' + error.message)
+      })
       const first = await sample()
       await page.waitForTimeout(320)
       const last = await sample()

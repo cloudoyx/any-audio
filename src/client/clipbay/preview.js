@@ -38,7 +38,51 @@ export function Preview({ root, projectId, project, transport }) {
   latestRef.current = { positionSec, playing }
   const pendingSeekRef = useRef(null)
   const lastSeekRef = useRef({ target: -1, at: 0 })
-  const src = previewUrl(root, projectId)
+  const url = previewUrl(root, projectId)
+  // Desktop webviews can return the first frame on every media seek even
+  // when the same URL supports ranges in a standalone browser. Give the
+  // decoder local random access. Keep direct streaming for large movies.
+  const [source, setSource] = useState(null)
+  const src = typeof document === 'undefined' ? url : source?.url === url ? source.src : null
+  useEffect(() => {
+    if (!hasVideo || typeof document === 'undefined') return
+    const abort = new AbortController()
+    const limit = 96 * 1024 * 1024
+    let local
+    async function load() {
+      try {
+        const response = await fetch(url, { signal: abort.signal })
+        if (!response.ok || Number(response.headers.get('content-length')) > limit || !response.body) {
+          await response.body?.cancel()
+          throw new Error('Use native media streaming')
+        }
+        const reader = response.body.getReader()
+        const chunks = []
+        let bytes = 0
+        while (true) {
+          const { done, value } = await reader.read()
+          if (done) break
+          bytes += value.byteLength
+          if (bytes > limit) {
+            await reader.cancel()
+            throw new Error('Use native media streaming')
+          }
+          chunks.push(value)
+        }
+        if (abort.signal.aborted) return
+        local = URL.createObjectURL(new Blob(chunks, { type: response.headers.get('content-type') || 'video/mp4' }))
+        setSource({ url, src: local })
+      } catch {
+        if (!abort.signal.aborted) setSource({ url, src: url })
+      }
+    }
+    load()
+    return () => {
+      abort.abort()
+      if (local) URL.revokeObjectURL(local)
+      setSource(null)
+    }
+  }, [url, hasVideo])
 
   const clampTarget = (node, seconds) => {
     const value = Math.max(0, Number(seconds) || 0)
@@ -142,7 +186,7 @@ export function Preview({ root, projectId, project, transport }) {
     },
   },
     hasVideo
-      ? h('video', {
+      ? !src ? null : h('video', {
         key: src,
         ref: videoRef,
         src,
@@ -158,7 +202,10 @@ export function Preview({ root, projectId, project, transport }) {
           if (!node || latestRef.current.playing || node.seeking) return
           if (Math.abs(node.currentTime - clampTarget(node, latestRef.current.positionSec)) > 0.05) settleSeek()
         },
-        onError: () => setVideoError(t('读不出这个工程的视频，时间轴还能用。')),
+        onError: () => {
+          if (src !== url) setSource({ url, src: url })
+          else setVideoError(t('读不出这个工程的视频，时间轴还能用。'))
+        },
       })
       : h('div', { style: { color: C.muted, fontSize: 12, textAlign: 'center', padding: 16 } },
         t('这个工程只有音频，没有画面。'),

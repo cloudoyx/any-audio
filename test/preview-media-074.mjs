@@ -5,8 +5,10 @@ import { build } from 'esbuild'
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
+import { readFileSync } from 'node:fs'
 const { chromium } = createRequire(import.meta.url)('playwright-core')
-const data = execFileSync('ffmpeg', ['-loglevel','error',...['red','lime','blue'].flatMap(c=>['-f','lavfi','-i','color='+c+':size=320x180:rate=24:duration=4']),'-filter_complex','[0:v][1:v][2:v]concat=n=3:v=1:a=0','-c:v','libvpx','-g','96','-f','webm','pipe:1'])
+const file = process.env.PREVIEW_MP4
+const data = file ? readFileSync(file) : execFileSync('ffmpeg', ['-loglevel','error',...['red','lime','blue'].flatMap(c=>['-f','lavfi','-i','color='+c+':size=320x180:rate=24:duration=4']),'-filter_complex','[0:v][1:v][2:v]concat=n=3:v=1:a=0','-c:v','libvpx','-g','96','-f','webm','pipe:1'])
 const bundle = await build({
   stdin:{resolveDir:process.env.PREVIEW_ROOT || process.cwd(),contents:`
     import React from 'react'
@@ -26,10 +28,18 @@ const bundle = await build({
 })
 const server=createServer((req,res)=>{
   if(!req.url.includes('/clipbay/video')) return res.end('<div id="app"></div>')
+  const mime=file?'video/mp4':'video/webm'
+  // Default to a sequential host response. The MP4 decoder suite separately
+  // covers a normal range-capable server.
+  if(process.env.NO_RANGE !== '0') {
+    res.writeHead(200,{'Content-Type':mime,'Cache-Control':'no-store'})
+    res.write(data.subarray(0,1024))
+    return setTimeout(()=>res.end(data.subarray(1024)),160)
+  }
   const [,a,b]=/bytes=(\d+)-(\d*)/.exec(req.headers.range||'')||[]
   const lo=Number(a||0),hi=Number(b||data.length-1)
   setTimeout(()=>{
-    res.writeHead(a?206:200,{'Content-Type':'video/webm','Accept-Ranges':'bytes','Content-Length':hi-lo+1,...(a?{'Content-Range':'bytes '+lo+'-'+hi+'/'+data.length}:{})})
+    res.writeHead(a?206:200,{'Content-Type':mime,'Accept-Ranges':'bytes','Content-Length':hi-lo+1,...(a?{'Content-Range':'bytes '+lo+'-'+hi+'/'+data.length}:{})})
     res.end(data.subarray(lo,hi+1))
   },160)
 })
@@ -57,10 +67,14 @@ try {
     await page.waitForTimeout(330)
     const last=await sample()
     console.log(sec,playing,first,last)
-    assert.ok(last[1+Math.floor(sec/4)]>190)
+    if(file) assert.ok(last.slice(1,4).some(v=>v>12) || sec===0)
+    else assert.ok(last[1+Math.floor(sec/4)]>190)
     assert.ok(playing?last[0]-first[0]>.12:Math.abs(last[0]-sec)<.1)
   }
   await check(5,false)
+  if (process.env.NO_RANGE !== '0' && data.length <= 96 * 1024 * 1024) {
+    assert.ok(await page.evaluate(()=>document.querySelector('video').currentSrc.startsWith('blob:')))
+  }
   await move(5); await check(5)
   for(const s of [9,1,0]) {await move(s);await check(s)}
   for(const s of [9,2,6,1,9]) {await move(s);await page.waitForTimeout(35)}
@@ -70,4 +84,5 @@ try {
   await page.evaluate(()=>window.move(9,true,'b'))
   await check(9)
   await move(11,false);await check(11,false)
+  if(file) for(const s of [14.1,7.9,65,100,25]) {await move(s);await check(s)}
 } finally {await browser?.close();server.closeAllConnections();server.close()}
