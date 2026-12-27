@@ -9,6 +9,7 @@ import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { registerAnyAudioRoutes } from '../src/host/routes.js'
+import { registeredWorkspaceRoots } from '../src/host/clipbay-routes.js'
 import { createProject, readMaterialIndex, readProject, writeMaterialIndex } from '../src/project/store.js'
 import { materialsDir, projectDir, videoDir } from '../src/project/paths.js'
 import { encodeWav } from '../src/audio/wav.js'
@@ -29,7 +30,17 @@ function assert(condition, message) {
 
 // A registered workspace is the only thing the routes will serve from, so the
 // stub registry *is* the security boundary under test.
-const registry = { list: () => [{ path: workspaceRoot, title: 'scratch' }] }
+let registryEntries = [{ path: workspaceRoot, title: 'scratch' }]
+const registry = {
+  list: () => registryEntries,
+  environments: {
+    mainDirectory: (id) => {
+      if (id === 'env-main') return workspaceRoot
+      if (id === 'env-other') return otherWorkspace
+      throw new Error(`unknown environment: ${id}`)
+    },
+  },
+}
 let handler
 const webServer = { register: (route) => { handler = route.handler; return () => {} } }
 const ctx = {
@@ -268,6 +279,51 @@ server.listen(0, '127.0.0.1', async () => {
     assert(response.status === 403, `expected 403, got ${response.status}`)
     const body = await response.json()
     assert(/not a registered workspace/.test(body.error), `unexpected error: ${body.error}`)
+  })
+
+  await step('environment-backed workspaces resolve their main directory and skip broken entries', async () => {
+    const previous = registryEntries
+    try {
+      registryEntries = [
+        { defaultEnvironmentId: 'env-missing' },
+        { defaultEnvironmentId: 'env-main' },
+        { path: otherWorkspace },
+        { defaultEnvironmentId: 'env-main' },
+      ]
+      const ctx = { get: (id) => (id === 'workspaceRegistry' ? registry : undefined) }
+      const roots = registeredWorkspaceRoots(ctx)
+      assert(roots.length === 2, `expected two deduplicated roots, got ${JSON.stringify(roots)}`)
+      assert(roots.includes(workspaceRoot) && roots.includes(otherWorkspace), `wrong roots: ${JSON.stringify(roots)}`)
+
+      const response = await fetch(query(`/clipbay/projects?root=${rootParam}`), { headers: client })
+      assert(response.status === 200, `expected 200 for environment-backed root, got ${response.status}`)
+      await response.arrayBuffer()
+
+      registryEntries = [{ defaultEnvironmentId: 'env-missing' }]
+      const broken = await fetch(query(`/clipbay/projects?root=${rootParam}`), { headers: client })
+      assert(broken.status === 403, `expected 403 when every environment is broken, got ${broken.status}`)
+      await broken.arrayBuffer()
+    } finally {
+      registryEntries = previous
+    }
+  })
+
+  await step('Windows workspace root comparison ignores drive-letter case', async () => {
+    if (process.platform !== 'win32') return
+    const previous = registryEntries
+    try {
+      registryEntries = [{ defaultEnvironmentId: 'env-main' }]
+      const flipped = workspaceRoot.replace(/^[a-z]/i, (letter) => (letter === letter.toLowerCase() ? letter.toUpperCase() : letter.toLowerCase()))
+      assert(flipped !== workspaceRoot, 'expected a different root spelling')
+      const response = await fetch(
+        query(`/clipbay/projects?root=${encodeURIComponent(flipped)}`),
+        { headers: client },
+      )
+      assert(response.status === 200, `expected 200 for flipped root case, got ${response.status}`)
+      await response.arrayBuffer()
+    } finally {
+      registryEntries = previous
+    }
   })
 
   await step('a missing root parameter is a 400', async () => {

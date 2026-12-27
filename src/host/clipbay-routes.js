@@ -66,6 +66,24 @@ function contentTypeOf(path) {
   return (match && CONTENT_TYPES.get(match[0].toLowerCase())) || 'application/octet-stream'
 }
 
+function workspaceEntryPath(service, entry) {
+  if (typeof entry?.path === 'string' && entry.path.trim()) return entry.path.trim()
+  const environmentId = entry?.defaultEnvironmentId
+  const environments = service?.environments
+  if (!environmentId || typeof environments?.mainDirectory !== 'function') return null
+  try {
+    const directory = environments.mainDirectory(environmentId)
+    return typeof directory === 'string' && directory.trim() ? directory.trim() : null
+  } catch {
+    return null
+  }
+}
+
+function comparableWorkspacePath(path) {
+  const resolved = resolve(path)
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved
+}
+
 /** Every workspace DSH has registered, as absolute paths. */
 export function registeredWorkspaceRoots(ctx) {
   for (const key of WORKSPACE_SERVICE_KEYS) {
@@ -79,9 +97,18 @@ export function registeredWorkspaceRoots(ctx) {
     try {
       const list = service.list()
       if (!Array.isArray(list)) continue
-      return list.flatMap((entry) =>
-        typeof entry?.path === 'string' && entry.path.trim() ? [resolve(entry.path.trim())] : [],
-      )
+      const roots = []
+      const seen = new Set()
+      for (const entry of list) {
+        const path = workspaceEntryPath(service, entry)
+        if (!path) continue
+        const root = resolve(path)
+        const key = comparableWorkspacePath(root)
+        if (seen.has(key)) continue
+        seen.add(key)
+        roots.push(root)
+      }
+      return roots
     } catch {
       // a broken registry must not turn every clip bay request into a 500
     }
@@ -104,7 +131,10 @@ function workspaceRootOf(ctx, url) {
   if (allowed.length === 0) {
     throw new RouteError(403, 'no DSH workspace is registered, so no project folder can be served')
   }
-  if (!allowed.includes(wanted)) throw new RouteError(403, `root is not a registered workspace: ${raw}`)
+  const wantedKey = comparableWorkspacePath(wanted)
+  if (!allowed.some((root) => comparableWorkspacePath(root) === wantedKey)) {
+    throw new RouteError(403, `root is not a registered workspace: ${raw}`)
+  }
   return wanted
 }
 
