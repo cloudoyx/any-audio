@@ -15,6 +15,7 @@ export function serializeProject(project) {
     schemaVersion: project.schemaVersion,
     id: project.id,
     name: project.name,
+    ...(project.musicGrid ? { musicGrid: { ...project.musicGrid } } : {}),
     sampleRate: project.sampleRate,
     durationSec: project.durationSec,
     normalizeGainDb: project.normalizeGainDb,

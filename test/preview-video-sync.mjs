@@ -178,6 +178,21 @@ await test('normal playback ignores small drift and re-seeks only large drift', 
   assert.equal(v.calls.play, 1, 'play is still started once per transport play')
 })
 
+await test('slow seek gets time to present frames without swallowing later jumps', async () => {
+  const h = createHarness()
+  const { update } = h.mount({ positionSec: 9, playing: true })
+  const v = h.node
+  v.readyState = 4
+  v.props.onLoadedMetadata()
+  await new Promise(resolve => setTimeout(resolve, 250))
+  v.seeking = false
+  v.props.onSeeked()
+  update({ positionSec: 9.26 })
+  assert.equal(v.writes.at(-1), 9, 'do not restart the same slow decode')
+  update({ positionSec: 40 })
+  assert.equal(v.writes.at(-1), 40)
+})
+
 await test('rapid seeks during playback interrupt only when the target really moves', async () => {
   const h = createHarness()
   const { update } = h.mount({ positionSec: 10, playing: true })

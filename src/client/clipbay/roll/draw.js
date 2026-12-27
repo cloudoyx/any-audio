@@ -130,7 +130,7 @@ function drawPlayhead(ctx, layout, color, { withHandle = false } = {}) {
 /**
  * 画钢琴网格。`gridStepSec` 是主网格间隔；`phrases` 是显示用分句（停顿处淡色）。
  */
-export function drawRoll(ctx, { layout, editor, selection, selectionIds, marquee, hover, playheadSec, loop, colors = DARK, gridStepSec = 1, window: clipWindow, phrases = [] }) {
+export function drawRoll(ctx, { layout, editor, selection, selectionIds, marquee, hover, playheadSec, loop, colors = DARK, beats = [], display, origin = 0, gridStepSec = 1, window: clipWindow, phrases = [] }) {
   const selectedIds = selectionIds instanceof Set ? selectionIds : selection ? new Set([selection]) : new Set()
   const c = colors
   const view = viewOf(layout)
@@ -162,17 +162,26 @@ export function drawRoll(ctx, { layout, editor, selection, selectionIds, marquee
     shadeRange(ctx, layout, c, phrases[index].end, phrases[index + 1].start, c.rest)
   }
 
-  // 时间网格：只画这一屏里的刻度。
-  const step = Math.max(0.1, Number(gridStepSec) || 1)
-  for (let sec = firstTick(view.from, step); sec <= view.to + 1e-6; sec += step) {
-    const x = layout.xOf(sec)
-    const beats = sec / (step * 5)
-    const beam = Math.abs(beats - Math.round(beats)) < 1e-6
-    ctx.strokeStyle = beam ? c.majorLine : c.gridLine
-    ctx.beginPath()
-    ctx.moveTo(x, 0)
-    ctx.lineTo(x, layout.height)
-    ctx.stroke()
+  if (display === 'bars' || display === 'both') {
+    for (const mark of beats) {
+      const x = Math.round(layout.xOf(mark.sec))
+      ctx.fillStyle = mark.kind === 'bar' ? c.rulerText : mark.kind === 'beat' ? c.majorLine : c.gridLine
+      ctx.fillRect(x, 0, 1, layout.height)
+    }
+  } else {
+    // 时间网格：只画这一屏里的刻度。
+    const step = Math.max(0.1, Number(gridStepSec) || 1)
+    const shift = display ? origin : 0
+    for (let sec = firstTick(view.from + shift, step) - shift; sec <= view.to + 1e-6; sec += step) {
+      const x = layout.xOf(sec)
+      const beats = (sec + shift) / (step * 5)
+      const beam = Math.abs(beats - Math.round(beats)) < 1e-6
+      ctx.strokeStyle = beam ? c.majorLine : c.gridLine
+      ctx.beginPath()
+      ctx.moveTo(x, 0)
+      ctx.lineTo(x, layout.height)
+      ctx.stroke()
+    }
   }
 
   if (loop) {
@@ -233,7 +242,7 @@ export function drawRoll(ctx, { layout, editor, selection, selectionIds, marquee
 }
 
 /** 标尺：秒刻度、循环选区、播放线。 */
-export function drawRuler(ctx, { layout, colors = DARK, gridStepSec = 1, loop, playheadSec }) {
+export function drawRuler(ctx, { layout, colors = DARK, beats = [], display, origin = 0, gridStepSec = 1, loop, playheadSec }) {
   const c = colors
   const view = viewOf(layout)
   ctx.clearRect(0, 0, layout.width, layout.height)
@@ -255,16 +264,33 @@ export function drawRuler(ctx, { layout, colors = DARK, gridStepSec = 1, loop, p
   ctx.fillStyle = c.rulerText
   ctx.font = '10px "Segoe UI","Microsoft YaHei",sans-serif'
   ctx.textBaseline = 'middle'
-  for (let sec = firstTick(view.from, step); sec <= view.to + 1e-6; sec += step) {
-    const x = layout.xOf(sec)
-    ctx.strokeStyle = c.majorLine
-    ctx.beginPath()
-    ctx.moveTo(x, layout.height - 5)
-    ctx.lineTo(x, layout.height)
-    ctx.stroke()
-    if (layout.width - x > 30) ctx.fillText(formatSeconds(sec), x + 4, layout.height / 2 - 1)
+  for (const mark of beats) {
+    const x = Math.round(layout.xOf(mark.sec))
+    ctx.fillStyle = mark.kind === 'bar' ? c.rulerText : c.majorLine
+    ctx.fillRect(x, 0, 1, display === 'both' ? 16 : layout.height)
+    ctx.fillStyle = mark.kind === 'bar' ? c.playhead : c.rulerText
+    if (mark.label) ctx.fillText(mark.label, x + 4, display === 'both' ? 9 : layout.height / 2)
+  }
+  ctx.fillStyle = c.rulerText
+  const shift = display ? origin : 0
+  if (display !== 'bars') {
+    for (let sec = firstTick(view.from + shift, step) - shift; sec <= view.to + 1e-6; sec += step) {
+      const x = layout.xOf(sec)
+      ctx.strokeStyle = c.majorLine
+      ctx.beginPath()
+      ctx.moveTo(x, layout.height - 5)
+      ctx.lineTo(x, layout.height)
+      ctx.stroke()
+      if (layout.width - x > 30) ctx.fillText(projectTimeLabel(sec + shift), x + 4, display === 'both' ? 27 : layout.height / 2 - 1)
+    }
   }
   drawPlayhead(ctx, { ...layout, playheadSec }, c.playhead, { withHandle: true })
+}
+
+// A trimmed clip can have source material before project zero. Keep that
+// lead-in distinct instead of labelling every pre-roll tick 0:00.
+function projectTimeLabel(seconds) {
+  return seconds < -1e-6 ? '−' + formatSeconds(-seconds) : formatSeconds(seconds)
 }
 
 /** 素材波形：素材时间与原谱同一条轴，播放线和循环与网格共用同一窗口。 */

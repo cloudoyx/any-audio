@@ -20,6 +20,8 @@ import { useProject } from './state.js'
 import { usePlayback } from './audio.js'
 import { useDraftAutosave } from './saving.js'
 import { useExport, availableFormats, describeJob } from './exporter.js'
+import { GridControls, useMonitorSettings } from './grid-controls.js'
+import { clickMonitor } from './metronome.js'
 import { Timeline, clockLabel, TRACK_HEIGHT, TRACK_HEIGHT_COMPACT } from './timeline.js'
 import { contentEndSec } from './serialize.js'
 import { MaterialBin } from './material-bin.js'
@@ -553,7 +555,18 @@ function useComposerInset(panel, enabled = true) {
 
 function ProjectShell({ root, projectId, onBack, inputActions, useInput, settingsEntry = 'none', composerCollapse = null }) {
   const { status, error, project, materials, dirty, hasDraft, reload, refreshMaterials, update, undo, redo, save, discard, canUndo, canRedo } = useProject(root, projectId)
-  const transport = usePlayback(root, projectId)
+  const musicSettings = useMonitorSettings()
+  const [clicks] = useState(clickMonitor)
+  const transport = usePlayback(root, projectId, clicks)
+  const grid = project?.musicGrid
+  const { enabled, volume } = musicSettings.monitor
+  useEffect(() => clicks.configure(grid, enabled, volume), [grid, enabled, volume, clicks])
+  const setGrid = useCallback(value => {
+    update(draft => {
+      if (value) draft.musicGrid = value
+      else delete draft.musicGrid
+    }, tr('调整节拍网格', 'Adjust beat grid'))
+  }, [update])
   const setTransportProject = transport.setProject
   const [selection, setSelection] = useState(null)
   const [range, setRange] = useState(null)
@@ -1150,6 +1163,7 @@ function ProjectShell({ root, projectId, onBack, inputActions, useInput, setting
         `${clockLabel(transport?.positionSec ?? 0)} / ${clockLabel(contentEnd)}`),
       h('span', { style: { width: 1, height: 18, background: C.border, margin: '0 2px' } }),
       h(ZoomControls, { setScale, fitAll }),
+      h(GridControls, { grid, onChange: setGrid, settings: musicSettings, position: transport.positionSec ?? 0 }),
       h('span', { style: { flex: 1 } }),
       h(Btn, {
         onClick: () => setDensity(density === 'compact' ? 'standard' : 'compact'),
@@ -1356,7 +1370,7 @@ function ProjectShell({ root, projectId, onBack, inputActions, useInput, setting
     // this is only the slot it draws into.
     rollState?.roll?.Render
       ? h(rollState.roll.Render, {
-        context: { ...rollState.context, composerCollapse: composer },
+        context: { ...rollState.context, musicSettings, setGrid, grid, composerCollapse: composer },
         onClose: () => { setRollState(null); setRollMention(null) },
       })
       : null,
@@ -1401,9 +1415,9 @@ function ProjectShell({ root, projectId, onBack, inputActions, useInput, setting
  */
 function HelpDrawer({ open, onClose, surface }) {
   if (!open) return null
-  const section = (title, children) => h('section', { style: { marginBottom: 16 } },
+  const section = (title, ...children) => h('section', { style: { marginBottom: 16 } },
     h('div', { style: { fontWeight: 600, fontSize: 13, marginBottom: 5 } }, title),
-    children,
+    ...children,
   )
   const p = (text) => h('p', { style: { margin: '0 0 5px', fontSize: 12, lineHeight: 1.6 } }, text)
   const item = (text) => h('li', { style: { fontSize: 12, lineHeight: 1.6 } }, text)
@@ -1437,6 +1451,12 @@ function HelpDrawer({ open, onClose, surface }) {
           item(t('不点保存就离开，会弹窗提醒；选「放弃」就回到上次保存的版本。')),
           item(t('「导出成品」用的是当前状态，不是上次保存的版本。')),
         ),
+      ),
+      section(tr('按小节编辑', 'Edit by bar'),
+        p(tr('打开「节拍网格」，设置四分音符 BPM 和拍号。把播放头放在第一小节的强拍上，点「取播放头位置」。有弱起时，前一小节记作 0。',
+          'Open Beat grid and set quarter-note BPM and meter. Put the playhead on the first downbeat and choose Use playhead. A pickup is in bar 0.')),
+        p(tr('小节和拍从 1 开始。打开吸附，片段和音符拖动时会对齐网格。改速度只移动网格，节拍器仅供试听。保存后，模型也能按小节定位。',
+          'Bars and beats start at 1. Snap aligns clips and notes as you drag. Tempo changes only move the grid. Clicks are for monitoring only. Save to let the agent use bar positions.')),
       ),
       section(t('片段怎么调'),
         h('ul', { style: { margin: 0, paddingLeft: 18 } },

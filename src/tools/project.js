@@ -14,6 +14,7 @@
  * Agent writes appends a `by:"agent"` history entry, which is what lets the user
  * see what changed and is why the clip bay refuses to undo those edits.
  */
+import { DEFAULT_GRID, METERS, DIVISIONS, validGrid, atBar, barPosition } from '../project/music-grid.js'
 import { readFile, stat } from 'node:fs/promises'
 import { isAbsolute, resolve } from 'node:path'
 import { contentEndSec, LIMITS, TRACK_CATEGORIES, MATERIAL_KINDS, validateFxChain } from '../project/schema.js'
@@ -95,6 +96,7 @@ async function projectSummary(workspaceRoot, project) {
     ...(draft ? { draft: true } : {}),
     folder: relativeToWorkspace(workspaceRoot, projectDir(workspaceRoot, project.id)),
     masterFaderDb: project.masterFaderDb,
+    ...(project.musicGrid ? { musicGrid: project.musicGrid } : {}),
     ...(project.masterFx?.length ? { masterFx: project.masterFx } : {}),
     tracks: project.tracks.map((track) => ({
       id: track.id,
@@ -107,6 +109,7 @@ async function projectSummary(workspaceRoot, project) {
         material: item.material,
         label: item.label,
         startSec: item.startSec,
+        ...(project.musicGrid ? { startBar: barPosition(project.musicGrid, item.startSec, true) } : {}),
         inSec: item.inSec,
         outSec: item.outSec,
         gainDb: item.gainDb,
@@ -150,9 +153,20 @@ async function projectSummary(workspaceRoot, project) {
  * the renderer on the first export and frozen (spec §10.2), so letting it be set
  * by hand would break "measured once, then fixed".
  */
+function gridSettings(value, current = DEFAULT_GRID) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('musicGrid needs an object')
+  const next = { ...current, ...value }
+  if (!validGrid(next)) throw new Error('Invalid musicGrid. Check quarter BPM (20–400), meter, offsetSec (0–900), display, division and snap.')
+  return next
+}
+
 function applyUpdate(project, { target, trackId, clipId, field, value }) {
   if (target === 'project') {
     switch (field) {
+      case 'musicGrid':
+        if (value === null) delete project.musicGrid
+        else project.musicGrid = gridSettings(value, project.musicGrid)
+        return '更新工程节拍网格'
       case 'name': project.name = String(value).trim().slice(0, 80); return `重命名工程「${project.name}」`
       case 'masterFaderDb': project.masterFaderDb = Number(value); return `调整总线音量 ${project.masterFaderDb} dB`
       case 'masterFx': {
@@ -164,7 +178,7 @@ function applyUpdate(project, { target, trackId, clipId, field, value }) {
           'project field "normalizeGainDb" is measured by the renderer, not set: it is fixed the first time the project is exported (spec §10.2), '
           + 'so a manual value would be overwritten anyway. Adjust the mix with masterFaderDb or a clip gainDb instead.',
         )
-      default: throw new Error(`unknown project field "${field}"; use name, masterFaderDb or masterFx`)
+      default: throw new Error(`unknown project field "${field}"; use name, masterFaderDb or masterFx, musicGrid`)
     }
   }
 
@@ -257,6 +271,7 @@ function applyUpdate(project, { target, trackId, clipId, field, value }) {
   }
 
   switch (field) {
+    case 'startBar': clip.startSec = atBar(project.musicGrid, value); break
     case 'startSec': clip.startSec = Number(value); break
     case 'inSec': clip.inSec = Number(value); break
     case 'outSec': clip.outSec = Number(value); break
@@ -283,6 +298,7 @@ function describeChain(chain) {
 
 async function runCreate(workspaceRoot, args) {
   const project = await createProject(workspaceRoot, {
+    ...(args.musicGrid !== undefined ? { musicGrid: gridSettings(args.musicGrid) } : {}),
     name: args.name,
     sampleRate: Number(args.sampleRate) || 48000,
     by: 'agent',
@@ -299,6 +315,9 @@ async function runCreate(workspaceRoot, args) {
 
 async function runAddMaterial(workspaceRoot, args, exec) {
   const project = await readProject(workspaceRoot, args.projectId)
+  if (args.startBar != null && args.startSec != null) throw new Error('Use either startSec or startBar')
+  const startSec = args.startBar == null ? args.startSec : atBar(project.musicGrid, args.startBar)
+  if (startSec > LIMITS.durationSec) throw new Error('Clip starts beyond the project limit')
   const sourcePath = isAbsolute(args.sourcePath) ? args.sourcePath : resolve(workspaceRoot, String(args.sourcePath ?? ''))
   if (!args.sourcePath) throw new Error('sourcePath is required')
 
@@ -355,7 +374,7 @@ async function runAddMaterial(workspaceRoot, args, exec) {
       || (material.kind === 'video-audio' ? 'video-audio' : kind === 'tts' ? 'tts' : kind === 'music' ? 'music' : 'other')
     const track = ensureTrack(reloaded, { name: trackName, category })
     clip = placeClip(track, material, {
-      startSec: args.startSec,
+      startSec,
       inSec: args.inSec,
       outSec: args.outSec,
       gainDb: args.gainDb,
@@ -508,6 +527,22 @@ export const projectToolDefinition = finalizeTool({
       },
       trackName: { type: 'string', description: 'add_material: the track to place this clip on; created when it does not exist. Omit to only register the material.' },
       category: { type: 'string', enum: TRACK_CATEGORIES, description: 'add_material: the track category when the track is created.' },
+      musicGrid: {
+        type: 'object', additionalProperties: false,
+        description: 'create: fixed project grid only. BPM counts quarters. offsetSec is bar 1 beat 1. Never retimes audio.',
+        properties: {
+          bpm: { type: 'number' },
+          meter: { type: 'string', enum: METERS },
+          offsetSec: { type: 'number' },
+          division: { type: 'string', enum: DIVISIONS },
+          snap: { type: 'boolean' }, display: { type: 'string', enum: ['time','bars','both'] },
+        },
+      },
+      startBar: {
+        type: 'object', required: ['bar'], additionalProperties: false,
+        description: 'add_material: instead of startSec on a configured project. Bar 1 starts at offsetSec. Bar 0 is the preceding pickup. Beat starts at 1 and may be fractional. Beat uses the meter denominator.',
+        properties: { bar: { type: 'integer' }, beat: { type: 'number' } },
+      },
       startSec: { type: 'number', description: 'add_material: where the clip starts on the timeline, default 0.' },
       inSec: { type: 'number', description: 'add_material: the in point within the material, default 0.' },
       outSec: { type: 'number', description: 'add_material: the out point within the material, default the whole material.' },
@@ -522,7 +557,7 @@ export const projectToolDefinition = finalizeTool({
         items: {
           type: 'object',
           properties: {
-            target: { type: 'string', enum: ['project', 'track', 'clip', 'material'], description: 'project: name, masterFaderDb or masterFx (no trackId needed). track: name, muted, solo, or "delete" to remove the whole track — a track is a grouping and has no volume, pan or effects of its own; set those on its clips. clip: startSec, inSec, outSec, gainDb, pan, fadeInSec, fadeOutSec, muted, label, fx, or "delete" to remove that one clip. material: "delete" to remove a material file — refused while any clip still uses it.' },
+            target: { type: 'string', enum: ['project', 'track', 'clip', 'material'], description: 'project: musicGrid (partial settings as in create, null clears), name, masterFaderDb or masterFx (no trackId needed). track: name, muted, solo, or "delete" to remove the whole track — a track is a grouping and has no volume, pan or effects of its own; set those on its clips. clip: startBar ({bar,beat} as in add_material), startSec, inSec, outSec, gainDb, pan, fadeInSec, fadeOutSec, muted, label, fx, or "delete" to remove that one clip. material: "delete" to remove a material file — refused while any clip still uses it.' },
             trackId: { type: 'string', description: 'Required for target:"track". For target:"clip" it may be left out: the clip id is unique across the project, so the host works out which track owns it.' },
             clipId: { type: 'string', description: 'Required for target:"clip".' },
             materialId: { type: 'string', description: 'Required for target:"material". mode:"read" lists every material id with its measured level and how many clips use it.' },
@@ -636,6 +671,7 @@ export const projectToolDefinition = finalizeTool({
       }
       const lines = [
         `Project "${value.name}" (${value.projectId}), ${Number(value.durationSec).toFixed(2)}s`,
+        ...(value.musicGrid ? ['Grid: ' + JSON.stringify(value.musicGrid)] : []),
         `Tracks (${value.tracks.length} of ${LIMITS.tracks}):`,
       ]
       if (value.draft) {
@@ -656,7 +692,7 @@ export const projectToolDefinition = finalizeTool({
           // overwrite it — and would silently undo a level the person set in the
           // clip bay by hand.
           const gain = Number(item.gainDb) || 0
-          lines.push(`    ${item.id} "${item.label}" ${Number(item.startSec).toFixed(2)}–${end.toFixed(2)}s, gain ${gain >= 0 ? '+' : ''}${gain.toFixed(1)} dB, material ${item.material}`)
+          lines.push(`    ${item.id} "${item.label}" ${Number(item.startSec).toFixed(2)}–${end.toFixed(2)}s${item.startBar ? ` (bar ${item.startBar.bar}, beat ${item.startBar.beat})` : ''}, gain ${gain >= 0 ? '+' : ''}${gain.toFixed(1)} dB, material ${item.material}`)
         }
       }
       if (value.video) lines.push(`Video: ${value.video.path} (${Number(value.video.durationSec).toFixed(2)}s)`)

@@ -29,7 +29,7 @@ export function Preview({ root, projectId, project, transport }) {
   const failedSeeks = useRef(0)
   const hasVideo = Boolean(project?.video?.path)
   const positionSec = transport?.positionSec ?? 0
-  const playing = Boolean(transport?.playing)
+  const playing = Boolean(transport?.playing && !transport.preparing)
 
   // A seek before loadedmetadata (readyState HAVE_NOTHING) is dropped or
   // rejected depending on the container, and the three-failure warning used to
@@ -152,7 +152,10 @@ export function Preview({ root, projectId, project, transport }) {
     }
     // Do not stack a second seek on an in-flight one unless it is heading
     // somewhere else: interrupting decode every frame keeps the picture black.
-    if (node.seeking) {
+    // A slow decoder may already be behind when seeked fires. Give the first
+    // frames time to play before correcting drift, without delaying a new jump.
+    const settling = performance.now() - lastSeekRef.current.settledAt < 450
+    if (node.seeking || settling) {
       const last = lastSeekRef.current
       const elapsed = (performance.now() - last.at) / 1000
       if (Math.abs(last.target - target) < DRIFT_LIMIT_SEC ||
@@ -199,7 +202,11 @@ export function Preview({ root, projectId, project, transport }) {
         onCanPlay: settleSeek,
         onSeeked: () => {
           const node = videoRef.current
-          if (!node || latestRef.current.playing || node.seeking) return
+          if (!node || node.seeking) return
+          if (latestRef.current.playing) {
+            lastSeekRef.current.settledAt = performance.now()
+            return
+          }
           if (Math.abs(node.currentTime - clampTarget(node, latestRef.current.positionSec)) > 0.05) settleSeek()
         },
         onError: () => {

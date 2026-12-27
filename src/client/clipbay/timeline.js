@@ -1,3 +1,5 @@
+import { gridMarks, snapTime } from '../../project/music-grid.js'
+import { useMemo } from 'react'
 /**
  * The timeline surface (plan M5.2–M5.4).
  *
@@ -34,6 +36,10 @@ import { canEditScore, currentPianoRoll, scoreTargets, subscribePianoRoll } from
 // room, not less, and the compact tier is exactly the 40 it names.
 export const TRACK_HEIGHT = 52
 export const TRACK_HEIGHT_COMPACT = 40
+
+function wholeRows(height, rowHeight) {
+  return Math.floor(height / rowHeight)
+}
 // The track head's starting width. It is a default, not a constant: the head
 // holds a name, M/S/FX/✕ and two faders, which does not fit in 148px once the
 // numbers reach two digits, and the person can drag the divider to whatever they
@@ -103,20 +109,28 @@ function ClipCanvas({ peaks, inSec, outSec, width, height, color }) {
   })
 }
 
-function Ruler({ scale, durationSec, onSeek }) {
+function Ruler({ scale, durationSec, onSeek, beats, display, height }) {
   const step = rulerStep(scale)
   const marks = []
-  for (let at = 0; at <= durationSec; at += step) {
+  if (display !== 'bars') for (let at = 0; at <= durationSec; at += step) {
     const x = at * scale
     marks.push(h('div', {
       key: at,
-      style: { position: 'absolute', left: x, top: 0, width: 1, height: RULER_HEIGHT, background: C.border },
+      style: { position: 'absolute', left: x, top: height - RULER_HEIGHT, width: 1, height: RULER_HEIGHT, background: C.border },
     }, h('span', {
       style: { position: 'absolute', left: 4, top: 2, fontSize: 10, color: C.muted, whiteSpace: 'nowrap' },
     }, rulerLabel(at, step))))
   }
+  for (const { kind, sec, label } of beats) {
+    marks.push(h('div', {
+      key: 'b' + sec, 'data-grid-mark': kind,
+      style: { position: 'absolute', left: sec * scale, top: 0, height: display === 'both' ? 17 : height,
+        borderLeft: '1px solid ' + (kind === 'bar' ? C.accent : C.border), pointerEvents: 'none' },
+    }, label && h('span', { style: { marginLeft: 4, color: kind === 'bar' ? C.accent : C.muted,
+      fontSize: 11, fontWeight: kind === 'bar' ? 650 : 400 } }, label)))
+  }
   return h('div', {
-    style: { position: 'relative', height: RULER_HEIGHT, overflow: 'hidden', borderBottom: `1px solid ${C.border}`, cursor: 'pointer' },
+    style: { position: 'relative', height, overflow: 'hidden', borderBottom: `1px solid ${C.border}`, cursor: 'pointer' },
     onClick: (event) => {
       const box = event.currentTarget.getBoundingClientRect()
       onSeek((event.clientX - box.left) / scale)
@@ -128,8 +142,8 @@ function Clip({ item, track, peaks, scale, height, color, selected, preview, aud
   const lengthSec = itemLengthSec(item)
   const dragging = preview && preview.itemId === item.id && preview.trackId === track.id
   const offset = dragging ? preview.deltaSec * scale : 0
-  const width = Math.max(2, lengthSec * scale)
-  const left = item.startSec * scale + offset
+  const width = Math.max(2, lengthSec * scale + (preview?.edge === 'end' ? offset : preview?.edge === 'start' ? -offset : 0))
+  const left = item.startSec * scale + (preview?.edge === 'end' ? 0 : offset)
 
   const fadeIn = Math.min(width / 2, (Number(item.fadeInSec) || 0) * scale)
   const fadeOut = Math.min(width / 2, (Number(item.fadeOutSec) || 0) * scale)
@@ -379,10 +393,15 @@ export function Timeline({ root, projectId, project, materials, transport, onEdi
     return loudest
   }
   const duration = Math.max(contentEndSec(project), 1)
+  const grid = project.musicGrid
+  const rulerHeight = grid?.display === 'both' ? 40 : RULER_HEIGHT
+  const [viewport, setViewport] = useState({ x: 0, width: 1600 })
+  const beats = useMemo(() => gridMarks(grid, Math.max(0, (viewport.x - 80) / scale),
+    Math.min(duration, (viewport.x + viewport.width + 80) / scale), scale), [grid, viewport, duration, scale])
   // 标尺、轨道空白、轨道下方空白画布共用同一个定位入口（播放中定位不暂停）。
   const seekTo = useCallback((seconds) => {
-    transport?.seek?.(Math.max(0, Math.min(duration, seconds)))
-  }, [transport, duration])
+    transport?.seek?.(Math.max(0, Math.min(duration, snapTime(grid, seconds))))
+  }, [grid, transport, duration])
   const positionSec = transport?.positionSec ?? 0
 
   // The track heads and the sticky ruler must be opaque, and their colour has
@@ -425,11 +444,11 @@ export function Timeline({ root, projectId, project, materials, transport, onEdi
     const box = event.target?.closest?.('[data-track-body]')?.getBoundingClientRect()
       ?? event.currentTarget?.getBoundingClientRect?.()
     if (!box) return
-    const at = Math.max(0, Math.min(duration, (event.clientX - box.left) / scale))
+    const at = Math.max(0, Math.min(duration, snapTime(grid, (event.clientX - box.left) / scale)))
     rangeRef.current = { trackId: track.id, anchorSec: at, pointerId: event.pointerId, startX: event.clientX }
     setRangeDrag(true)
     onRange?.({ trackId: track.id, fromSec: at, toSec: at })
-  }, [duration, scale, onRange])
+  }, [grid, duration, scale, onRange])
 
   /**
    * Dragging the divider between a track head and its waveform changes how wide
@@ -479,7 +498,7 @@ export function Timeline({ root, projectId, project, materials, transport, onEdi
       const target = event.target
       const box = target?.closest?.('[data-track-body]')?.getBoundingClientRect()
       if (!box) return
-      const at = Math.max(0, Math.min(duration, (event.clientX - box.left) / scale))
+      const at = Math.max(0, Math.min(duration, snapTime(grid, (event.clientX - box.left) / scale)))
       onRange?.({
         trackId: current.trackId,
         fromSec: Math.min(current.anchorSec, at),
@@ -508,7 +527,7 @@ export function Timeline({ root, projectId, project, materials, transport, onEdi
       window.removeEventListener('pointerup', finish)
       window.removeEventListener('pointercancel', finish)
     }
-  }, [rangeDrag, scale, duration, onRange, range, onClearSelection, seekTo])
+  }, [grid, rangeDrag, scale, duration, onRange, range, onClearSelection, seekTo])
 
   const onCommit = useCallback((deltaSec, payload) => {
     onEdit?.({ kind: payload.kind, deltaSec, trackId: payload.trackId, itemId: payload.itemId, edge: payload.edge })
@@ -529,6 +548,7 @@ export function Timeline({ root, projectId, project, materials, transport, onEdi
     dragRef.current = {
       startX: event.clientX,
       pointerId: event.pointerId,
+      origin: edge === 'end' ? item.startSec + itemLengthSec(item) : item.startSec,
       payload: { kind: edge ? 'trim' : 'move', trackId: track.id, itemId: item.id, edge },
     }
     setDrag({ kind: edge ? 'trim' : 'move', trackId: track.id, itemId: item.id, edge, deltaSec: 0 })
@@ -541,7 +561,8 @@ export function Timeline({ root, projectId, project, materials, transport, onEdi
     const move = (event) => {
       const current = dragRef.current
       if (!current || current.pointerId !== event.pointerId) return
-      const deltaSec = (event.clientX - current.startX) / scale
+      const raw = (event.clientX - current.startX) / scale
+      const deltaSec = grid?.snap && raw !== 0 ? Math.max(0, snapTime(grid, current.origin + raw)) - current.origin : raw
       current.deltaSec = deltaSec
       current.moved = current.moved || Math.abs(event.clientX - current.startX) > 2
       setDrag({ ...current.payload, deltaSec })
@@ -563,7 +584,7 @@ export function Timeline({ root, projectId, project, materials, transport, onEdi
       window.removeEventListener('pointerup', finish)
       window.removeEventListener('pointercancel', finish)
     }
-  }, [drag, scale, onCommit])
+  }, [grid, drag, scale, onCommit])
 
   // Delete / Ctrl+D act on the selection; Ctrl+Z / Ctrl+Shift+Z walk the history;
   // Escape clears the selection and any dragged range.
@@ -629,14 +650,14 @@ export function Timeline({ root, projectId, project, materials, transport, onEdi
     return () => window.removeEventListener('keydown', onKey)
   }, [transport, keyboardSuspended])
 
-  const dragPreview = drag ? { trackId: drag.trackId, itemId: drag.itemId, deltaSec: drag.deltaSec } : null
+  const dragPreview = drag ? { edge: drag.edge, trackId: drag.trackId, itemId: drag.itemId, deltaSec: drag.deltaSec } : null
   const playheadX = positionSec * scale
   // 视口高度（像素）：轨道下方那块空白要一直铺到横向滚动条，得知道它有多高。
-  const [viewportHeight, setViewportHeight] = useState(0)
+  const [trackAreaHeight, setTrackAreaHeight] = useState(0)
   // 空白画布上的按下点，用来区分"单击定位"和"拖动"（拖动不跳）。
   const blankDownRef = useRef(null)
   // 最后一条轨道下方到横向滚动条之间的空白：点它和点标尺是同一个横坐标定位。
-  const blankHeight = Math.max(0, viewportHeight - RULER_HEIGHT - project.tracks.length * rowHeight)
+  const blankHeight = Math.max(0, trackAreaHeight - project.tracks.length * (rowHeight + 1))
   // How many whole rows the person can actually see. The answer is measured, not
   // guessed: the view height depends on the host's composer, the dock and the
   // window, and 方案 §3 asks for at least nine standard rows in the reference
@@ -653,9 +674,12 @@ export function Timeline({ root, projectId, project, materials, transport, onEdi
     const node = scrollerRef.current
     if (!node) return undefined
     const read = () => {
-      const height = node.clientHeight - RULER_HEIGHT
-      setVisibleRows(Math.max(0, Math.floor(height / rowHeight)))
-      setViewportHeight(node.clientHeight)
+      const ruler = node.firstElementChild?.firstElementChild
+      const height = Math.max(0, node.clientHeight - (ruler?.offsetHeight ?? rulerHeight))
+      // The outer row includes a 1px separator in addition to the track body.
+      setVisibleRows(wholeRows(height, rowHeight + 1))
+      setTrackAreaHeight(height)
+      setViewport({ x: node.scrollLeft, width: node.clientWidth })
       // The time window the timeline actually shows: the scrolling width minus
       // the track heads, divided by the current scale. The zoom readout prints
       // this instead of a pixels-per-second figure only a programmer reads.
@@ -666,7 +690,7 @@ export function Timeline({ root, projectId, project, materials, transport, onEdi
     const observer = new ResizeObserver(read)
     observer.observe(node)
     return () => observer.disconnect()
-  }, [rowHeight, headWidth, scale, onVisibleSpan])
+  }, [rulerHeight, rowHeight, headWidth, scale, onVisibleSpan])
 
   // 滚轮分区：左侧轨道头竖向滚动；时间尺、片段、轨道内空白、下方空白一律
   // 横向滚动（与卷帘窗同向：向下滚=往后）。触控板横向手势照旧，修饰键留给
@@ -698,6 +722,7 @@ export function Timeline({ root, projectId, project, materials, transport, onEdi
     transport?.error ? h('div', { style: S.notice('error') }, transport.error) : null,
     h('div', {
       ref: scrollerRef,
+      onScroll: e => setViewport({ x: e.currentTarget.scrollLeft, width: e.currentTarget.clientWidth }),
       // The only scrolling area in the panel: the transport row above and the
       // ruler inside stay put, so the person never loses the time reference
       // while scrolling a tall project.
@@ -727,7 +752,7 @@ export function Timeline({ root, projectId, project, materials, transport, onEdi
             onPointerDown: startHeadDrag,
           }),
           h('div', { style: { flex: 1, position: 'relative' } },
-            h(Ruler, { scale, durationSec: duration, onSeek: seekTo }),
+            h(Ruler, { scale, durationSec: duration, onSeek: seekTo, display: grid?.display, beats, height: rulerHeight }),
           ),
         ),
         project.tracks.length === 0
@@ -794,6 +819,11 @@ export function Timeline({ root, projectId, project, materials, transport, onEdi
             onClearSelection?.()
           },
         }) : null,
+        beats.map(({ sec, kind }) => h('div', { key: sec, 'data-grid-line': kind, style: {
+          position: 'absolute', pointerEvents: 'none', top: rulerHeight, bottom: 0, left: headWidth + sec * scale,
+          width: 1, zIndex: 1, background: kind === 'bar' ? C.accent : 'currentColor',
+          opacity: kind === 'bar' ? 0.55 : kind === 'beat' ? 0.18 : 0.085,
+        } })),
         h('div', {
           style: {
             position: 'absolute', top: 0, bottom: 0, width: 1, zIndex: 1,

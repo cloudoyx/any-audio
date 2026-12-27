@@ -294,8 +294,9 @@ function createBufferCache(context, root, projectId) {
 }
 
 /** Transport for one project: play, pause, seek, and a sampled playhead. */
-export function usePlayback(root, projectId) {
+export function usePlayback(root, projectId, clicks) {
   const [playing, setPlaying] = useState(false)
+  const [preparing, setPreparing] = useState(false)
   const [positionSec, setPositionSec] = useState(0)
   const [error, setError] = useState('')
 
@@ -345,6 +346,7 @@ export function usePlayback(root, projectId) {
   }, [root, projectId])
 
   const stopSources = useCallback(() => {
+    clicks?.stop()
     for (const node of sourcesRef.current) {
       try { node.source.stop() } catch { /* already ended */ }
       for (const key of ['source', 'fade', 'itemLevel', 'splitter', 'panLeft', 'panRight', 'merger']) {
@@ -371,6 +373,7 @@ export function usePlayback(root, projectId) {
     startedAtRef.current = 0
     playingRef.current = false
     fromRef.current = at
+    setPreparing(false)
     setPlaying(false)
     setPositionEverywhere(at)
   }, [setPositionEverywhere, stopSources])
@@ -400,10 +403,11 @@ export function usePlayback(root, projectId) {
       setError(caught.message)
       return
     }
-    if (context.state === 'suspended') await context.resume()
-
     const token = ++tokenRef.current
     stopSources()
+    if (context.state === 'suspended') await context.resume()
+    if (tokenRef.current !== token) return
+    setPreparing(false)
 
     const asked = Math.max(0, fromSeconds === undefined ? fromRef.current : Number(fromSeconds) || 0)
     // A press at or past the end replays from the start. Without this the
@@ -422,8 +426,20 @@ export function usePlayback(root, projectId) {
       return
     }
 
-    startedAtRef.current = context.currentTime
     playingRef.current = true
+    // Decode grid projects before starting their clock. Otherwise slow media can
+    // arrive several beats after the first click, or after other tracks started.
+    const prepared = new Map()
+    if (project.musicGrid) {
+      setPreparing(true)
+      setPlaying(true)
+      for (const { material } of entries) {
+        if (prepared.has(material)) continue
+        try { prepared.set(material, await cacheRef.current.get(material)) }
+        catch { prepared.set(material, null) }
+        if (tokenRef.current !== token) return
+      }
+    }
     const master = context.createGain()
     // The master is the frozen normalisation plus the person's fader, exactly as
     // the renderer applies it (spec §10.2). Hard-coding 1 here was why a bus
@@ -465,7 +481,9 @@ export function usePlayback(root, projectId) {
     for (const trackId of duckSources) await loadDuckEnvelope(trackId)
     if (tokenRef.current !== token) return
 
-    const when = startedAtRef.current
+    const when = context.currentTime + (project.musicGrid ? 0.03 : 0)
+    startedAtRef.current = when
+    setPreparing(false)
     const total = scheduledLength(entries)
     /**
      * Schedule every ducking curve of one built chain.
@@ -491,6 +509,7 @@ export function usePlayback(root, projectId) {
 
     setError('')
     setPlaying(true)
+    clicks?.start(context, start, when, start + total)
 
     /**
      * The material stretched for 保持音高, cached per material and factor.
@@ -620,7 +639,8 @@ export function usePlayback(root, projectId) {
       if (tokenRef.current !== token) return
       let buffer
       try {
-        buffer = await cacheRef.current.get(entry.material)
+        buffer = prepared.has(entry.material) ? prepared.get(entry.material) : await cacheRef.current.get(entry.material)
+        if (!buffer) { failed++; continue }
       } catch {
         failed++
         continue
@@ -642,6 +662,8 @@ export function usePlayback(root, projectId) {
 
     sourcesRef.current = nodes
     if (nodes.length === 0) {
+      clicks?.stop()
+      playingRef.current = false
       setPlaying(false)
       setError(failed > 0 ? 'no material could be decoded' : note)
       master.disconnect()
@@ -651,7 +673,7 @@ export function usePlayback(root, projectId) {
 
     const tick = () => {
       if (tokenRef.current !== token) return
-      const at = fromRef.current + (context.currentTime - startedAtRef.current)
+      const at = fromRef.current + Math.max(0, context.currentTime - startedAtRef.current)
       if (at >= fromRef.current + total) {
         stopSources()
         startedAtRef.current = 0
@@ -670,6 +692,7 @@ export function usePlayback(root, projectId) {
       frameRef.current = requestAnimationFrame(tick)
     }
     frameRef.current = requestAnimationFrame(tick)
+    return Math.max(0, when - context.currentTime)
   }, [ensureContext, setPositionEverywhere, stopSources])
 
   // `seek` needs the latest `play` to restart the schedule while the transport
@@ -741,5 +764,5 @@ export function usePlayback(root, projectId) {
     cacheRef.current = null
   }, [stopSources])
 
-  return { playing, positionSec, error, play, pause, seek, setProject, applyMix }
+  return { playing, preparing, positionSec, error, play, pause, seek, setProject, applyMix }
 }

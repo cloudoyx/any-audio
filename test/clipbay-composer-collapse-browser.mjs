@@ -52,7 +52,7 @@ if (!executablePath) {
 }
 
 const project = {
-  schemaVersion: 1, id: 'prj_collapse', name: '收起测试', sampleRate: 48000, durationSec: 40,
+  schemaVersion: 1, id: 'prj_collapse', name: '收起测试', sampleRate: 48000, durationSec: 40, history: [], normalizeGainDb: 0, masterFaderDb: 0,
   tracks: [{
     id: 't_sing', name: '主唱', category: 'sing', muted: false, solo: false,
     items: [{ id: 'i_sing', material: 'm_sing', startSec: 2, inSec: 0, outSec: 12, gainDb: 0, pan: 0, fadeInSec: 0, fadeOutSec: 0, muted: false, label: '主唱片段', fx: [] }],
@@ -119,7 +119,7 @@ async function test(name, run) {
   }
 }
 
-async function openFixture({ lang = 'zh', standalone = false } = {}) {
+async function openFixture({ lang = 'zh', standalone = false, extraTracks = 0, disk = {} } = {}) {
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } })
   page.setDefaultTimeout(15000)
   const errors = []
@@ -131,7 +131,17 @@ async function openFixture({ lang = 'zh', standalone = false } = {}) {
     if (suffix === '/clipbay/projects') {
       return json({ projects: [{ id: project.id, name: project.name, mtimeMs: Date.now(), hasVideo: false, trackCount: 1, durationSec: 40 }] })
     }
-    if (suffix === '/clipbay/project') return json({ project, materials })
+    if (suffix === '/clipbay/project') {
+      if (route.request().method() === 'POST') {
+        disk.project = route.request().postDataJSON().project
+        return json({ ok: true })
+      }
+      if (disk.project) return json({ project: disk.project, materials })
+      const extra = Array.from({length: extraTracks}, (_,i) => ({
+        ...project.tracks[0], id: 'extra_' + i, items: [], name: '空轨 ' + i,
+      }))
+      return json({ project: { ...project, tracks: [...project.tracks, ...extra] }, materials })
+    }
     if (suffix === '/clipbay/draft') return json({ draft: null })
     if (suffix === '/state') return json({ ok: true, config: { ui: { language: lang } } })
     if (suffix === '/clipbay/score') return json(score)
@@ -298,6 +308,188 @@ try {
     } finally {
       await page.close()
     }
+  })
+
+  await test('可见轨道数量按单双标尺、轨高和输入框的实际占用计算', async () => {
+    const {page,errors} = await openFixture({ extraTracks: 23 })
+    try {
+      const check = async () => {
+        await page.waitForFunction(() => {
+          const rows = Array.from(document.querySelectorAll('[data-track-body]'), el => el.parentElement)
+          const scroller = rows[0].parentElement.parentElement
+          const bottom = scroller.getBoundingClientRect().top + scroller.clientTop + scroller.clientHeight
+          const full = rows.filter(row => row.getBoundingClientRect().bottom <= bottom + 0.1).length
+          return full > 0 && document.body.innerText.includes('完整可见 ' + full + ' / 24')
+        }, null, {timeout:3000})
+      }
+      await check()
+      await page.locator('[data-grid-open]').click()
+      await page.locator('[data-grid-dialog] button[type=submit]').click()
+      await check()
+      await page.getByRole('button',{name:'收起输入框',exact:true}).click()
+      await check()
+      await page.getByRole('button',{name:'标准轨高',exact:true}).click()
+      await check()
+      assert.deepEqual(errors,[])
+    } finally { await page.close() }
+  })
+
+  await test('双标尺与节拍器状态在剪辑台和卷帘窗间同步，播放头吸附且网格可以撤销', async () => {
+    const { page, errors } = await openFixture()
+    try {
+      const toolbar = page.locator('[data-music-tools]').first()
+      assert.equal(await page.locator('[data-grid-line]').count(), 0)
+      await toolbar.locator('[data-grid-open]').click()
+      const dialog = page.locator('[data-grid-dialog][open]')
+      await dialog.locator('[data-grid-field=bpm]').fill('0')
+      assert.ok(await dialog.locator('button[type=submit]').isDisabled())
+      await dialog.locator('[data-grid-field=bpm]').fill('120')
+      await dialog.locator('[data-grid-field=offsetSec]').fill('0.25')
+      await dialog.locator('[data-grid-field=division]').selectOption('1/8T')
+      await dialog.locator('input[type=checkbox]').check()
+      await dialog.locator('button[type=submit]').click()
+      assert.deepEqual(errors, [])
+      await page.waitForSelector('[data-grid-mark=bar]')
+      const first = page.locator('[data-grid-mark=bar]').first()
+      assert.equal(await first.innerText(), '1')
+      const ruler = first.locator('..')
+      const left = await first.evaluate(el => parseFloat(el.style.left))
+      const scale = left / 0.25
+      await ruler.click({ position: { x: Math.round(2.29 * scale), y: 6 } })
+      assert.equal(await toolbar.locator('[data-bar-clock]').innerText(), '2.1')
+      const click = toolbar.locator('[data-metronome]')
+      await click.click()
+      await page.getByRole('button', { name: '改谱', exact: true }).first().click()
+      const roll = page.locator('[data-roll-overlay]')
+      await roll.locator('[data-grid-open]').waitFor()
+      assert.equal(await roll.locator('[data-metronome]').getAttribute('aria-pressed'), 'true')
+      assert.equal(await roll.locator('[data-grid-snap]').getAttribute('aria-pressed'), 'true')
+      await roll.locator('[data-grid-open]').click()
+      await dialog.locator('[data-grid-field=meter]').selectOption('6/8')
+      await dialog.locator('[data-grid-field=display]').selectOption('bars')
+      await dialog.locator('button[type=submit]').click()
+      assert.equal(await roll.locator('[data-roll-ruler]').evaluate(c => c.clientHeight), 24)
+      await roll.getByRole('button', { name: '← 返回' }).click()
+      await roll.waitFor({state: 'detached'})
+      assert.ok((await toolbar.innerText()).includes('6/8'))
+      await page.keyboard.press('Control+z')
+      await page.waitForFunction(()=>document.querySelector('[data-grid-open]').innerText.includes('4/4'), null, {timeout:2000})
+      assert.deepEqual(errors, [])
+    } finally { await page.close() }
+  })
+
+  await test('导入待确认，真实播放有强弱拍，拖动、双侧裁剪与音符对齐工程网格', async () => {
+    const { page, errors } = await openFixture()
+    try {
+      page.setDefaultTimeout(3500)
+      const tools = page.locator('[data-music-tools]').first()
+      await tools.locator('[data-grid-open]').click()
+      const dialog = page.locator('[data-grid-dialog][open]')
+      await dialog.locator('input[type=file]').setInputFiles({ name: 'music.json', mimeType: 'application/json',
+        buffer: Buffer.from(JSON.stringify({ tempo: { bpm: 120 }, meter: { meterName: '4/4' }, bars: [{ startSec: 0.125 }] })) })
+      await dialog.getByRole('status').waitFor()
+      assert.equal(await dialog.locator('[data-grid-field=offsetSec]').inputValue(), '0.125')
+      assert.equal(await page.locator('[data-grid-mark]').count(), 0)
+      await dialog.locator('input[type=checkbox]').check()
+      await dialog.locator('button[type=submit]').click()
+      await page.evaluate(() => {
+        window.clicks = []
+        const decode = AudioContext.prototype.decodeAudioData
+        AudioContext.prototype.decodeAudioData = async function (...args) {
+          await new Promise(resolve => setTimeout(resolve,250))
+          const data = await decode.apply(this,args)
+          window.decodedAt = this.currentTime
+          return data
+        }
+        const create = AudioContext.prototype.createOscillator
+        AudioContext.prototype.createOscillator = function () {
+          const osc = create.call(this)
+          const start = osc.start.bind(osc)
+          osc.start = at => { window.clicks.push([osc.frequency.value, at]); start(at) }
+          return osc
+        }
+      })
+      await tools.locator('[data-metronome]').click()
+      await page.locator('button[title="播放"]').first().click()
+      await page.waitForFunction(() => window.clicks.length >= 2)
+      await page.locator('button[title="暂停"]').first().click()
+      const clicks = await page.evaluate(() => window.clicks)
+      assert.deepEqual(clicks.slice(0,2).map(c => c[0]), [1550,820])
+      assert.ok(clicks[0][1] >= await page.evaluate(() => window.decodedAt), '不得在素材就绪前起拍')
+      assert.ok(Math.abs(clicks[1][1] - clicks[0][1] - 0.5) < 0.01)
+      const start = page.locator('[data-edge=start]').first()
+      const end = page.locator('[data-edge=end]').first()
+      const item = start.locator('..')
+      const scale = (await item.boundingBox()).width / 12
+      const drag = async (x,y,dx) => {
+        await page.mouse.move(x,y)
+        await page.mouse.down()
+        await page.mouse.move(x + dx,y,{steps:6})
+        await page.mouse.up()
+      }
+      const move = async (el,delta) => {
+        const box = await el.boundingBox()
+        await drag(box.x + box.width * 0.5, box.y + box.height * 0.5, delta * scale)
+      }
+      const leftSec = () => item.evaluate((el,s) => parseFloat(el.style.left) / s, scale)
+      const near = (a,b) => assert.ok(Math.abs(a-b) < 0.015, a + ' expected ' + b)
+      near(await leftSec(), 2)
+      await move(item,0.52)
+      near(await leftSec(), 2.625)
+      await move(start,0.37)
+      near(await leftSec(), 3.125)
+      await end.scrollIntoViewIfNeeded()
+      await move(end,-0.38)
+      near((await item.boundingBox()).width / scale, 11)
+      assert.equal((await page.evaluate(() => window.clicks)).length, clicks.length)
+      await tools.locator('[data-grid-open]').click()
+      await dialog.locator('[data-grid-field=offsetSec]').fill('0.25')
+      await dialog.locator('button[type=submit]').click()
+      await page.getByRole('button', { name: '改谱', exact: true }).first().click()
+      const roll = page.locator('[data-roll-overlay]')
+      const canvas = roll.locator('[data-roll-canvas]')
+      await canvas.waitFor()
+      const box = await canvas.boundingBox()
+      const key = await roll.locator('[data-roll-key="60"]').boundingBox()
+      const view = JSON.parse(await roll.locator('[data-roll-view]').getAttribute('data-roll-view'))
+      await drag(box.x + (1.5 - view.fromSec) * view.pxPerSec, key.y + key.height * 0.5, -0.31 * view.pxPerSec)
+      // startSec - inSec = 2.625. Nearest project beat is 3.25, thus note starts at 0.625.
+      near(Number(await roll.getByLabel('起点 / 秒').inputValue()), 0.625)
+      assert.deepEqual(errors, [])
+    } finally { await page.close() }
+  })
+
+  await test('保存后重开保留小数速度、弱起、精度与吸附，不自动开启节拍器', async () => {
+    const disk = {}
+    const {page, errors} = await openFixture({disk})
+    try {
+      await page.locator('[data-grid-open]').click()
+      const dialog = page.locator('[data-grid-dialog][open]')
+      await dialog.locator('[data-grid-field=bpm]').fill('92.75')
+      await dialog.locator('[data-grid-field=meter]').selectOption('3/4')
+      await dialog.locator('[data-grid-field=division]').selectOption('1/16T')
+      await dialog.locator('[data-grid-field=offsetSec]').fill('0.55')
+      await dialog.locator('input[type=checkbox]').check()
+      await dialog.locator('button[type=submit]').click()
+      await page.locator('[data-metronome]').click()
+      const saved = page.waitForResponse(r => r.url().includes('/clipbay/project?') && r.request().method() === 'POST', {timeout:3500})
+      await page.locator('button[title="保存到工程文件"]').click()
+      await saved
+      assert.deepEqual(disk.project.musicGrid, {bpm:92.75,meter:'3/4',division:'1/16T',offsetSec:0.55,snap:true,display:'both'})
+      assert.equal(disk.project.tracks[0].items[0].startSec,2)
+      assert.deepEqual(errors,[])
+    } finally { await page.close() }
+    const reopened = await openFixture({disk})
+    try {
+      const tab = reopened.page
+      assert.ok((await tab.locator('[data-grid-open]').innerText()).includes('92.75'))
+      assert.equal(await tab.locator('[data-grid-snap]').getAttribute('aria-pressed'),'true')
+      assert.equal(await tab.locator('[data-metronome]').getAttribute('aria-pressed'),'false')
+      assert.ok((await tab.locator('[data-bar-clock]').innerText()).startsWith('0.'))
+      await tab.locator('button[title="剪辑台使用说明"]').click()
+      assert.ok(await tab.getByText(/保存后，模型也能按小节定位/).isVisible())
+      assert.deepEqual(reopened.errors,[])
+    } finally { await reopened.page.close() }
   })
 
   await test('英文界面与独立编辑器', async () => {

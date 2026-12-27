@@ -889,6 +889,41 @@ await test('rendering does not mutate the project on disk', async () => {
   assert.equal(after, before)
 })
 
+await test('musical positions persist, survive tempo changes, and never silently fall back to seconds', async () => {
+  const made = await call({ mode: 'create', name: 'Grid', musicGrid: { bpm: 120, meter: '3/4', offsetSec: 0.25 } })
+  assert.ok(made.ok, made.error)
+  const id = made.projectId
+  const added = await call({ mode: 'add_material', projectId: id, sourcePath: await writeTone('grid.wav', 1),
+    trackName: 'Grid', startBar: { bar: 3, beat: 2 } })
+  assert.ok(added.ok, added.error)
+  assert.equal(added.clip.startSec, 3.75)
+  const change = changes => call({ mode: 'update', projectId: id, changes })
+  const tempo = bpm => ({ target: 'project', field: 'musicGrid', value: { bpm } })
+  const move = beat => ({ target: 'clip', clipId: added.clip.id, field: 'startBar', value: { bar: 2, beat } })
+  assert.ok((await change([tempo(60)])).ok)
+  assert.equal((await readProject(workspaceRoot, id)).tracks[0].items[0].startSec, 3.75)
+  assert.equal((await change([tempo(0)])).ok, false)
+  assert.equal((await change([move(4)])).ok, false)
+  assert.ok((await change([move(2)])).ok)
+  const result = await call({ mode: 'read', projectId: id })
+  assert.equal(result.musicGrid.bpm, 60)
+  assert.equal(result.tracks[0].clips[0].startSec, 4.25)
+  assert.deepEqual(result.tracks[0].clips[0].startBar, { bar: 2, beat: 2 })
+  const { renderProject } = await import('../src/project/render.js')
+  const saved = await readProject(workspaceRoot, id)
+  const { musicGrid, ...plain } = saved
+  assert.deepEqual(musicGrid, result.musicGrid)
+  const a = await renderProject({ project: saved, workspaceRoot })
+  const b = await renderProject({ project: plain, workspaceRoot })
+  assert.ok(a.channels.every((ch,i) => Buffer.from(ch.buffer).equals(Buffer.from(b.channels[i].buffer))))
+  assert.ok((await change([move(1.375)])).ok)
+  const fractional = await call({ mode: 'read', projectId: id })
+  assert.deepEqual(fractional.tracks[0].clips[0].startBar, { bar: 2, beat: 1.375 })
+  assert.ok((await change([{ target: 'project', field: 'musicGrid', value: null }])).ok)
+  assert.equal((await readProject(workspaceRoot, id)).musicGrid, undefined)
+  assert.equal((await change([move(2)])).ok, false)
+})
+
 await rm(scratch, { recursive: true, force: true })
 
 console.log(`\n${passed} passed, ${failed} failed`)

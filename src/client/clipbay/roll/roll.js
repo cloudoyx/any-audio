@@ -36,8 +36,11 @@ import { auditionProject } from './audition.js'
 import { previewMatches, takeSource } from './preview-state.js'
 import { tr } from '../copy.js'
 import { useComposerCollapse, collapsedRootStyle, ComposerCollapseButton } from '../composer-collapse.js'
+import { GridControls, useMonitorSettings } from '../grid-controls.js'
+import { clickMonitor } from '../metronome.js'
+import { gridMarks, snapTime } from '../../../project/music-grid.js'
 
-const RULER_HEIGHT = 24
+const TIME_HEIGHT = 24
 const WAVE_HEIGHT = 56
 const SCROLLBAR_HEIGHT = 12
 
@@ -230,6 +233,7 @@ export function SingRoll({
   applyMaterial,
   onMentionPayload,
   refreshMaterials,
+  grid, setGrid, musicSettings,
   onClose,
   composerCollapse = null,
   embedded = false,
@@ -318,6 +322,14 @@ export function SingRoll({
   const sourceKeyRef = useRef('')
 
   const playback = usePlayback(root, projectId)
+  const ownSettings = useMonitorSettings()
+  const settings = musicSettings ?? ownSettings
+  const [localGrid, setLocalGrid] = useState(project?.musicGrid)
+  const musicGrid = setGrid ? grid : localGrid
+  const RULER_HEIGHT = musicGrid?.display === 'both' ? 38 : TIME_HEIGHT
+  const [clicks] = useState(clickMonitor)
+  const { enabled, volume } = settings.monitor
+  useEffect(() => clicks.configure(musicGrid, enabled, volume), [musicGrid, enabled, volume, clicks])
   const ownComposerCollapse = useComposerCollapse(composerCollapse ? false : true)
   const composer = composerCollapse ?? ownComposerCollapse
 
@@ -635,9 +647,13 @@ export function SingRoll({
     return Math.max(end, clipEnd, 0.1)
   }, [project, editor])
   const clipStartProject = useMemo(() => (editor ? scoreToProject(editor, 0) : 0), [editor])
+  const snapScore = useCallback(sec => musicGrid?.snap
+    ? Math.max(0, Math.min(scoreDuration, snapTime(musicGrid, clipStartProject + sec) - clipStartProject))
+    : sec, [musicGrid, clipStartProject, scoreDuration])
   const clipEndProject = useMemo(() => (editor ? scoreToProject(editor, editor.durationSec) : 0), [editor])
 
   const stopOwnAudio = useCallback(() => {
+    clicks.stop()
     pianoRef.current?.stopAll()
     if (previewNodeRef.current) {
       try { previewNodeRef.current.stop() } catch { /* already stopped */ }
@@ -705,18 +721,20 @@ export function SingRoll({
     setPositionSec(from)
     playingRef.current = true
     setPlaying(true)
-    const target = desiredProject(current)
+    const target = { ...desiredProject(current), musicGrid }
+    let lead
     try {
       playback.setProject(target)
-      if ((target.tracks ?? []).length > 0) await playback.play(from, { wrap: false })
+      if ((target.tracks ?? []).length > 0) lead = await playback.play(from, { wrap: false })
       else playback.pause()
     } catch {
       // 伴奏失败不影响钢琴和修改后演唱的试听。
     }
     if (token !== playTokenRef.current) return
-    const at = context.currentTime + 0.03
+    const at = context.currentTime + (lead ?? 0.03)
     anchorRef.current = { base: from, at }
     scheduleOwn(current, from, at)
+    clicks.start(context, from, at, Math.min(loopRef.current?.to ?? maxProjectSec, maxProjectSec))
     cancelAnimationFrame(rafRef.current)
     const tick = () => {
       if (!playingRef.current) return
@@ -760,7 +778,7 @@ export function SingRoll({
       rafRef.current = requestAnimationFrame(tick)
     }
     rafRef.current = requestAnimationFrame(tick)
-  }, [ensureContext, maxProjectSec, playback, desiredProject, scheduleOwn, stopOwnAudio])
+  }, [musicGrid, ensureContext, maxProjectSec, playback, desiredProject, scheduleOwn, stopOwnAudio])
 
   const stopPlaying = useCallback(() => {
     cancelPendingPlay()
@@ -931,9 +949,12 @@ export function SingRoll({
     high: pitch.high,
     keyWidth: 0,
     view,
-  }), [gridWidth, scoreDuration, pitch.low, pitch.high, view])
+  }), [RULER_HEIGHT, gridWidth, scoreDuration, pitch.low, pitch.high, view])
   // 画布从 0 开始，键盘是独立的 DOM 列，所以步长按整条网格宽度算。
   const step = useMemo(() => gridStep(view.spanSec, gridWidth, 0), [view.spanSec, gridWidth])
+  const beats = useMemo(() => gridMarks(musicGrid, clipStartProject + view.fromSec,
+    clipStartProject + view.fromSec + view.spanSec, layout.pxPerSec)
+    .map(m => ({ ...m, sec: m.sec - clipStartProject })), [musicGrid, clipStartProject, view, layout])
   layoutRef.current = layout
   const thumb = viewThumb(view, scoreDuration)
   const playheadScore = editor ? projectToScore(editor, positionSec) : 0
@@ -1053,10 +1074,10 @@ export function SingRoll({
     const painted = prepareCanvas(gridCanvasRef.current, layout.width, layout.height)
     if (!painted || !editor) return
     drawRoll(painted.context, {
-      layout, editor, selectionIds: new Set(selectedIds), marquee, hover, colors, gridStepSec: step,
+      layout, editor, selectionIds: new Set(selectedIds), marquee, hover, colors, origin: clipStartProject, gridStepSec: step, beats, display: musicGrid?.display,
       playheadSec: playheadScore, loop: loopScore, window: windowScore, phrases,
     })
-  }, [layout, editor, selectedIds, marquee, hover, colors, step, playheadScore, loopScore, windowScore, phrases])
+  }, [beats, musicGrid, clipStartProject, layout, editor, selectedIds, marquee, hover, colors, step, playheadScore, loopScore, windowScore, phrases])
 
   useEffect(() => {
     const painted = prepareCanvas(waveCanvasRef.current, waveLayout.width, waveLayout.height)
@@ -1070,8 +1091,8 @@ export function SingRoll({
   useEffect(() => {
     const painted = prepareCanvas(rulerCanvasRef.current, rulerLayout.width, rulerLayout.height)
     if (!painted) return
-    drawRuler(painted.context, { layout: rulerLayout, colors, gridStepSec: step, loop: loopScore, playheadSec: playheadScore })
-  }, [rulerLayout, colors, step, loopScore, playheadScore])
+    drawRuler(painted.context, { beats, display: musicGrid?.display, origin: clipStartProject, layout: rulerLayout, colors, gridStepSec: step, loop: loopScore, playheadSec: playheadScore })
+  }, [beats, musicGrid, clipStartProject, rulerLayout, colors, step, loopScore, playheadScore])
 
   // 波形数据：和剪辑台同一份 peaks 文件。
   useEffect(() => {
@@ -1165,7 +1186,7 @@ export function SingRoll({
     if (drag.group) {
       drag.moved = true
       const next = moveNotes(drag.base, drag.ids, {
-        deltaSec: dx / layout.pxPerSec,
+        deltaSec: Math.abs(dx) < 1 ? 0 : snapScore(drag.note.start + dx / layout.pxPerSec) - drag.note.start,
         deltaMidi: -Math.round(dy / layout.rowHeight),
       })
       const anchor = noteById(next, drag.id)
@@ -1178,9 +1199,10 @@ export function SingRoll({
     }
     if (drag.edge === 'start' || drag.edge === 'end') {
       const target = drag.edge === 'start' ? drag.note.start + dx / layout.pxPerSec : drag.note.start + drag.note.dur + dx / layout.pxPerSec
-      setEditor(resizeNote(drag.base, drag.id, { edge: drag.edge, toSec: target }))
+      setEditor(resizeNote(drag.base, drag.id, { edge: drag.edge, toSec: snapScore(target) }))
     } else {
       const moved = dragDeltaToNote(layout, drag.note, { dxPx: dx, dyPx: dy })
+      moved.start = Math.abs(dx) < 1 ? drag.note.start : snapScore(moved.start)
       const next = moveNote(drag.base, drag.id, moved)
       const note = noteById(next, drag.id)
       // 拖动中改音高时立即试听新音（方案 §4 第 5 条），不等松手。
@@ -1190,7 +1212,7 @@ export function SingRoll({
       }
       setEditor(next)
     }
-  }, [editor, layout, gridPoint, setEditor, ensureContext, selectIds])
+  }, [snapScore, editor, layout, gridPoint, setEditor, ensureContext, selectIds])
 
   const endDrag = useCallback((collapseGroup = false) => {
     const drag = dragRef.current
@@ -1225,8 +1247,8 @@ export function SingRoll({
     selectIds([])
     // 空白处单击定位；拖出选框只改变选择，不移动播放线。
     const current = editorRef.current
-    if (current) seek(scoreToProject(current, marqueeDrag.sec))
-  }, [endDrag, selectIds, seek])
+    if (current) seek(scoreToProject(current, snapScore(marqueeDrag.sec)))
+  }, [snapScore, endDrag, selectIds, seek])
 
   const cancelGridPointer = useCallback(() => {
     const marqueeDrag = marqueeDragRef.current
@@ -1251,12 +1273,13 @@ export function SingRoll({
       return
     }
     const current = editorRef.current
-    if (current) seek(scoreToProject(current, hit.sec))
+    const start = snapScore(hit.sec)
+    if (current) seek(scoreToProject(current, start))
     const beforeIds = new Set(editor.notes.map((note) => note.id))
     const next = commit((current) => addNote(current, {
-      start: hit.sec,
+      start,
       midi: hit.midi,
-      dur: Math.min(0.5, Math.max(MIN_NOTE_SEC, current.durationSec - hit.sec)),
+      dur: Math.min(0.5, Math.max(MIN_NOTE_SEC, current.durationSec - start)),
       lyric: tr('啦', 'la'),
     }))
     if (next && next !== editor) {
@@ -1264,7 +1287,7 @@ export function SingRoll({
       selectIds(created ? [created.id] : [])
       setLyricNonce((value) => value + 1)
     }
-  }, [editor, layout, gridPoint, commit, seek, selectIds])
+  }, [snapScore, editor, layout, gridPoint, commit, seek, selectIds])
 
   // 波形：单击（或按下拖到别处松手）定位到那个时间点。双击绝不新增音符，
   // 新增只发生在钢琴网格的空白处。
@@ -1284,8 +1307,8 @@ export function SingRoll({
     if (!drag) return
     const current = editorRef.current
     if (!current) return
-    seek(scoreToProject(current, waveLayout.secOf(wavePoint(event))))
-  }, [waveLayout, wavePoint, seek])
+    seek(scoreToProject(current, snapScore(waveLayout.secOf(wavePoint(event)))))
+  }, [snapScore, waveLayout, wavePoint, seek])
 
   // 底部横向滚动条：拖滑块平移窗口，点空白把窗口中心挪过去。
   const onScrollPointerDown = useCallback((event) => {
@@ -1319,9 +1342,9 @@ export function SingRoll({
   const onRulerPointerDown = useCallback((event) => {
     const rect = rulerCanvasRef.current.getBoundingClientRect()
     const x = event.clientX - rect.left
-    loopDragRef.current = { x, moved: false, from: rulerLayout.secOf(x) }
+    loopDragRef.current = { x, moved: false, from: snapScore(rulerLayout.secOf(x)) }
     event.currentTarget.setPointerCapture?.(event.pointerId)
-  }, [rulerLayout])
+  }, [snapScore, rulerLayout])
 
   const onRulerPointerMove = useCallback((event) => {
     const drag = loopDragRef.current
@@ -1330,13 +1353,13 @@ export function SingRoll({
     const x = event.clientX - rect.left
     if (Math.abs(x - drag.x) > 3) drag.moved = true
     if (!drag.moved) return
-    const to = rulerLayout.secOf(x)
+    const to = snapScore(rulerLayout.secOf(x))
     const current = editorRef.current
     if (!current) return
     const range = loopFromDrag(drag.from, to, current.durationSec)
     if (!range) return
     setLoop({ from: scoreToProject(current, range.from), to: scoreToProject(current, range.to) })
-  }, [rulerLayout])
+  }, [snapScore, rulerLayout])
 
   const onRulerPointerUp = useCallback((event) => {
     const drag = loopDragRef.current
@@ -1346,9 +1369,9 @@ export function SingRoll({
     const x = event.clientX - rect.left
     if (!drag.moved) {
       const current = editorRef.current
-      if (current) seek(scoreToProject(current, rulerLayout.secOf(x)))
+      if (current) seek(scoreToProject(current, snapScore(rulerLayout.secOf(x))))
     }
-  }, [rulerLayout, seek])
+  }, [snapScore, rulerLayout, seek])
 
   // -------------------------------------------------------------------------
   // 键盘
@@ -1378,6 +1401,7 @@ export function SingRoll({
       const target = event.target
       const typing = target && ((target.tagName === 'INPUT' && !['checkbox', 'radio', 'button', 'range'].includes(target.type)) ||
         target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)
+      if (event.target?.closest?.('[data-grid-dialog]')) return
       if (event.isComposing || event.keyCode === 229) return
       if ((event.code === 'Space' || event.key === ' ') && !typing) {
         event.preventDefault()
@@ -1692,6 +1716,7 @@ export function SingRoll({
         'data-roll-clock': true,
         style: { fontFamily: 'Consolas, monospace', fontSize: 13, minWidth: 56, textAlign: 'center' },
       }, clock(positionSec)),
+      h(GridControls, { grid: musicGrid, onChange: setGrid ?? setLocalGrid, position: positionSec, settings }),
       pendingPlay
         ? h('span', {
           'data-roll-waiting': true,
@@ -1745,7 +1770,7 @@ export function SingRoll({
           if (!current) return
           const beforeIds = new Set(current.notes.map((note) => note.id))
           const next = commit((value) => addNote(value, {
-            start: projectToScore(value, positionRef.current),
+            start: snapScore(projectToScore(value, positionRef.current)),
             midi: selectedNote?.midi ?? 60,
             dur: 0.4,
             lyric: tr('啦', 'la'),
@@ -1763,7 +1788,7 @@ export function SingRoll({
         onClick: () => {
           const current = editorRef.current
           if (!current || !selection) return
-          commit((value) => splitNote(value, selection, projectToScore(value, positionSec)))
+          commit((value) => splitNote(value, selection, snapScore(projectToScore(value, positionSec))))
         },
         disabled: !selectedNote || selectedNote.dur < MIN_NOTE_SEC * 2,
       }, tr('拆分', 'Split')) : null,
@@ -1798,7 +1823,7 @@ export function SingRoll({
       },
         h('div', { style: { height: RULER_HEIGHT, flex: 'none', display: 'flex', borderBottom: `1px solid ${C.border}` } },
           h('div', { style: { width: KEY_WIDTH, flex: 'none', fontSize: 10, color: mutedText, display: 'flex', alignItems: 'center', justifyContent: 'center', borderRight: `1px solid ${C.border}` } },
-            tr('秒', 's')),
+            musicGrid?.display === 'bars' ? tr('小节', 'Bars') : musicGrid?.display === 'both' ? tr('秒 / 小节', 's / Bars') : tr('秒', 's')),
           h('div', { style: { flex: 1, minWidth: 0, height: RULER_HEIGHT, position: 'relative', cursor: 'crosshair', overflow: 'hidden' } },
             h('canvas', {
               ref: rulerCanvasRef,

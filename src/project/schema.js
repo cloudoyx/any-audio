@@ -1,3 +1,4 @@
+import { validGrid } from './music-grid.js'
 /**
  * Project file shape: defaults, validation and the schemaVersion migration hook.
  *
@@ -267,6 +268,7 @@ export function validateProject(project) {
   if (!Number.isInteger(project.sampleRate)) fail('project.sampleRate must be an integer')
   number(project.normalizeGainDb, 'project.normalizeGainDb', { min: -120, max: 120 })
   number(project.masterFaderDb, 'project.masterFaderDb', { min: -120, max: 120 })
+  if (project.musicGrid !== undefined && !validGrid(project.musicGrid)) fail('project.musicGrid is invalid')
   timestamp(project.createdAt, 'project.createdAt')
   timestamp(project.modifiedAt, 'project.modifiedAt')
 
