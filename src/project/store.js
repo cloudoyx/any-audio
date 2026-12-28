@@ -8,7 +8,7 @@
 import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { emptyProject, migrate, stampForSave, validateProject, ProjectSchemaError } from './schema.js'
+import { emptyProject, migrate, refuseNewerSchema, schemaVersionFor, stampForSave, validateProject, ProjectSchemaError } from './schema.js'
 import {
   MATERIAL_INDEX,
   materialsDir,
@@ -68,6 +68,9 @@ export async function createProject(workspaceRoot, { name, id, musicGrid, sample
   const project = emptyProject({ id: projectId, name: title, sampleRate })
   if (musicGrid) project.musicGrid = musicGrid
   project.history = [{ at: project.createdAt, by, note }]
+  // A grid chosen at creation is already a 0.7.5 field, so the very first file has
+  // to say so. Without a grid the project stays v1 and 0.7.4 keeps opening it.
+  project.schemaVersion = schemaVersionFor(project)
   validateProject(project)
 
   await mkdir(materialsDir(workspaceRoot, projectId), { recursive: true })
@@ -152,7 +155,17 @@ export async function readDraft(workspaceRoot, projectId) {
 }
 
 export async function writeDraft(workspaceRoot, projectId, project) {
-  await atomicWriteJson(draftFile(workspaceRoot, projectId), project)
+  // A draft is what `保存` promotes, so it carries the header that save would
+  // write: envelopes under a v1 draft would become a project file an old build
+  // opens and then drops them from. The rest stays unvalidated — this is work in
+  // progress, and the editor already checked each edit it applied.
+  //
+  // The one exception is a header from a newer build: relabelling v3 as v1 would
+  // overwrite a draft that build can still promote, so the write is refused and
+  // the file already on disk is left alone.
+  refuseNewerSchema(project)
+  const draft = { ...project, schemaVersion: schemaVersionFor(project) }
+  await atomicWriteJson(draftFile(workspaceRoot, projectId), draft)
 }
 
 export async function deleteDraft(workspaceRoot, projectId) {

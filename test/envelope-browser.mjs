@@ -1,54 +1,39 @@
 #!/usr/bin/env node
 /**
- * 片段音量与声像包络：真实浏览器端到端实测（Edge + playwright-core）。
+ * 片段音量与声像包络：真实浏览器端到端实测（Edge/Chrome + playwright-core）。
  *
  * 挂载生产代码 ClipBayPanel（含 useProject 撤销历史、草稿防抖保存、保存校验、
  * usePlayback WebAudio 走带、Timeline、ClipProperties 与 EnvelopeEditor）。
  * 所有 /api/dsh-any-audio/** 请求都在内存桩里完成：草稿与保存分离，保存和草稿
  * 都经 validateProject 严格校验，媒体接口返回真实合成的立体声 WAV。
  *
- * playwright-core 取自 D:/AnyAudio/node_modules（或环境变量 PLAYWRIGHT_CORE_DIR）。
+ * playwright-core 与浏览器由 test/browser-deps.mjs 解析：显式环境变量优先，其次本仓库依赖，最后本机 Edge/Chrome。
  * Run: node test/envelope-browser.mjs
  */
 import assert from 'node:assert/strict'
-import { access, mkdir, writeFile } from 'node:fs/promises'
+import { mkdir } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { createRequire } from 'node:module'
 import { build } from 'esbuild'
 import { encodeWav } from '../src/audio/wav.js'
 import { emptyProject, defaultTrack, defaultItem, validateProject } from '../src/project/schema.js'
+import { findBrowser, loadPlaywright } from './browser-deps.mjs'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const outDir = join(root, 'test', 'out')
 
-const requireFromAnyAudio = createRequire('D:/AnyAudio/package.json')
-let playwright
+let chromium
 try {
-  const custom = process.env.PLAYWRIGHT_CORE_DIR
-  playwright = custom ? createRequire(import.meta.url)(custom) : requireFromAnyAudio('playwright-core')
-} catch {
-  try { playwright = createRequire(import.meta.url)('playwright-core') }
-  catch (error) {
-    console.log('envelope-browser: playwright-core 不可用，跳过：' + error.message)
-    process.exit(0)
-  }
+  ({ chromium } = loadPlaywright())
+} catch (error) {
+  console.error('envelope-browser: ' + error.message)
+  process.exit(1)
 }
-const { chromium } = playwright
 
-async function exists(path) { try { await access(path); return true } catch { return false } }
-const edgeCandidates = [
-  process.env.ENVELOPE_EDGE,
-  'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
-  'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
-].filter(Boolean)
-let executablePath = null
-for (const candidate of edgeCandidates) {
-  if (await exists(candidate)) { executablePath = candidate; break }
-}
+const executablePath = findBrowser(chromium)
 if (!executablePath) {
-  console.log('envelope-browser: 未找到 Edge，跳过浏览器实测')
-  process.exit(0)
+  console.error('envelope-browser: 未找到可用浏览器，请设置 ROLL_CHROME/ENVELOPE_EDGE，或先运行 npx playwright-core install chromium')
+  process.exit(1)
 }
 
 function makeProject() {
@@ -109,7 +94,7 @@ const bundle = await build({
   },
   bundle: true, write: false, format: 'iife', platform: 'browser', target: ['chrome120'],
   legalComments: 'none', charset: 'utf8', define: { 'process.env.NODE_ENV': '"development"' },
-  nodePaths: [join(root, 'node_modules'), 'D:/AnyAudio/node_modules'], logLevel: 'warning',
+  nodePaths: [join(root, 'node_modules')], logLevel: 'warning',
 })
 const script = bundle.outputFiles[0].text
 

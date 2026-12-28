@@ -16,6 +16,7 @@ import { once } from 'node:events'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { findBrowser, hasFfmpeg, loadPlaywright } from './browser-deps.mjs'
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
 
@@ -294,25 +295,20 @@ await test('unseekable seeks warn only after 3 real failures, not during metadat
 
 let chromium = null
 try {
-  ({ chromium } = createRequire(import.meta.url)('playwright-core'))
-} catch { /* optional */ }
+  ({ chromium } = loadPlaywright())
+} catch { /* optional: the browser half reports and skips below */ }
 
-let chromePath = process.env.ROLL_CHROME || ''
-if (!chromePath) {
-  const candidates = [
-    'C:/Users/Administrator/AppData/Local/ms-playwright/chromium-1217/chrome-win64/chrome.exe',
-    'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
-  ]
-  for (const candidate of candidates) {
-    try { readFileSync(candidate); chromePath = candidate; break } catch { /* next */ }
-  }
-}
+const chromePath = chromium ? findBrowser(chromium) : null
 
-let ffmpegOk = false
-try { execFileSync('ffmpeg', ['-version'], { stdio: 'ignore' }); ffmpegOk = true } catch { /* skip */ }
+const ffmpegOk = hasFfmpeg()
 
 if (!chromium || !chromePath || !ffmpegOk) {
-  console.log('skip real-decoder preview tests (needs ffmpeg, playwright-core and Chromium/Edge)')
+  const missing = [!chromium && 'playwright-core', !chromePath && 'Chromium/Edge/Chrome', !ffmpegOk && 'ffmpeg'].filter(Boolean)
+  if (process.env.PREVIEW_REQUIRE_BROWSER === '1') {
+    console.error('real-decoder preview tests cannot run, missing: ' + missing.join(', '))
+    process.exit(1)
+  }
+  console.log('skip real-decoder preview tests (needs ' + missing.join(', ') + ')')
 } else {
   const { build } = createRequire(import.meta.url)('esbuild')
   // Red 0-4s, lime 4-8s, blue 8-12s; long GOPs make seeking genuinely decode.

@@ -370,6 +370,84 @@ await test('音高：极值有限、preserveLength 保槽、串联净倍率与�
   near(span.playSpanBuffer, 0.5, 1e-9, '0.5× 在 1s 时间线内消费 0.5s 素材')
 })
 
+await test('变调在链首：先拟合片长再还原预留尾音，混响/延迟尾音有声，慢速不泄原声', () => {
+  const SLOT = Math.round(0.5 * SR)
+  const TAIL = Math.round(2 * SR)
+  const padded = () => {
+    const l = new Float32Array(SLOT + TAIL)
+    for (let i = 0; i < SLOT; i++) l[i] = Math.sin((2 * Math.PI * 300 * i) / SR) * 0.5
+    return [Float32Array.from(l), Float32Array.from(l)]
+  }
+  const windowPeak = (channels, fromSec, toSec) => peakOf([channels[0].subarray(Math.round(fromSec * SR), Math.round(toSec * SR))])
+  const reverb = { type: 'reverb', roomSize: 0.85, damping: 0.2, wet: 0.6, dry: 0.6, width: 0.8 }
+  const pitch = { type: 'pitch', rate: 1.25, pitchSemitones: 0, preservePitch: true }
+  // 0.5s 片长 + 2s 预留尾音：链首变调只拟合到片长，尾音空间要原样还回来。
+  const reverbAfterPitch = applyFxChain(padded(), SR, [pitch, reverb], { preserveLength: true, lengthFrames: SLOT })
+  const reverbBeforePitch = applyFxChain(padded(), SR, [reverb, pitch], { preserveLength: true, lengthFrames: SLOT })
+  for (const [label, out] of [['变调在前', reverbAfterPitch], ['混响在前', reverbBeforePitch]]) {
+    assert.equal(out[0].length, SLOT + TAIL, label + '：片长与预留尾音都要保留')
+    assert.ok(windowPeak(out, 0.55, 2.4) > 0.005, label + '：片段结束后混响尾音应可闻（峰值 ' + windowPeak(out, 0.55, 2.4).toFixed(4) + '）')
+  }
+  const delay = { type: 'delay', timeSec: 0.25, feedback: 0.5, wet: 0.6, dry: 0.6, pingPong: false }
+  const delayAfterPitch = applyFxChain(padded(), SR, [pitch, delay], { preserveLength: true, lengthFrames: SLOT })
+  assert.equal(delayAfterPitch[0].length, SLOT + TAIL, '延迟排在变调之后同样占满尾音空间')
+  assert.ok(windowPeak(delayAfterPitch, 0.55, 2.4) > 0.005, '片段结束后延迟回声应可闻（峰值 ' + windowPeak(delayAfterPitch, 0.55, 2.4).toFixed(4) + '）')
+
+  // 连续变调只拟合一次：净 1x 时片内素材保持不变，尾音空间不被吃掉。
+  const seriesDry = applyFxChain(padded(), SR, [{ type: 'pitch', rate: 2 }, { type: 'pitch', rate: 0.5 }], { preserveLength: true, lengthFrames: SLOT })
+  assert.equal(seriesDry[0].length, SLOT + TAIL, '连续变调也保留片长与尾音空间')
+  const reference = padded()
+  let seriesDryDiff = 0
+  for (let i = 0; i < SLOT - 16; i++) seriesDryDiff = Math.max(seriesDryDiff, Math.abs(seriesDry[0][i] - reference[0][i]))
+  assert.ok(seriesDryDiff < 0.005, '2x 再 0.5x 后片内素材保持（非末点最大差 ' + seriesDryDiff + '）')
+  const seriesTail = applyFxChain(padded(), SR, [{ type: 'pitch', rate: 2 }, { type: 'pitch', rate: 0.5 }, reverb], { preserveLength: true, lengthFrames: SLOT })
+  assert.equal(seriesTail[0].length, SLOT + TAIL, '连续变调加混响保留尾音空间')
+  assert.ok(windowPeak(seriesTail, 0.55, 2.4) > 0.005, '连续变调后的混响尾音同样可闻（峰值 ' + windowPeak(seriesTail, 0.55, 2.4).toFixed(4) + '）')
+
+  // 慢速：尾区必须是静音，否则就是把片内原声拖进了预留空间。
+  const slow = applyFxChain(padded(), SR, [{ type: 'pitch', rate: 0.5, pitchSemitones: 0, preservePitch: false }, { type: 'reverb', wet: 0, dry: 1 }], { preserveLength: true, lengthFrames: SLOT })
+  assert.equal(slow[0].length, SLOT + TAIL, '慢速变调保留片长与尾音空间')
+  assert.ok(windowPeak(slow, 0.02, 0.48) > 0.2, '慢速变调后片内仍有声')
+  assert.equal(windowPeak(slow, 0.51, 2.49), 0, '慢速不把原声带进预留尾音：尾区必须静音')
+})
+
+await test('导出渲染：片段链首变调后混响尾音在片尾之后真实可闻，慢速不泄干声', async () => {
+  const material = tone(1, 220, 0.5)
+  const spacer = { ...defaultItem('itm_sp', 'mat_a'), startSec: 2.6, inSec: 0, outSec: 1, muted: true }
+  const clip = (fx) => ({ ...defaultItem('itm_a', 'mat_a'), inSec: 0, outSec: 0.6, fx })
+  const reverb = { type: 'reverb', roomSize: 0.85, damping: 0.2, wet: 0.6, dry: 0.6, width: 0.8 }
+  const pitch = { type: 'pitch', rate: 1.25, pitchSemitones: 0, preservePitch: true }
+  const tailPeak = (rendered) => peakOf([rendered.channels[0].subarray(Math.round(0.65 * SR), Math.round(2.4 * SR))])
+  const slotPeak = (rendered) => peakOf([rendered.channels[0].subarray(0, Math.round(0.55 * SR))])
+
+  const tailed = await makeProject({
+    id: 'prj_pitch_tail_audible',
+    materials: { mat_a: material },
+    tracks: [{ ...defaultTrack('trk_a'), items: [clip([pitch, reverb]), spacer] }],
+  })
+  const rendered = await renderProject({ project: tailed, workspaceRoot })
+  assert.ok(slotPeak(rendered) > 0.1, '片段本身仍有声')
+  assert.ok(tailPeak(rendered) > 0.005, '片尾之后的混响尾音必须可闻（峰值 ' + tailPeak(rendered).toFixed(4) + '）')
+
+  // 对照：同一条链去掉混响后片尾必须静音，证明上面测到的能量只可能来自尾音。
+  const plain = await makeProject({
+    id: 'prj_pitch_tail_plain',
+    materials: { mat_a: material },
+    tracks: [{ ...defaultTrack('trk_a'), items: [clip([pitch]), spacer] }],
+  })
+  assert.equal(tailPeak(await renderProject({ project: plain, workspaceRoot })), 0, '没有尾音效果时片尾之后必须静音')
+
+  // 慢速 + 直通混响：片尾之后不能残留被拉长的原声。
+  const slow = await makeProject({
+    id: 'prj_pitch_tail_slow',
+    materials: { mat_a: material },
+    tracks: [{ ...defaultTrack('trk_a'), items: [clip([{ type: 'pitch', rate: 0.5, pitchSemitones: 0, preservePitch: false }, { type: 'reverb', wet: 0, dry: 1 }]), spacer] }],
+  })
+  const slowRendered = await renderProject({ project: slow, workspaceRoot })
+  assert.ok(slotPeak(slowRendered) > 0.1, '慢速变调后片内仍有声')
+  assert.equal(tailPeak(slowRendered), 0, '慢速不把原声泄露到片尾之后')
+})
+
 await test('串联与极值：全七类串联、顺序敏感、masterFx 在 masterFader 之后且全参数极值合法有限', async () => {
   const src = mixTone(1)
   const eqCompEq = [

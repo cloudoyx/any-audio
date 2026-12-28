@@ -120,26 +120,35 @@ export function referencesFor(project, materialId) {
 }
 
 /**
+ * The refusal a delete earns while a clip still points at the material.
+ *
+ * Exported because a batch has to check every delete against the arrangement it
+ * will leave behind *before* the first file is removed, and both doors must say
+ * the same sentence. Naming the clips is the difference between "refused" and
+ * "here is what to do next": an Agent told only the count sends the same call
+ * again (improvement plan 03, I-40).
+ */
+export function assertMaterialUnused(project, materialId) {
+  const used = referencesFor(project, materialId)
+  if (used.length === 0) return
+  const plural = used.length === 1 ? 'clip' : 'clips'
+  const where = used
+    .slice(0, 6)
+    .map((row) => `${row.label || row.itemId} on "${row.trackName}"`)
+    .join(', ')
+  const more = used.length > 6 ? ` and ${used.length - 6} more` : ''
+  throw new MaterialError(
+    `this material is still used by ${used.length} ${plural} (${where}${more}); remove or re-point those clips first, then delete it`,
+  )
+}
+
+/**
  * Delete a material only when nothing references it. Deleting an item never
  * touches the material (spec §6.5): the same material can be used twice.
  */
 export async function deleteMaterial(workspaceRoot, projectId, materialId, { deleteFiles = true } = {}) {
   const project = await readProject(workspaceRoot, projectId)
-  const used = referencesFor(project, materialId)
-  if (used.length > 0) {
-    const plural = used.length === 1 ? 'clip' : 'clips'
-    // Naming the clips is the difference between "refused" and "here is what to
-    // do next": an Agent that is told only the count sends the same call again
-    // (improvement plan 03, I-40).
-    const where = used
-      .slice(0, 6)
-      .map((row) => `${row.label || row.itemId} on "${row.trackName}"`)
-      .join(', ')
-    const more = used.length > 6 ? ` and ${used.length - 6} more` : ''
-    throw new MaterialError(
-      `this material is still used by ${used.length} ${plural} (${where}${more}); remove or re-point those clips first, then delete it`,
-    )
-  }
+  assertMaterialUnused(project, materialId)
   const index = await readMaterialIndex(workspaceRoot, projectId)
   const entry = findMaterial(index, materialId)
   if (!entry) throw new MaterialError(`material "${materialId}" is not in project "${projectId}"`)

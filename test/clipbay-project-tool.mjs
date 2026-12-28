@@ -301,6 +301,210 @@ await test('target:"material" rejects an unknown id and any field but delete', a
   assert.match(wrongField.error, /never be edited/, 'the refusal explains that audio is not editable')
 })
 
+// A batch is decided before it is written (0.7.5). Deleting an idle material used
+// to happen where the change was listed, so a later change that failed validation
+// answered "nothing was saved" after the audio file was already gone, and a batch
+// could not remove a clip plus the material only that clip used, because the
+// delete ran while the saved project still referenced it.
+await test('update checks the whole batch before it deletes an unused material', async () => {
+  const made = await call({ mode: 'create', name: '批量删除' })
+  assert.equal(made.ok, true, made.error)
+  const batchId = made.projectId
+  const placed = await call({
+    mode: 'add_material',
+    projectId: batchId,
+    sourcePath: await writeTone('batch-clip.wav', 3, 520),
+    kind: 'foley',
+    trackName: '音效',
+  })
+  assert.equal(placed.ok, true, placed.error)
+  const clipId = placed.clip.id
+  const clipMaterial = placed.material.id
+  const idleId = (await call({
+    mode: 'add_material',
+    projectId: batchId,
+    sourcePath: await writeTone('batch-idle.wav', 1, 640),
+    kind: 'foley',
+  })).materials.at(-1).id
+  const idleFile = join(workspaceRoot, '.anyaudio', 'projects', batchId, 'materials', idleId + '.wav')
+  assert.equal(existsSync(idleFile), true, 'the idle material is on disk to begin with')
+  const removeIdle = { target: 'material', materialId: idleId, field: 'delete' }
+  const historyBefore = (await readProject(workspaceRoot, batchId)).history.length
+
+  // Envelope validation runs after the whole batch is applied, which is exactly
+  // the shape that used to lose the file first and report the error second.
+  const refused = await call({
+    mode: 'update',
+    projectId: batchId,
+    changes: [removeIdle, { target: 'clip', clipId, field: 'envelopeGainDb', value: [{ timeSec: 99, value: 3 }] }],
+  })
+  assert.equal(refused.ok, false)
+  assert.match(refused.error, /timeSec/, 'the envelope is what refused the batch')
+  assert.equal(existsSync(idleFile), true, 'a refused batch must not remove the material file')
+  assert.ok((await readMaterialIndex(workspaceRoot, batchId)).materials.some((row) => row.id === idleId), 'nor its record')
+  assert.equal((await readProject(workspaceRoot, batchId)).history.length, historyBefore, 'nor write a history entry')
+
+  // The duration limit is checked at the same point and must leave no half state.
+  const tooLong = await call({
+    mode: 'update',
+    projectId: batchId,
+    changes: [removeIdle, { target: 'clip', clipId, field: 'startSec', value: 1000 }],
+  })
+  assert.equal(tooLong.ok, false)
+  assert.match(tooLong.error, /limit is/)
+  assert.equal(existsSync(idleFile), true, 'the file is still there after a duration refusal')
+  assert.ok((await readMaterialIndex(workspaceRoot, batchId)).materials.some((row) => row.id === idleId))
+
+  // The ordering that used to be impossible: a clip and the material only it used,
+  // in one call, with the deletes listed before they are carried out.
+  const removed = await call({
+    mode: 'update',
+    projectId: batchId,
+    changes: [
+      { target: 'clip', clipId, field: 'delete' },
+      removeIdle,
+      { target: 'material', materialId: clipMaterial, field: 'delete' },
+    ],
+  })
+  assert.equal(removed.ok, true, removed.error)
+  assert.ok(removed.applied.some((note) => /删除片段/.test(note)), 'the clip delete is reported')
+  assert.equal(existsSync(idleFile), false, 'the idle material goes with the batch')
+  const afterIndex = await readMaterialIndex(workspaceRoot, batchId)
+  assert.ok(!afterIndex.materials.some((row) => row.id === idleId), 'its record goes too')
+  assert.ok(!afterIndex.materials.some((row) => row.id === clipMaterial), 'and the one the deleted clip held')
+  assert.equal((await readProject(workspaceRoot, batchId)).tracks.flatMap((track) => track.items).length, 0)
+})
+
+await test('a batch removes no material when one listed delete is still used', async () => {
+  const made = await call({ mode: 'create', name: '批量校验' })
+  const batchId = made.projectId
+  const placed = await call({
+    mode: 'add_material',
+    projectId: batchId,
+    sourcePath: await writeTone('batch-used.wav', 2, 560),
+    kind: 'foley',
+    trackName: '音效',
+  })
+  const usedId = placed.material.id
+  const idleId = (await call({
+    mode: 'add_material',
+    projectId: batchId,
+    sourcePath: await writeTone('batch-free.wav', 1, 600),
+    kind: 'foley',
+  })).materials.at(-1).id
+  const idleFile = join(workspaceRoot, '.anyaudio', 'projects', batchId, 'materials', idleId + '.wav')
+
+  const refused = await call({
+    mode: 'update',
+    projectId: batchId,
+    changes: [
+      { target: 'material', materialId: idleId, field: 'delete' },
+      { target: 'material', materialId: usedId, field: 'delete' },
+    ],
+  })
+  assert.equal(refused.ok, false)
+  assert.match(refused.error, /still used by 1 clip/)
+  assert.match(refused.error, /on "/, 'the refusal still names the clip that holds it')
+  assert.equal(existsSync(idleFile), true, 'the valid delete in front of it must not have run')
+  const index = await readMaterialIndex(workspaceRoot, batchId)
+  assert.ok(index.materials.some((row) => row.id === idleId), 'the idle material is untouched')
+  assert.ok(index.materials.some((row) => row.id === usedId), 'and so is the used one')
+
+  const twice = await call({
+    mode: 'update',
+    projectId: batchId,
+    changes: [
+      { target: 'material', materialId: idleId, field: 'delete' },
+      { target: 'material', materialId: idleId, field: 'delete' },
+    ],
+  })
+  assert.equal(twice.ok, false)
+  assert.match(twice.error, /more than once/, 'a repeated delete is refused instead of leaving a half state')
+  assert.equal(existsSync(idleFile), true, 'refused before the first delete ran')
+})
+
+await test('a rejected save leaves every material on disk', async () => {
+  const made = await call({ mode: 'create', name: '保存失败保护' })
+  const batchId = made.projectId
+  const idleId = (await call({
+    mode: 'add_material',
+    projectId: batchId,
+    sourcePath: await writeTone('save-guard.wav', 1, 620),
+    kind: 'foley',
+  })).materials.at(-1).id
+  const idleFile = join(workspaceRoot, '.anyaudio', 'projects', batchId, 'materials', idleId + '.wav')
+  const historyBefore = (await readProject(workspaceRoot, batchId)).history.length
+
+  // masterFaderDb outside -120..120 passes the field setter and is rejected by the
+  // save-time schema, so this is the one write that fails *after* validation.
+  const result = await call({
+    mode: 'update',
+    projectId: batchId,
+    changes: [
+      { target: 'material', materialId: idleId, field: 'delete' },
+      { target: 'project', field: 'masterFaderDb', value: 500 },
+    ],
+  })
+  assert.equal(result.ok, false)
+  assert.match(result.error, /masterFaderDb/)
+  assert.equal(existsSync(idleFile), true, 'the material is only deleted after the project is saved')
+  assert.ok((await readMaterialIndex(workspaceRoot, batchId)).materials.some((row) => row.id === idleId))
+  assert.equal((await readProject(workspaceRoot, batchId)).history.length, historyBefore, 'nothing was recorded')
+})
+
+await test('a file that cannot be removed keeps the saved edit and names the material', async () => {
+  const made = await call({ mode: 'create', name: '批量部分成功' })
+  const batchId = made.projectId
+  const placed = await call({
+    mode: 'add_material',
+    projectId: batchId,
+    sourcePath: await writeTone('partial-clip.wav', 2, 480),
+    kind: 'foley',
+    trackName: '音效',
+  })
+  const clipId = placed.clip.id
+  const goerId = (await call({
+    mode: 'add_material',
+    projectId: batchId,
+    sourcePath: await writeTone('partial-go.wav', 1, 500),
+    kind: 'foley',
+  })).materials.at(-1).id
+  const stuckId = (await call({
+    mode: 'add_material',
+    projectId: batchId,
+    sourcePath: await writeTone('partial-stuck.wav', 1, 540),
+    kind: 'foley',
+  })).materials.at(-1).id
+  const goerFile = join(workspaceRoot, '.anyaudio', 'projects', batchId, 'materials', goerId + '.wav')
+  const stuckPath = join(workspaceRoot, '.anyaudio', 'projects', batchId, 'materials', stuckId + '.wav')
+  // A non-empty directory where the audio file should be: removing it fails, the
+  // same shape as a file Windows will not release.
+  await rm(stuckPath, { force: true })
+  await mkdir(stuckPath, { recursive: true })
+  await writeFile(join(stuckPath, 'keep.txt'), 'busy')
+
+  const result = await call({
+    mode: 'update',
+    projectId: batchId,
+    changes: [
+      { target: 'clip', clipId, field: 'label', value: '改过名字' },
+      { target: 'material', materialId: goerId, field: 'delete' },
+      { target: 'material', materialId: stuckId, field: 'delete' },
+    ],
+  })
+  assert.equal(result.ok, true, 'the edit is saved, so the call itself did not fail')
+  assert.equal(existsSync(goerFile), false, 'the file that could be removed is gone')
+  assert.equal(result.failedDeletes?.length, 1, 'the one that could not be removed is named')
+  assert.equal(result.failedDeletes[0].materialId, stuckId)
+  assert.ok(result.failedDeletes[0].error.length > 0, 'with the reason the system gave')
+  const index = await readMaterialIndex(workspaceRoot, batchId)
+  assert.ok(index.materials.some((row) => row.id === stuckId), 'its record stays, so the delete can be retried')
+  assert.equal((await readProject(workspaceRoot, batchId)).tracks[0].items[0].label, '改过名字', 'the clip change is on disk')
+  const text = projectToolDefinition.output.render({ mode: 'update' }, result).map((block) => block.text).join('\n')
+  assert.match(text, /could not be removed/, 'the reply says what is left behind')
+  assert.match(text, /Do not resend the whole batch/, 'and warns against replaying the saved changes')
+})
+
 await test('add_material reuses an existing track with the same name', async () => {
   const tone = await writeTone('tone-b.wav', 2, 330)
   const result = await call({

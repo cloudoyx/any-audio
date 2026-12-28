@@ -1,16 +1,26 @@
-// Real decoder smoke test. Requires ffmpeg, playwright-core and Edge or ROLL_CHROME.
-import { createRequire } from 'node:module'
-import { execFileSync } from 'node:child_process'
 import { build } from 'esbuild'
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
 import { readFileSync } from 'node:fs'
-const { chromium } = createRequire(import.meta.url)('playwright-core')
+import { execFileSync } from 'node:child_process'
+import { findBrowser, hasFfmpeg, loadPlaywright, root } from './browser-deps.mjs'
+
+// Real decoder smoke test: ffmpeg (or PREVIEW_MP4), playwright-core and a Chromium/Edge/Chrome.
+const { chromium } = loadPlaywright()
+const executablePath = findBrowser(chromium)
+if (!executablePath) {
+  console.error('preview-media-074: 未找到可用浏览器，请设置 ROLL_CHROME，或先运行 npx playwright-core install chromium')
+  process.exit(1)
+}
 const file = process.env.PREVIEW_MP4
+if (!file && !hasFfmpeg()) {
+  console.error('preview-media-074: 需要 ffmpeg，或用 PREVIEW_MP4 指向视频文件')
+  process.exit(1)
+}
 const data = file ? readFileSync(file) : execFileSync('ffmpeg', ['-loglevel','error',...['red','lime','blue'].flatMap(c=>['-f','lavfi','-i','color='+c+':size=320x180:rate=24:duration=4']),'-filter_complex','[0:v][1:v][2:v]concat=n=3:v=1:a=0','-c:v','libvpx','-g','96','-f','webm','pipe:1'])
 const bundle = await build({
-  stdin:{resolveDir:process.env.PREVIEW_ROOT || process.cwd(),contents:`
+  stdin:{resolveDir:process.env.PREVIEW_ROOT || root,contents:`
     import React from 'react'
     import {createRoot} from 'react-dom/client'
     import {Preview} from './src/client/clipbay/preview.js'
@@ -47,7 +57,7 @@ server.listen(0,'127.0.0.1')
 await once(server,'listening')
 let browser
 try {
-  browser=await chromium.launch({executablePath:process.env.ROLL_CHROME||'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',headless:true})
+  browser=await chromium.launch({executablePath,headless:true})
   const page=await browser.newPage()
   page.on('pageerror',err=>console.error(err.message))
   await page.goto('http://127.0.0.1:'+server.address().port)

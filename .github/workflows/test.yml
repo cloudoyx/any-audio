@@ -50,3 +50,25 @@ jobs:
       # 停顿里的字头归属：连唱、微隙、长停顿、连续休止、句首留白。
       - name: singing onsets
         run: python -X utf8 test/singing-onsets.py
+
+  # 浏览器实测单独成作业：要真实 Edge/Chromium 与 ffmpeg，日常 test 作业不装这些。
+  # PREVIEW_REQUIRE_BROWSER=1 让预览真实解码用例在缺依赖时失败而不是静默跳过。
+  browser:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      # windows 镜像自带 Edge；ffmpeg 是真实解码用例的生成源。
+      - name: ffmpeg
+        run: choco install ffmpeg --no-progress -y
+      - name: ffmpeg check
+        run: ffmpeg -version
+      - name: browser suites
+        env:
+          PREVIEW_REQUIRE_BROWSER: '1'
+        run: |
+          node test/preview-video-sync.mjs
+          npm run test:browser

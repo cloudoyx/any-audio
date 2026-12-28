@@ -20,7 +20,7 @@ import { isAbsolute, resolve } from 'node:path'
 import { contentEndSec, LIMITS, TRACK_CATEGORIES, MATERIAL_KINDS, MAX_FX_PER_CHAIN, MAX_EQ_BANDS, validateFxChain, validateEnvelopes } from '../project/schema.js'
 import { sliceEnvelope } from '../project/envelopes.js'
 import { createProject, listProjects, readDraft, readMaterialIndex, readProject, saveProject, writeMaterialIndex } from '../project/store.js'
-import { ensureMaterialLevels, findMaterial, registerMaterial, deleteMaterial, referencesFor } from '../project/materials.js'
+import { assertMaterialUnused, ensureMaterialLevels, findMaterial, registerMaterial, deleteMaterial, referencesFor } from '../project/materials.js'
 import { importFile, importGeneratedMaterial } from '../project/import.js'
 import { EXPORT_NORMALIZE_PEAK_DB, exportProject, renderProject } from '../project/render.js'
 import { resolveChain } from '../audio/fx.js'
@@ -658,62 +658,123 @@ async function runRead(workspaceRoot, args) {
 }
 
 /**
- * `target:"material"` — the one update that reaches outside project.json.
+ * `target:"material"` — the one update that reaches outside project.json and
+ * removes a file, so it is the one change a batch has to decide before it writes.
  *
  * A material is not a field on an arrangement, it is a file plus its record, so
- * deleting one cannot be a field assignment. `deleteMaterial` already refuses to
- * remove something a clip still points at, which is the rule spec §6.5 asks for;
- * what was missing was any way to reach it (improvement plan 03, I-40 — the
- * function was imported and never called, so 398 MB of orphans in one project
- * had neither a door nor a list).
+ * deleting one cannot be a field assignment (improvement plan 03, I-40: 398 MB of
+ * orphans in one project had neither a door nor a list). Two rules follow, and
+ * both live here rather than inside the apply loop:
+ *
+ *   - every delete is checked against the arrangement the batch leaves behind, so
+ *     one update may remove a clip and the material only that clip used. Deleting
+ *     where the change was listed re-read the saved project, still saw the clip,
+ *     and refused a list the caller had written in the right order;
+ *   - nothing is removed until the whole edit has been saved. A later change that
+ *     failed validation (an envelope outside the final clip length, a project over
+ *     the duration limit) used to answer "nothing was saved" after the audio file
+ *     was already gone — a saved reference to a file that no longer exists.
  */
-async function applyMaterialUpdate(workspaceRoot, project, { materialId, field }) {
-  if (field !== 'delete') {
-    throw new Error(`unknown material field "${field}"; the only one is "delete" — a material's audio can never be edited, only removed`)
+function planMaterialDeletes(project, index, changes) {
+  const planned = []
+  const listed = new Set()
+  for (const change of changes) {
+    if (change.field !== 'delete') {
+      throw new Error(`unknown material field "${change.field}"; the only one is "delete" — a material's audio can never be edited, only removed`)
+    }
+    const id = typeof change.materialId === 'string' ? change.materialId.trim() : ''
+    if (!id) throw new Error('target:"material" needs materialId')
+    if (listed.has(id)) {
+      throw new Error(`material "${id}" is listed for deletion more than once in this update; name it once so the batch has one outcome for it. Nothing was deleted.`)
+    }
+    listed.add(id)
+    if (!findMaterial(index, id)) {
+      const known = index.materials.map((entry) => entry.id).join(', ')
+      throw new Error(
+        `material "${id}" is not in project "${project.id}". ${known ? `This project holds: ${known}` : 'This project holds no materials'}. Nothing was deleted.`,
+      )
+    }
+    // Held against the final arrangement, so a batch may delete the clips and then
+    // the material they were the only users of.
+    try {
+      assertMaterialUnused(project, id)
+    } catch (error) {
+      throw new Error(`${error.message}. Nothing was deleted and no other change was saved.`)
+    }
+    planned.push(id)
   }
-  const id = typeof materialId === 'string' ? materialId.trim() : ''
-  if (!id) throw new Error('target:"material" needs materialId')
-  try {
-    await deleteMaterial(workspaceRoot, project.id, id)
-    return `删除素材「${id}」`
-  } catch (error) {
-    const index = await readMaterialIndex(workspaceRoot, project.id)
-    const known = index.materials.map((entry) => entry.id).join(', ')
-    throw new Error(
-      `${error.message}. ${known ? `This project holds: ${known}` : 'This project holds no materials'}.`,
-    )
-  }
+  return planned
 }
 
 async function runUpdate(workspaceRoot, args) {
   const project = await readProject(workspaceRoot, args.projectId)
   const changes = Array.isArray(args.changes) ? args.changes : []
   if (changes.length === 0) throw new Error('changes must contain at least one edit')
-  const notes = []
+  // One entry per change, in the order the batch lists it: either the note the
+  // edit produced, or a material delete that is carried out once everything else
+  // has been validated and saved.
+  const entries = []
   // Clip windows and envelopes are resolved together once the whole batch has
   // been applied: trimming then moving the other end (in any order) is one edit
   // to the listener, so the curve is cut once against the final window.
   const envelopeJobs = new Map()
   for (const change of changes) {
-    // Material deletes touch the index and the disk, so they are awaited in
-    // order with the rest instead of being handed to the synchronous field
-    // setter that every other target uses.
     if (change?.target === 'material') {
-      notes.push(await applyMaterialUpdate(workspaceRoot, project, change))
+      entries.push({ change })
       continue
     }
     const note = applyUpdate(project, change, envelopeJobs)
-    if (note) notes.push(note)
+    if (note) entries.push({ note })
   }
-  notes.push(...resolveClipEnvelopes(project, envelopeJobs))
+  for (const note of resolveClipEnvelopes(project, envelopeJobs)) entries.push({ note })
 
   const end = contentEndSec(project)
   if (end > LIMITS.durationSec) {
     throw new Error(`this edit would make the project ${end.toFixed(1)}s long; the limit is ${LIMITS.durationSec}s`)
   }
-  await saveProject(workspaceRoot, project, { by: 'agent', note: args.note || notes.join('；') })
+
+  // Decide every material delete before the first file is touched, against the
+  // arrangement this batch leaves behind rather than the one on disk.
+  const materialChanges = entries.filter((entry) => entry.change).map((entry) => entry.change)
+  const deletes = materialChanges.length > 0
+    ? planMaterialDeletes(project, await readMaterialIndex(workspaceRoot, project.id), materialChanges)
+    : []
+  let next = 0
+  for (const entry of entries) {
+    if (entry.change) entry.materialId = deletes[next++]
+  }
+  const noteFor = (entry) => entry.note ?? `删除素材「${entry.materialId}」`
+
+  // The save comes first. A rejected write leaves every material on disk, and a
+  // saved arrangement no longer points at what is about to go.
+  await saveProject(workspaceRoot, project, { by: 'agent', note: args.note || entries.map(noteFor).join('；') })
+
+  const applied = []
+  const failed = []
+  for (const entry of entries) {
+    if (!entry.change) {
+      applied.push(entry.note)
+      continue
+    }
+    try {
+      await deleteMaterial(workspaceRoot, project.id, entry.materialId)
+      applied.push(noteFor(entry))
+    } catch (error) {
+      // The edit above is saved, so a file the system will not release must not
+      // read as "the call failed": that would send the caller to re-apply a batch
+      // whose clip and track deletes already happened. Name it and let one delete
+      // be retried on its own.
+      failed.push({ materialId: entry.materialId, error: error instanceof Error ? error.message : String(error) })
+    }
+  }
   const updated = await readProject(workspaceRoot, project.id)
-  return { ok: true, mode: 'update', applied: notes, ...(await projectSummary(workspaceRoot, updated)) }
+  return {
+    ok: true,
+    mode: 'update',
+    applied,
+    ...(failed.length > 0 ? { failedDeletes: failed } : {}),
+    ...(await projectSummary(workspaceRoot, updated)),
+  }
 }
 
 async function runRender(workspaceRoot, args, exec) {
@@ -773,7 +834,8 @@ export const projectToolDefinition = finalizeTool({
     'duck: sourceTrackId (required, the track id whose level drives it), targetDb -40–0 dB (default -9), thresholdDb -60–0 dB (default -42), attackSec 0.001–1 s (default 0.12), releaseSec 0.01–2 s (default 0.4); the sidechain is the clips of that track with their gain, fades and gain envelope, without effects or pan. ' +
     'pitch: rate 0.25–4 (default 1), pitchSemitones -12–12 (default 0), preservePitch boolean (default false); rate is playback speed and a semitone is a 2^(1/12) speed step unless preservePitch keeps the pitch; a clip chain fits the result back into the clip length. ' +
     'Bus: export gain is normalizeGainDb + masterFaderDb, applied once and never re-normalised (normalizeGainDb is measured on the first export toward a ' + EXPORT_NORMALIZE_PEAK_DB + ' dBFS peak and then frozen, so update refuses it, while masterFaderDb is yours, -120–120 dB). masterFx runs after that sum, never before (or a bus limiter would be undone by the fader), holds at most ' + MAX_FX_PER_CHAIN + ' effects like every chain, and exists only on the project, never on a track. A clip runs trim, then gainDb, then fades (cosine; overlapping fades multiply), then fx in array order, then the gain envelope, then pan, then track mute/solo. ' +
-    `Limits: ${LIMITS.tracks} tracks and ${LIMITS.durationSec / 60} minutes. Writes are validated and recorded in project history.`,
+    `Limits: ${LIMITS.tracks} tracks and ${LIMITS.durationSec / 60} minutes. Writes are validated and recorded in project history. `
+      + 'A batch is decided before it is written: every change is validated first, including each material delete against the arrangement that batch leaves behind, and material files are removed only after the edit is saved — so a rejected change removes nothing, and one update may delete a clip and the material only that clip used. If a file cannot be removed the saved edit is kept and the reply names the material to retry.',
   parameters: {
     type: 'object',
     properties: {
@@ -861,6 +923,7 @@ export const projectToolDefinition = finalizeTool({
         materials: { type: 'array', items: { type: 'object', additionalProperties: true } },
         projects: { type: 'array', items: { type: 'object', additionalProperties: true } },
         applied: { type: 'array', items: { type: 'string' } },
+        failedDeletes: { type: 'array', items: { type: 'object', additionalProperties: true } },
         mix: { type: 'object', additionalProperties: true },
         // `null` is a real answer here, not a missing field: importing a picture
         // that carries no audio stream legitimately produces no material and no
@@ -931,7 +994,16 @@ export const projectToolDefinition = finalizeTool({
         return lines.join('\n')
       }
       if (value.mode === 'update') {
-        return [`Applied ${value.applied.length} change(s):`, ...value.applied.map((note) => `- ${note}`)].join('\n')
+        const lines = [`Applied ${value.applied.length} change(s):`, ...value.applied.map((note) => `- ${note}`)]
+        const failed = value.failedDeletes ?? []
+        if (failed.length > 0) {
+          lines.push(
+            `⚠ The edit above is saved, but ${failed.length} material file(s) could not be removed:`,
+            ...failed.map((row) => `- ${row.materialId}: ${row.error}`),
+            'Do not resend the whole batch — its track and clip changes are already on disk. Retry only the delete with target:"material", field:"delete", materialId:"...".',
+          )
+        }
+        return lines.join('\n')
       }
       if (Array.isArray(value.projects)) {
         if (value.projects.length === 0) return 'This workspace has no clip bay projects yet.'

@@ -12,7 +12,7 @@
  */
 export function serializeProject(project) {
   return {
-    schemaVersion: project.schemaVersion,
+    schemaVersion: projectSchemaVersion(project),
     id: project.id,
     name: project.name,
     ...(project.musicGrid ? { musicGrid: { ...project.musicGrid } } : {}),
@@ -95,6 +95,52 @@ const FX_SCALAR_FIELDS = [
 ]
 
 /**
+ * The schemaVersion this file must declare.
+ *
+ * Content decides, never the in-memory header: the host refuses a header from
+ * the future and a 0.7.4 build refuses anything above 1, so a project without
+ * musicGrid or envelopes has to keep saying 1 even after an editor that knows
+ * the newer fields touched it — otherwise saving a plain arrangement would lock
+ * old builds out of it for no reason.
+ *
+ * That rule only holds for versions this build knows. A header from a newer
+ * build (3 and up) is carried through unchanged instead of being restamped from
+ * the content: the fields behind such a header are exactly the ones this build
+ * cannot see, so guessing downward would post a draft the host then writes over
+ * the newer file. The host refuses that body, and it must refuse the number the
+ * file really declares rather than a v1 this editor invented.
+ *
+ * Mirrors `schemaVersionFor` in src/project/schema.js without importing it, for
+ * the same reason as everything else here: this module is evaluated on its own
+ * by the tests. test/clipbay-schema-version.mjs checks that the two agree.
+ */
+export const BASE_SCHEMA_VERSION = 1
+export const PROJECT_SCHEMA_VERSION = 2
+
+export function projectSchemaVersion(project) {
+  if (!project || typeof project !== 'object') return BASE_SCHEMA_VERSION
+  const declared = project.schemaVersion
+  if (Number.isInteger(declared) && declared > PROJECT_SCHEMA_VERSION) return declared
+  const grid = project.musicGrid
+  if (grid && typeof grid === 'object' && !Array.isArray(grid)) return PROJECT_SCHEMA_VERSION
+  for (const track of project.tracks ?? []) {
+    for (const item of track?.items ?? []) {
+      if (envelopePoints(item?.envelopes)) return PROJECT_SCHEMA_VERSION
+    }
+  }
+  return BASE_SCHEMA_VERSION
+}
+
+/** True when either channel holds at least one point, the same rule the field takes. */
+function envelopePoints(envelopes) {
+  if (!envelopes || typeof envelopes !== 'object' || Array.isArray(envelopes)) return false
+  return ENVELOPE_CHANNELS.some((kind) => Array.isArray(envelopes[kind]) && envelopes[kind].length > 0)
+}
+
+/** The channels a clip may carry; a field outside this list is not written. */
+const ENVELOPE_CHANNELS = ['gainDb', 'pan']
+
+/**
  * Clip envelopes, field by field and with no import so this module still loads
  * on its own. Like `fx`, empty arrays are omitted rather than written as `[]`:
  * a channel with no points has no effect, and a clip with no envelopes looks
@@ -103,7 +149,7 @@ const FX_SCALAR_FIELDS = [
 function serializeEnvelopeField(envelopes) {
   if (!envelopes || typeof envelopes !== 'object' || Array.isArray(envelopes)) return {}
   const out = {}
-  for (const kind of ['gainDb', 'pan']) {
+  for (const kind of ENVELOPE_CHANNELS) {
     const list = envelopes[kind]
     if (Array.isArray(list) && list.length > 0) {
       out[kind] = list.map((point) => ({ timeSec: point.timeSec, value: point.value }))

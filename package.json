@@ -46,6 +46,14 @@
     "test/ears-routes.mjs",
     "test/ears-settings.mjs",
     "test/ears-real.mjs",
+    "test/browser-deps.mjs",
+    "test/envelope-data.mjs",
+    "test/envelope-audio.mjs",
+    "test/envelope-browser.mjs",
+    "test/mix-fx-075.mjs",
+    "test/music-grid.mjs",
+    "test/preview-video-sync.mjs",
+    "test/preview-media-074.mjs",
     "test/ears_engine.py",
     "test/fixtures/fake-ears-worker.mjs",
     "engine/ears_common.py",
@@ -89,7 +97,8 @@
     "smoke": "node scripts/smoke.mjs",
     "render": "node scripts/anyaudio-cli.mjs",
     "music:show": "node scripts/ears-music-show.mjs",
-    "test": "node test/verify.mjs && node test/ears-store.mjs && node test/ears-store-regression.mjs && node test/ears-source-staleness.mjs && node test/ears-source-unverified-assets.mjs && node test/ears-history-guidance.mjs && node test/ears-review-073-regressions.mjs && node test/ears-lra.mjs && node test/project-mix-detail-075.mjs",
+    "test": "node test/verify.mjs && node test/ears-store.mjs && node test/ears-store-regression.mjs && node test/ears-source-staleness.mjs && node test/ears-source-unverified-assets.mjs && node test/ears-history-guidance.mjs && node test/ears-review-073-regressions.mjs && node test/ears-lra.mjs && node test/project-mix-detail-075.mjs && node test/envelope-data.mjs && node test/envelope-audio.mjs && node test/mix-fx-075.mjs && node test/music-grid.mjs && node test/preview-video-sync.mjs",
+    "test:browser": "node test/envelope-browser.mjs && node test/preview-media-074.mjs",
     "test:workbuddy": "node --test workbuddy/bridge/test/security.test.mjs workbuddy/bridge/test/address.test.mjs workbuddy/mcp/test/workspace.test.mjs workbuddy/mcp/test/switches.test.mjs workbuddy/mcp/test/startup.test.mjs workbuddy/mcp/test/ears-history.test.mjs",
     "test:client": "node test/client-bundle.mjs",
     "test:settings": "node test/settings.mjs",
@@ -121,6 +130,7 @@
   "license": "MIT",
   "devDependencies": {
     "esbuild": "^0.28.2",
+    "playwright-core": "^1.66.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   }

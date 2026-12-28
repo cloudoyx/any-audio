@@ -653,8 +653,18 @@ export function applyFxChain(channels, sampleRate, chain, context = {}) {
       let end = index
       while (end + 1 < resolved.length && resolved[end + 1].type === 'pitch') end++
       for (let step = index; step <= end; step++) out = applyPitch(out, sampleRate, resolved[step], { preserveLength: false })
-      const target = index === 0 && Number.isFinite(lengthFrames) && lengthFrames > 0 ? Math.round(lengthFrames) : runLength
-      out = preserveLength ? fitChannelsToLength(out, target) : out
+      if (preserveLength) {
+        // A chain that starts with a pitch change owns the clip's slot *and* the
+        // room reserved after it. Fitting the run to the slot alone threw that
+        // room away before a reverb or delay later in the chain could decay into
+        // it, so the tail was silent; fitting to the padded length instead let a
+        // slow rate carry the clip's own sound past its end. Trim to the slot
+        // first, then give the reserved frames back as silence.
+        const slotLength = index === 0 && Number.isFinite(lengthFrames) && lengthFrames > 0 ? Math.round(lengthFrames) : 0
+        const reserved = slotLength > 0 ? Math.max(0, runLength - slotLength) : 0
+        out = fitChannelsToLength(out, slotLength > 0 ? slotLength : runLength)
+        if (reserved > 0) out = fitChannelsToLength(out, slotLength + reserved)
+      }
       index = end
       continue
     }

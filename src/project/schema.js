@@ -1,7 +1,3 @@
-import { validGrid } from './music-grid.js'
-import { ENVELOPE_KINDS, ENVELOPE_RANGES } from './envelopes.js'
-
-export { ENVELOPE_RANGES }
 /**
  * Project file shape: defaults, validation and the schemaVersion migration hook.
  *
@@ -10,8 +6,31 @@ export { ENVELOPE_RANGES }
  * here works on plain objects so the store, the routes, the renderer and the
  * agent tools all share one definition.
  */
+import { validGrid } from './music-grid.js'
+import { ENVELOPE_KINDS, ENVELOPE_RANGES } from './envelopes.js'
 
-export const SCHEMA_VERSION = 1
+export { ENVELOPE_RANGES }
+
+/**
+ * What this build writes for a project that carries a field 0.7.4 cannot
+ * represent (musicGrid, clip envelopes).
+ *
+ * 0.7.4 compares this number and nothing else: `migrate` refuses a version newer
+ * than its own when opening, `validateProject` refuses anything but 1 when
+ * saving. Declaring 2 is therefore the whole refusal mechanism — without it an
+ * old build opens the file, ignores what it does not know and drops it on the
+ * next save, which is exactly the silent loss this version is meant to prevent.
+ */
+export const SCHEMA_VERSION = 2
+
+/**
+ * The last version a 0.7.4 build understands, and what this build still writes
+ * for a project that uses none of the 0.7.5 fields.
+ *
+ * Stamping every file with 2 would lock 0.7.4 out of arrangements it reads
+ * perfectly, so the header follows the content (see `schemaVersionFor`).
+ */
+export const BASE_SCHEMA_VERSION = 1
 
 /** Hard project limits (spec §5.5). Exceeding them is an error, never a silent clamp. */
 export const LIMITS = { durationSec: 15 * 60, tracks: 20 }
@@ -146,7 +165,9 @@ export function defaultItem(id, material) {
   }
 }export function emptyProject({ id, name, sampleRate = 48000, createdAt = nowIso() } = {}) {
   return {
-    schemaVersion: SCHEMA_VERSION,
+    // A fresh in-memory project declares the compatible version; every writer
+    // restamps it from the content with `schemaVersionFor`.
+    schemaVersion: BASE_SCHEMA_VERSION,
     id,
     name,
     sampleRate,
@@ -164,16 +185,64 @@ export function defaultItem(id, material) {
   }
 }
 
+/** True when either envelope channel holds at least one point. */
+export function hasEnvelopePoints(envelopes) {
+  if (!isPlainObject(envelopes)) return false
+  return ENVELOPE_KINDS.some((kind) => Array.isArray(envelopes[kind]) && envelopes[kind].length > 0)
+}
+
 /**
- * Fill in fields a hand-written or older file may be missing, then report the
- * current schemaVersion. v1 is the only version, so the migration body is empty
- * by design — but it must exist and be called (plan M0), or a later field
- * addition silently mishandles every file written before it.
+ * The schemaVersion a project has to declare, decided by what it holds.
+ *
+ * This is the compatibility contract in both directions, and it is the reason
+ * the header is derived rather than carried: a project with a 0.7.5-only field
+ * must say 2 so an older build refuses it instead of opening it and losing that
+ * field on the next save, while one without must stay 1 so the same build keeps
+ * opening it. Deriving it also means the block lifts as soon as the content
+ * does: remove the last envelope or the grid and the next save is v1 again,
+ * which is what keeps a version bump from becoming a one-way door.
+ */
+export function schemaVersionFor(project) {
+  if (!isPlainObject(project)) return BASE_SCHEMA_VERSION
+  if (isPlainObject(project.musicGrid)) return SCHEMA_VERSION
+  for (const track of Array.isArray(project.tracks) ? project.tracks : []) {
+    for (const item of Array.isArray(track?.items) ? track.items : []) {
+      if (hasEnvelopePoints(item?.envelopes)) return SCHEMA_VERSION
+    }
+  }
+  return BASE_SCHEMA_VERSION
+}
+
+/**
+ * Refuse a header this build cannot represent before a writer replaces a file.
+ *
+ * Deriving the header from the content only holds for versions this build knows.
+ * A draft written by a newer build carries a number and fields that are not here,
+ * so restamping it with `schemaVersionFor` would relabel v3 as v1 and write that
+ * over a file the newer build can still promote — the fields behind v3 are exactly
+ * the ones this build cannot see, so the guess would be silent loss. Refusing
+ * leaves the newer file untouched.
+ */
+export function refuseNewerSchema(project) {
+  const declared = project?.schemaVersion
+  if (Number.isInteger(declared) && declared > SCHEMA_VERSION) {
+    fail(`project schemaVersion ${declared} is newer than this plugin understands (${SCHEMA_VERSION})`)
+  }
+}
+
+/**
+ * Fill in fields a hand-written or older file may be missing, refuse a file that
+ * declares a version this build has never heard of, and report the version its
+ * content actually needs.
+ *
+ * A declared 2 whose 0.7.5 fields are all gone comes back as 1: the header
+ * describes the file, so a project that no longer needs v2 must not keep
+ * claiming it and locking 0.7.4 out.
  */
 export function migrate(raw) {
   if (!isPlainObject(raw)) fail('project file is not a JSON object')
-  const version = Number.isInteger(raw.schemaVersion) ? raw.schemaVersion : 1
-  if (version < 1) fail(`project schemaVersion ${version} is not valid`)
+  const version = Number.isInteger(raw.schemaVersion) ? raw.schemaVersion : BASE_SCHEMA_VERSION
+  if (version < BASE_SCHEMA_VERSION) fail(`project schemaVersion ${version} is not valid`)
   if (version > SCHEMA_VERSION) {
     fail(`project schemaVersion ${version} is newer than this plugin understands (${SCHEMA_VERSION})`)
   }
@@ -182,7 +251,9 @@ export function migrate(raw) {
   const project = {
     ...emptyProject({ id: raw.id, name: raw.name ?? 'untitled', sampleRate: raw.sampleRate ?? 48000, createdAt }),
     ...raw,
-    schemaVersion: SCHEMA_VERSION,
+    // Decided from the content at the end of this function, never trusted from
+    // the header: a file is as new as the fields it actually carries.
+    schemaVersion: BASE_SCHEMA_VERSION,
     history: Array.isArray(raw.history) ? raw.history : [],
     tracks: Array.isArray(raw.tracks) ? raw.tracks : [],
     video: raw.video === undefined ? null : raw.video,
@@ -192,6 +263,7 @@ export function migrate(raw) {
     ...track,
     items: Array.isArray(track?.items) ? track.items : [],
   }))
+  project.schemaVersion = schemaVersionFor(project)
   return project
 }
 
@@ -297,8 +369,13 @@ export function validateEnvelopes(envelopes, path = 'envelopes', lengthSec) {
  */
 export function validateProject(project) {
   if (!isPlainObject(project)) fail('project must be an object')
-  if (project.schemaVersion !== SCHEMA_VERSION) {
-    fail(`project.schemaVersion must be ${SCHEMA_VERSION}, got ${String(project.schemaVersion)}`)
+  // Both versions are shapes this build understands, and the fields themselves
+  // are validated below: two in-memory objects that differ only in the header are
+  // the same arrangement. Which header a *file* gets belongs to the writers
+  // (`stampForSave`, `createProject`, `writeDraft`), because only a file has one.
+  const version = project.schemaVersion
+  if (!Number.isInteger(version) || version < BASE_SCHEMA_VERSION || version > SCHEMA_VERSION) {
+    fail(`project.schemaVersion must be ${BASE_SCHEMA_VERSION} or ${SCHEMA_VERSION}, got ${String(version)}`)
   }
   const id = text(project.id, 'project.id', { max: 120 })
   if (!/^[A-Za-z0-9_-]+$/.test(id)) fail(`project.id may only contain letters, digits, "-" and "_", got "${id}"`)
@@ -380,9 +457,24 @@ export function validateProject(project) {
   return project
 }
 
-/** Save-time normalization: durationSec is content-derived, never an input (spec §6.2). */
+/**
+ * Save-time normalization: durationSec and schemaVersion are content-derived,
+ * never inputs (spec §6.2).
+ *
+ * This is where the compatibility header is decided for every write that goes
+ * through the store, so no caller (route, tool, migration or test) can put a
+ * 0.7.5 field on disk under a v1 header and hand an old build a file it opens
+ * and then flattens. A header from the future is refused rather than
+ * overwritten: guessing downward is how a newer file's fields would be dropped.
+ */
 export function stampForSave(project, { by = 'user', note = '' } = {}) {
-  const stamped = { ...project, modifiedAt: nowIso(), durationSec: contentEndSec(project) }
+  refuseNewerSchema(project)
+  const stamped = {
+    ...project,
+    schemaVersion: schemaVersionFor(project),
+    modifiedAt: nowIso(),
+    durationSec: contentEndSec(project),
+  }
   if (note) stamped.history = [...(project.history ?? []), { at: stamped.modifiedAt, by, note }]
   return stamped
 }

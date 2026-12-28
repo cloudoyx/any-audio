@@ -14,7 +14,7 @@ import {
   writeMaterialIndex,
 } from '../src/project/store.js'
 import { deleteMaterial, findMaterial, materialPath, referencesFor, registerMaterial } from '../src/project/materials.js'
-import { contentEndSec, migrate, validateProject, LIMITS, ProjectSchemaError } from '../src/project/schema.js'
+import { BASE_SCHEMA_VERSION, contentEndSec, migrate, validateProject, LIMITS, ProjectSchemaError, SCHEMA_VERSION } from '../src/project/schema.js'
 import { projectDir, resolveInside, ProjectPathError, newItemId, newTrackId } from '../src/project/paths.js'
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
@@ -59,7 +59,7 @@ const ws = join(tmpDir, 'workspace')
 await test('create → save → read back gives the same project', async () => {
   const created = await createProject(ws, { name: '海边主题曲' })
   assert(created.id, 'a project id is generated')
-  assert(created.schemaVersion === 1, 'schemaVersion is 1')
+  assert(created.schemaVersion === BASE_SCHEMA_VERSION, 'a project without 0.7.5 fields is written as v1, so 0.7.4 can open it')
   assert(created.name === '海边主题曲', 'the display name is kept')
   assert(existsSync(join(projectDir(ws, created.id), 'project.json')), 'project.json exists')
   assert(existsSync(join(projectDir(ws, created.id), 'materials', 'index.json')), 'materials/index.json exists')
@@ -108,19 +108,22 @@ await test('a missing schemaVersion is read as v1 and upgraded on save', async (
   await writeFile(file, JSON.stringify(raw, null, 2), 'utf8')
 
   const reread = await readProject(ws, created.id)
-  assert(reread.schemaVersion === 1, 'migrated to v1')
+  assert(reread.schemaVersion === BASE_SCHEMA_VERSION, 'migrated to v1')
   assert(reread.masterFaderDb === 0, 'a missing field was filled with its default')
 })
 
 await test('newer schemaVersion is rejected instead of guessed', async () => {
   let error = null
   try {
-    migrate({ id: 'prj_x', name: 'x', schemaVersion: 2, tracks: [] })
+    migrate({ id: 'prj_x', name: 'x', schemaVersion: SCHEMA_VERSION + 1, tracks: [] })
   } catch (caught) {
     error = caught
   }
-  assert(error && /newer than this plugin understands/.test(error.message), 'v2 must not be silently downgraded')
-  assert(migrate({ id: 'prj_x', name: 'x', schemaVersion: 1, tracks: [] }).schemaVersion === 1, 'v1 still migrates')
+  assert(error && /newer than this plugin understands/.test(error.message), 'a future version must not be silently downgraded')
+  assert(migrate({ id: 'prj_x', name: 'x', schemaVersion: BASE_SCHEMA_VERSION, tracks: [] }).schemaVersion === BASE_SCHEMA_VERSION, 'v1 still migrates')
+  // A header newer than the content is not a promise to keep: a file with no
+  // 0.7.5 field is v1 again, so 0.7.4 keeps opening it.
+  assert(migrate({ id: 'prj_x', name: 'x', schemaVersion: SCHEMA_VERSION, tracks: [] }).schemaVersion === BASE_SCHEMA_VERSION, 'v2 without new fields falls back to v1')
 })
 
 await test('illegal fields are rejected, not repaired', async () => {
