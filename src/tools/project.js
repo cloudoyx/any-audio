@@ -17,7 +17,8 @@
 import { DEFAULT_GRID, METERS, DIVISIONS, validGrid, atBar, barPosition } from '../project/music-grid.js'
 import { readFile, stat } from 'node:fs/promises'
 import { isAbsolute, resolve } from 'node:path'
-import { contentEndSec, LIMITS, TRACK_CATEGORIES, MATERIAL_KINDS, validateFxChain } from '../project/schema.js'
+import { contentEndSec, LIMITS, TRACK_CATEGORIES, MATERIAL_KINDS, validateFxChain, validateEnvelopes } from '../project/schema.js'
+import { sliceEnvelope } from '../project/envelopes.js'
 import { createProject, listProjects, readDraft, readMaterialIndex, readProject, saveProject, writeMaterialIndex } from '../project/store.js'
 import { ensureMaterialLevels, findMaterial, registerMaterial, deleteMaterial, referencesFor } from '../project/materials.js'
 import { importFile, importGeneratedMaterial } from '../project/import.js'
@@ -120,6 +121,7 @@ async function projectSummary(workspaceRoot, project) {
         // Effects are reported on the level they belong to, so "where does this
         // EQ live" is answered by the shape of the value rather than by asking.
         ...(item.fx?.length ? { fx: item.fx } : {}),
+        ...(item.envelopes ? { envelopes: item.envelopes } : {}),
       })),
     })),
     materials: index.materials.map((material) => ({
@@ -160,7 +162,40 @@ function gridSettings(value, current = DEFAULT_GRID) {
   return next
 }
 
-function applyUpdate(project, { target, trackId, clipId, field, value }) {
+/**
+ * One clip whose source window or envelopes this batch touches.
+ *
+ * Envelopes are stored in clip-local seconds (0..outSec-inSec), so changing
+ * inSec/outSec has to re-cut the curve; doing that change by change fails on the
+ * intermediate window when both ends move (the first assignment can put inSec
+ * past the old outSec) and shifts the curve when they move in the wrong order.
+ * Every such edit is therefore recorded here and resolved once, against the
+ * final window, after the whole batch has been applied.
+ */
+function ensureEnvelopeJob(jobs, clip) {
+  let job = jobs.get(clip.id)
+  if (!job) {
+    job = {
+      clipId: clip.id,
+      originInSec: Number(clip.inSec),
+      originOutSec: Number(clip.outSec),
+      originEnvelopes: clip.envelopes ? structuredClone(clip.envelopes) : {},
+      explicit: {},
+    }
+    jobs.set(clip.id, job)
+  }
+  return job
+}
+
+function findClipInProject(project, clipId) {
+  for (const track of project.tracks ?? []) {
+    const clip = (track.items ?? []).find((item) => item.id === clipId)
+    if (clip) return clip
+  }
+  return null
+}
+
+function applyUpdate(project, { target, trackId, clipId, field, value }, envelopeJobs = new Map()) {
   if (target === 'project') {
     switch (field) {
       case 'musicGrid':
@@ -273,8 +308,18 @@ function applyUpdate(project, { target, trackId, clipId, field, value }) {
   switch (field) {
     case 'startBar': clip.startSec = atBar(project.musicGrid, value); break
     case 'startSec': clip.startSec = Number(value); break
-    case 'inSec': clip.inSec = Number(value); break
-    case 'outSec': clip.outSec = Number(value); break
+    case 'inSec': {
+      ensureEnvelopeJob(envelopeJobs, clip)
+      clip.inSec = Number(value)
+      // The batch-level resolver writes the one note that describes both ends
+      // and the envelope re-cut, so nothing is reported twice.
+      return ''
+    }
+    case 'outSec': {
+      ensureEnvelopeJob(envelopeJobs, clip)
+      clip.outSec = Number(value)
+      return ''
+    }
     case 'gainDb': clip.gainDb = Number(value); break
     case 'pan': clip.pan = Number(value); break
     case 'fadeInSec': clip.fadeInSec = Number(value); break
@@ -285,9 +330,130 @@ function applyUpdate(project, { target, trackId, clipId, field, value }) {
       clip.fx = validateFxChain(value, 'fx')
       return `设置片段「${clip.label || clip.id}」效果链（${describeChain(clip.fx)}）`
     }
-    default: throw new Error(`unknown clip field "${field}"; use startSec, inSec, outSec, gainDb, pan, fadeInSec, fadeOutSec, muted, label or fx`)
+    case 'envelopes':
+    case 'envelopeGainDb':
+    case 'envelopePan':
+    case 'gainEnvelope':
+    case 'panEnvelope':
+      return recordClipEnvelopeUpdate(ensureEnvelopeJob(envelopeJobs, clip), field, value)
+    default: throw new Error(`unknown clip field "${field}"; use startSec, inSec, outSec, gainDb, pan, fadeInSec, fadeOutSec, muted, label, fx, envelopes, envelopeGainDb or envelopePan`)
   }
   return `调整片段「${clip.label || clip.id}」的 ${field}`
+}
+
+const ENVELOPE_UNIT_HINT = 'timeSec 为片段内从 0 算的时间线秒数（0 至 outSec-inSec、严格升序）；gainDb 为相对静态增益的 dB 偏移（-60..24），pan 为相对声像偏移（-2..2，最终声像夹到 [-1,1]）；线性插值，首尾外保持端点值，空数组无效果'
+
+function cleanEnvelopeList(list) {
+  return list.map((point) => ({ timeSec: point.timeSec, value: point.value }))
+}
+
+/**
+ * Record a requested envelope set/clear for later resolution.
+ *   envelopes     { gainDb?, pan? } replaces both; null / {} clears both
+ *   envelopeGainDb / envelopePan   one channel's points; [] or null clears only it
+ *
+ * Nothing is written here: the request is validated against the clip's FINAL
+ * source window once the whole batch is applied, so an update can trim and reset
+ * in either order and still get one consistent answer.
+ */
+function recordClipEnvelopeUpdate(job, field, value) {
+  if (field === 'envelopes') {
+    if (value === null || value === undefined) {
+      job.explicit.gainDb = { field, points: [] }
+      job.explicit.pan = { field, points: [] }
+      return ''
+    }
+    if (typeof value !== 'object' || Array.isArray(value)) {
+      throw new Error('field "envelopes" needs an object { gainDb?: [...], pan?: [...] }, or null to clear both channels')
+    }
+    for (const key of Object.keys(value)) {
+      if (key !== 'gainDb' && key !== 'pan') {
+        throw new Error(`envelopes.${key} is not a supported channel; use gainDb or pan`)
+      }
+    }
+    // An omitted channel is cleared, matching "replaces both" (the other door to
+    // one channel is envelopeGainDb / envelopePan, which leaves the other alone).
+    for (const kind of ['gainDb', 'pan']) {
+      const list = value[kind]
+      if (list === undefined || list === null) job.explicit[kind] = { field, points: [] }
+      else if (!Array.isArray(list)) throw new Error(`envelopes.${kind} must be an array of { timeSec, value } points`)
+      else job.explicit[kind] = { field, points: list }
+    }
+    return ''
+  }
+  const kind = (field === 'envelopeGainDb' || field === 'gainEnvelope') ? 'gainDb' : 'pan'
+  job.explicit[kind] = { field, points: value === null || value === undefined ? [] : value }
+  return ''
+}
+
+/**
+ * Apply every recorded envelope job against the batch's final state.
+ *
+ * Per channel: an explicit request wins (validated against the final length);
+ * otherwise, when the source window moved, the original curve is sliced to the
+ * new window — interpolated exactly at both cut edges, endpoint-held outside —
+ * and rebased to start at 0. The result is the same whichever order the batch
+ * lists inSec, outSec and the envelope edit in.
+ */
+function resolveClipEnvelopes(project, jobs) {
+  const notes = []
+  for (const job of jobs.values()) {
+    const clip = findClipInProject(project, job.clipId)
+    if (!clip) continue
+    const name = clip.label || clip.id
+    const inSec = Number(clip.inSec)
+    const outSec = Number(clip.outSec)
+    const lengthSec = outSec - inSec
+    if (!Number.isFinite(inSec) || !Number.isFinite(outSec) || !(lengthSec > 0)) {
+      throw new Error(
+        `clip "${name}" (${clip.id}) would end with inSec ${clip.inSec} and outSec ${clip.outSec}. `
+        + 'outSec must be greater than inSec. Moving both ends in one update is fine — only the final window counts — '
+        + 'but that final window has to be positive. Nothing was saved.',
+      )
+    }
+
+    const windowChanged = Math.abs(job.originInSec - inSec) > 1e-9 || Math.abs(job.originOutSec - outSec) > 1e-9
+    const next = {}
+    for (const kind of ['gainDb', 'pan']) {
+      const request = job.explicit[kind]
+      if (request) {
+        validateEnvelopes({ [kind]: request.points }, 'envelopes', lengthSec)
+        if (Array.isArray(request.points) && request.points.length > 0) next[kind] = cleanEnvelopeList(request.points)
+        continue
+      }
+      if (windowChanged) {
+        const sliced = sliceEnvelope(job.originEnvelopes[kind], inSec - job.originInSec, lengthSec)
+        if (sliced.length > 0) next[kind] = sliced
+        continue
+      }
+      const original = job.originEnvelopes[kind]
+      if (Array.isArray(original) && original.length > 0) next[kind] = cleanEnvelopeList(original)
+    }
+    if (Object.keys(next).length > 0) clip.envelopes = next
+    else delete clip.envelopes
+
+    const sets = []
+    const clears = []
+    for (const kind of ['gainDb', 'pan']) {
+      const request = job.explicit[kind]
+      if (!request) continue
+      const label = kind === 'gainDb' ? '增益包络' : '声像包络'
+      if (request.points.length > 0) sets.push(label)
+      else clears.push(label)
+    }
+    if (sets.length > 0) {
+      notes.push(`设置片段「${name}」${sets.join('、')}（${ENVELOPE_UNIT_HINT}；按最终片长 ${lengthSec}s 校验）`)
+    }
+    if (clears.length > 0) notes.push(`清除片段「${name}」${clears.join('、')}`)
+    if (windowChanged) {
+      const recut = ['gainDb', 'pan'].filter((kind) => !job.explicit[kind] && next[kind])
+      const recutLabels = recut.map((kind) => (kind === 'gainDb' ? '增益' : '声像'))
+      notes.push(recutLabels.length > 0
+        ? `片段「${name}」区间改为 ${inSec}–${outSec}s（片长 ${lengthSec}s），${recutLabels.join('、')}包络已按新区间插值裁剪并归零`
+        : `片段「${name}」区间改为 ${inSec}–${outSec}s（片长 ${lengthSec}s）`)
+    }
+  }
+  return notes
 }
 
 /** A chain as the history line reads it: "eq → compressor", or "空". */
@@ -440,8 +606,14 @@ async function applyMaterialUpdate(workspaceRoot, project, { materialId, field }
 
 async function runUpdate(workspaceRoot, args) {
   const project = await readProject(workspaceRoot, args.projectId)
+  const changes = Array.isArray(args.changes) ? args.changes : []
+  if (changes.length === 0) throw new Error('changes must contain at least one edit')
   const notes = []
-  for (const change of args.changes ?? []) {
+  // Clip windows and envelopes are resolved together once the whole batch has
+  // been applied: trimming then moving the other end (in any order) is one edit
+  // to the listener, so the curve is cut once against the final window.
+  const envelopeJobs = new Map()
+  for (const change of changes) {
     // Material deletes touch the index and the disk, so they are awaited in
     // order with the rest instead of being handed to the synchronous field
     // setter that every other target uses.
@@ -449,9 +621,10 @@ async function runUpdate(workspaceRoot, args) {
       notes.push(await applyMaterialUpdate(workspaceRoot, project, change))
       continue
     }
-    notes.push(applyUpdate(project, change))
+    const note = applyUpdate(project, change, envelopeJobs)
+    if (note) notes.push(note)
   }
-  if (notes.length === 0) throw new Error('changes must contain at least one edit')
+  notes.push(...resolveClipEnvelopes(project, envelopeJobs))
 
   const end = contentEndSec(project)
   if (end > LIMITS.durationSec) {
@@ -509,7 +682,7 @@ async function runRender(workspaceRoot, args, exec) {
 export const projectToolDefinition = finalizeTool({
   name: 'anyaudio_project',
   description:
-    'Manage a multitrack project. "create" returns projectId. "add_material" imports an external file and places its clip. Generated clips already in the project need no second import. "read" returns the arrangement, material levels and stable identifiers. "update" edits by identifier. Tracks group clips, while gain, pan, fades and effects belong to clips. "render" exports WAV or MP3, or MP4 when video is attached. ' +
+    'Manage a multitrack project. "create" returns projectId. "add_material" imports an external file and places its clip. Generated clips already in the project need no second import. "read" returns the arrangement, material levels, clip envelopes and stable identifiers. "update" edits by identifier. Tracks group clips, while gain, pan, fades, envelopes and effects belong to clips. Clip envelopes have the optional shape {gainDb:[{timeSec,value}],pan:[{timeSec,value}]}: timeSec is seconds measured from the start of the clip on the timeline (0 to outSec-inSec, strictly increasing); gainDb value is dB relative to static gainDb (-60..24), pan value is relative to static pan (-2..2, final pan clamped to [-1,1]); linear interpolation, endpoint hold outside the points, an empty or omitted array has no effect. Set both at once with field:"envelopes" (value null clears all) or one channel with field:"envelopeGainDb"/"envelopePan" (value [] or null clears only that channel). Changing inSec/outSec re-cuts the curves against the final window of that batch (interpolated at both cut edges, endpoint-held outside), no matter in which order the changes are listed — moving both ends in one update is safe, and an explicit envelope set in the same update replaces that channel (validated against the final window) instead of being trimmed. "render" exports WAV or MP3, or MP4 when video is attached. ' +
     `Limits: ${LIMITS.tracks} tracks and ${LIMITS.durationSec / 60} minutes. Writes are validated and recorded in project history.`,
   parameters: {
     type: 'object',
@@ -557,11 +730,11 @@ export const projectToolDefinition = finalizeTool({
         items: {
           type: 'object',
           properties: {
-            target: { type: 'string', enum: ['project', 'track', 'clip', 'material'], description: 'project: musicGrid (partial settings as in create, null clears), name, masterFaderDb or masterFx (no trackId needed). track: name, muted, solo, or "delete" to remove the whole track — a track is a grouping and has no volume, pan or effects of its own; set those on its clips. clip: startBar ({bar,beat} as in add_material), startSec, inSec, outSec, gainDb, pan, fadeInSec, fadeOutSec, muted, label, fx, or "delete" to remove that one clip. material: "delete" to remove a material file — refused while any clip still uses it.' },
+            target: { type: 'string', enum: ['project', 'track', 'clip', 'material'], description: 'project: musicGrid (partial settings as in create, null clears), name, masterFaderDb or masterFx (no trackId needed). track: name, muted, solo, or "delete" to remove the whole track — a track is a grouping and has no volume, pan or effects of its own; set those on its clips. clip: startBar ({bar,beat} as in add_material), startSec, inSec, outSec, gainDb, pan, fadeInSec, fadeOutSec, muted, label, fx, envelopes ({gainDb?,pan?}, null clears both), envelopeGainDb or envelopePan ([] or null clears only that channel), or "delete" to remove that one clip. material: "delete" to remove a material file — refused while any clip still uses it.' },
             trackId: { type: 'string', description: 'Required for target:"track". For target:"clip" it may be left out: the clip id is unique across the project, so the host works out which track owns it.' },
             clipId: { type: 'string', description: 'Required for target:"clip".' },
             materialId: { type: 'string', description: 'Required for target:"material". mode:"read" lists every material id with its measured level and how many clips use it.' },
-            field: { type: 'string' },
+            field: { type: 'string', description: 'Field name on the target. For envelopes: "envelopes" (value {gainDb?,pan?} replaces both, null clears all) or "envelopeGainDb" / "envelopePan" (value [{timeSec,value}, ...] sets one channel, [] or null clears only that one). Units: timeSec = clip-local seconds 0..outSec-inSec strictly increasing; gainDb value = relative dB to clip gainDb (-60..24); pan value = relative pan to clip pan (-2..2, final pan clamped [-1,1]).' },
             value: {},
           },
           required: ['target', 'field'],
@@ -693,7 +866,16 @@ export const projectToolDefinition = finalizeTool({
           // clip bay by hand.
           const gain = Number(item.gainDb) || 0
           lines.push(`    ${item.id} "${item.label}" ${Number(item.startSec).toFixed(2)}–${end.toFixed(2)}s${item.startBar ? ` (bar ${item.startBar.bar}, beat ${item.startBar.beat})` : ''}, gain ${gain >= 0 ? '+' : ''}${gain.toFixed(1)} dB, material ${item.material}`)
+          const envParts = []
+          if (item.envelopes?.gainDb?.length) envParts.push(`gainDb ${JSON.stringify(item.envelopes.gainDb)}`)
+          if (item.envelopes?.pan?.length) envParts.push(`pan ${JSON.stringify(item.envelopes.pan)}`)
+          if (envParts.length > 0) {
+            lines.push(`      envelopes (timeSec: seconds from clip start, 0 to outSec-inSec = 0–${(Number(item.outSec) - Number(item.inSec)).toFixed(3)}s; gainDb value: dB relative to static gainDb, -60..24; pan value: relative to static pan, -2..2, final pan clamped [-1,1]; linear interp, endpoint hold outside points, empty = no effect): ${envParts.join('; ')}`)
+          }
         }
+      }
+      if (value.tracks.some((track) => (track.clips ?? []).some((item) => item.envelopes?.gainDb?.length || item.envelopes?.pan?.length))) {
+        lines.push('Envelope edits: target:"clip" with field:"envelopes" (replaces {gainDb?,pan?}, value null clears both) or field:"envelopeGainDb" / "envelopePan" (one channel; value [] or null clears only that channel). Changing inSec/outSec re-cuts the curves to the final window of that update (both ends may move together, in any order); an explicit envelope set in the same update wins for the channels it names and is validated against that final length.')
       }
       if (value.video) lines.push(`Video: ${value.video.path} (${Number(value.video.durationSec).toFixed(2)}s)`)
       const materials = value.materials ?? []

@@ -16,6 +16,7 @@ import { t } from '../i18n.js'
 import { itemLength } from './edit.js'
 import { clockLabel } from './timeline.js'
 import { FxEditor } from './fx-editor.js'
+import { tr } from './copy.js'
 
 const cellInput = { padding: '2px 6px', fontSize: 12, height: 24 }
 const smallBtn = { padding: '3px 6px', fontSize: 11 }
@@ -76,7 +77,7 @@ function cell(label, control) {
   )
 }
 
-export function ClipProperties({ selection, track, item, material, tracks, onEdit, onClear }) {
+export function ClipProperties({ selection, track, item, material, tracks, onEdit, onClear, onOpenEnvelope }) {
   if (!selection || !item) {
     return h('div', { style: { ...S.desc, padding: '2px 2px 0' } },
       t('选中一个片段后可以在这里改增益、声像和淡入淡出。'),
@@ -84,6 +85,8 @@ export function ClipProperties({ selection, track, item, material, tracks, onEdi
   }
 
   const length = itemLength(item)
+  const gainPointCount = Array.isArray(item.envelopes?.gainDb) ? item.envelopes.gainDb.length : 0
+  const panPointCount = Array.isArray(item.envelopes?.pan) ? item.envelopes.pan.length : 0
 
   return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4, minWidth: 0 } },
     h('div', { style: { display: 'flex', alignItems: 'center', gap: 4, minWidth: 0 } },
@@ -129,6 +132,34 @@ export function ClipProperties({ selection, track, item, material, tracks, onEdi
         onChange: (value) => onEdit({ kind: 'fades', fadeOutSec: Number(value) || 0 }),
       })),
     ),
+    onOpenEnvelope ? h('div', {
+      'data-envelope-property-entry': item.id,
+      style: {
+        border: `1px solid ${C.accent}`, borderRadius: 6, padding: '5px 6px',
+        background: C.softer, display: 'flex', flexDirection: 'column', gap: 4,
+      },
+    },
+      h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, fontSize: 11 } },
+        h('span', { style: { fontWeight: 600, flex: 1 } }, tr('音量 / 声像包络', 'Volume / pan envelopes')),
+        h('span', { style: { fontSize: 10, color: C.muted } },
+          `${tr('音量', 'Vol')} ${gainPointCount} · ${tr('声像', 'Pan')} ${panPointCount}`),
+      ),
+      h('div', { style: { display: 'flex', gap: 4 } },
+        h(Btn, {
+          kind: 'primary',
+          onClick: () => onOpenEnvelope(track?.id, item.id, 'gainDb'),
+          title: tr('打开波形包络曲线编辑器，调整音量或声像随时间的变化', 'Open waveform envelope editor for volume and pan over time'),
+          style: { ...smallBtn, flex: 1 },
+        }, tr('∿ 编辑包络曲线', '∿ Edit envelopes')),
+        h(Btn, {
+          onClick: () => onOpenEnvelope(track?.id, item.id, 'pan'),
+          title: tr('直接编辑声像包络', 'Edit pan envelope directly'),
+          style: smallBtn,
+        }, tr('声像', 'Pan')),
+      ),
+      h('div', { style: { fontSize: 10, color: C.muted, lineHeight: 1.35 } },
+        tr('让音量或左右声像随时间平滑变化，边听边调', 'Shape volume or stereo position over time while listening')),
+    ) : null,
     h('div', { style: { display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' } },
       h(Btn, { onClick: () => onEdit({ kind: 'split' }), title: t('在播放头分割'), style: smallBtn }, t('分割')),
       h(Btn, { onClick: () => onEdit({ kind: 'duplicate' }), style: smallBtn }, t('复制')),

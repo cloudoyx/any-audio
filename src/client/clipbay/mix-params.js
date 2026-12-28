@@ -185,6 +185,25 @@ export function fadeShape(progress) {
 }
 
 /**
+ * Fade gain at a material time in seconds, for a slice of `totalSec`.
+ *
+ * Same curve and same clamping as `fadeCurve` (including overlapping fades
+ * multiplying each other); used by the preview to schedule any sub-window of a
+ * clip's fades without splitting overlapping curves.
+ */
+export function fadeGainAt(materialSec, totalSec, fadeInSec, fadeOutSec) {
+  const total = Math.max(0, Number(totalSec) || 0)
+  const t = Math.max(0, Math.min(total, Number(materialSec) || 0))
+  const fadeIn = Math.min(total, Math.max(0, Number(fadeInSec) || 0))
+  const fadeOut = Math.min(total, Math.max(0, Number(fadeOutSec) || 0))
+  let gain = 1
+  if (fadeIn > 0 && t < fadeIn) gain *= fadeShape(t / fadeIn)
+  const tail = Math.max(0, total - t)
+  if (fadeOut > 0 && tail < fadeOut) gain *= fadeShape(tail / fadeOut)
+  return gain
+}
+
+/**
  * Per-frame fade gain for one clip.
  *
  * `sampleRate` is frames per second of whatever is being sampled — the renderer

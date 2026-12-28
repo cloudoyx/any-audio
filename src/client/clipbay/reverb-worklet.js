@@ -32,7 +32,8 @@ class ReverbProcessor extends AudioWorkletProcessor {
     this.port.onmessage = (event) => {
       const data = event.data ?? {}
       if (data.type === 'params') {
-        this.processor = createReverbProcessor(this.sampleRateIn, data.fx ?? { type: 'reverb' })
+        if (typeof this.processor.setParams === 'function') this.processor.setParams(data.fx ?? { type: 'reverb' })
+        else this.processor = createReverbProcessor(this.sampleRateIn, data.fx ?? { type: 'reverb' })
       } else if (data.type === 'stop') {
         this.active = false
       }

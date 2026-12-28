@@ -17,7 +17,7 @@
  */
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
-import { accumulateInto, applyFades, applyGainDb } from '../audio/mix.js'
+import { accumulateInto, accumulatePanEnvelope, applyFades, applyGainDb, applyGainEnvelope } from '../audio/mix.js'
 import { applyFxChain, monoEnvelope, needsTail } from '../audio/fx.js'
 import { dbToGain, itemParams, masterParams, panGains, resolveTrackGain } from '../client/clipbay/mix-params.js'
 import { conformChannels, encodeWav, parseWav, peakOf, resample, rmsOf, toDb } from '../audio/wav.js'
@@ -150,7 +150,7 @@ export async function renderProject({ project, workspaceRoot, signal, onProgress
     if (params.fadeInSec > 0 || params.fadeOutSec > 0) {
       piece = applyFades(piece, sampleRate, params.fadeInSec, params.fadeOutSec)
     }
-    if (!withEffects || !item.fx?.length) return piece
+    if (!withEffects || !item.fx?.length) return applyGainEnvelope(piece, sampleRate, item.envelopes?.gainDb)
     // Clip effects sit after the gain and the fades: an EQ on a clip shapes the
     // material, it is not shaped by the clip's own fade.
     for (const fx of item.fx) {
@@ -166,7 +166,15 @@ export async function renderProject({ project, workspaceRoot, signal, onProgress
     // delete it. The order is pinned by a test, because getting it wrong is
     // invisible — every other assertion still passes.
     const padded = needsTail(item.fx) ? padTail(piece, Math.round(TAIL_SEC * sampleRate)) : piece
-    return applyFxChain(padded, sampleRate, item.fx, { duckEnvelopes, preserveLength: true })
+    const processed = applyFxChain(padded, sampleRate, item.fx, {
+      duckEnvelopes,
+      preserveLength: true,
+      offsetSec: Number(item.startSec) || 0,
+      lengthFrames: piece[0].length,
+    })
+    // Gain envelope points are clip-local *timeline* seconds (0..outSec-inSec),
+    // independent of speed changes, and hold their endpoints over the tail.
+    return applyGainEnvelope(processed, sampleRate, item.envelopes?.gainDb)
   }
 
   /** The sidechain signal: that track's clips summed, with no fader of its own. */
@@ -220,11 +228,17 @@ export async function renderProject({ project, workspaceRoot, signal, onProgress
       if (item.muted) continue
       const piece = await renderClip(track, item)
       const params = itemParams(item, track)
-      // The clip's pan, once, in equal power — the same pair the preview applies.
-      // A track contributes nothing but mute and solo (improvement plan 03, I-41),
-      // so there is no track bus left to sum a chain on.
-      const [panLeft, panRight] = panGains(params.pan)
-      accumulateInto(acc, piece, Math.round(item.startSec * sampleRate), trackGain * panLeft, trackGain * panRight)
+      // The clip's pan (plus its relative pan envelope, held over the tail),
+      // in equal power — the same pair the preview applies. A track contributes
+      // nothing but mute and solo (improvement plan 03, I-41).
+      const offsetFrames = Math.round(item.startSec * sampleRate)
+      const panEnvelope = item.envelopes?.pan
+      if (Array.isArray(panEnvelope) && panEnvelope.length > 0) {
+        accumulatePanEnvelope(acc, piece, offsetFrames, trackGain, params.pan, panEnvelope, sampleRate)
+      } else {
+        const [panLeft, panRight] = panGains(params.pan)
+        accumulateInto(acc, piece, offsetFrames, trackGain * panLeft, trackGain * panRight)
+      }
       report.clips++
       clipCount++
       onProgress?.({ phase: 'render', track: trackIndex + 1, tracks: tracks.length, clips: clipCount })

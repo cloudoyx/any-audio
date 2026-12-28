@@ -61,6 +61,75 @@ function tidy(value) {
   return Number(Number(value).toFixed(6))
 }
 
+// Envelope rebase helpers are local (no import) for the same reason serialize.js
+// is dependency-free: Node tests load edit.js with import lines stripped. They
+// mirror sliceEnvelope/sliceEnvelopes in src/project/envelopes.js.
+function envValueAt(points, timeSec) {
+  if (!Array.isArray(points) || points.length === 0) return 0
+  const t = Number(timeSec)
+  if (!Number.isFinite(t)) return 0
+  const first = points[0]
+  const last = points[points.length - 1]
+  if (t <= first.timeSec) return Number(first.value)
+  if (t >= last.timeSec) return Number(last.value)
+  let low = 0
+  let high = points.length - 1
+  while (high - low > 1) {
+    const mid = (low + high) >> 1
+    if (points[mid].timeSec <= t) low = mid
+    else high = mid
+  }
+  const a = points[low]
+  const b = points[high]
+  const span = b.timeSec - a.timeSec
+  if (!(span > 0)) return Number(a.value)
+  return Number(a.value) + (Number(b.value) - Number(a.value)) * ((t - a.timeSec) / span)
+}
+
+function sliceEnvPoints(points, startOffsetSec, lengthSec) {
+  if (!Array.isArray(points) || points.length === 0) return []
+  const length = Number(lengthSec)
+  if (!Number.isFinite(length) || length <= 0) return []
+  const start = Number(startOffsetSec) || 0
+  const end = start + length
+  const raw = [{ t: 0, v: envValueAt(points, start) }]
+  for (const point of points) {
+    const time = Number(point?.timeSec)
+    if (!Number.isFinite(time) || time <= start || time >= end) continue
+    raw.push({ t: time - start, v: Number(point.value) })
+  }
+  raw.push({ t: length, v: envValueAt(points, end) })
+  const out = []
+  for (const entry of raw) {
+    const timeSec = Math.min(length, Math.max(0, tidy(entry.t)))
+    if (out.length > 0 && timeSec <= out[out.length - 1].timeSec) continue
+    out.push({ timeSec, value: entry.v })
+  }
+  if (out.every((point) => point.value === 0)) return []
+  while (out.length > 1 && out[1].value === out[0].value) out.shift()
+  while (out.length > 1 && out[out.length - 2].value === out[out.length - 1].value) out.pop()
+  return out
+}
+
+function sliceEnvObject(envelopes, startOffsetSec, lengthSec) {
+  if (!envelopes || typeof envelopes !== 'object') return undefined
+  const next = {}
+  for (const kind of ['gainDb', 'pan']) {
+    const sliced = sliceEnvPoints(envelopes[kind], startOffsetSec, lengthSec)
+    if (sliced.length > 0) next[kind] = sliced
+  }
+  return Object.keys(next).length > 0 ? next : undefined
+}
+
+/** Rebase an item's envelopes from an old source-local window [oldInSec, oldOutSec]. */
+function rebaseItemEnvelopes(item, oldInSec, oldOutSec, sourceEnvelopes = item.envelopes) {
+  const startOffset = item.inSec - oldInSec
+  const length = item.outSec - item.inSec
+  const next = sliceEnvObject(sourceEnvelopes, startOffset, length)
+  if (next) item.envelopes = next
+  else delete item.envelopes
+}
+
 /**
  * Move one clip. Its length and source range are untouched, and nothing else on
  * the track moves (spec §8.2 ①).
@@ -84,6 +153,8 @@ export function trimClip(project, { trackId, itemId, edge, deltaSec, minLengthSe
   const next = clone(project)
   const track = findTrack(next, trackId)
   const item = findItem(track, itemId)
+  const oldInSec = item.inSec
+  const oldOutSec = item.outSec
   const delta = Number(deltaSec) || 0
   if (delta === 0) return { project: next, note: '' }
 
@@ -102,6 +173,9 @@ export function trimClip(project, { trackId, itemId, edge, deltaSec, minLengthSe
   } else {
     throw new EditError(`unknown trim edge: ${edge}`)
   }
+  // Keep the envelope glued to the surviving source samples: window in old local
+  // time is [newIn - oldIn, newOut - oldIn], rebased to the new local start.
+  rebaseItemEnvelopes(item, oldInSec, oldOutSec)
   return { project: next, note: t('裁剪片段「{0}」', item.label || item.id) }
 }
 
@@ -131,10 +205,15 @@ export function splitClip(project, { trackId, itemId, atSec, newItemId = newId('
     inSec: tidy(item.inSec + offset),
     fadeInSec: 0,
   }
+  const oldInSec = item.inSec
+  const oldOutSec = item.outSec
   item.outSec = tidy(item.inSec + offset)
-  // The left half keeps the fade-in, the right half keeps the fade-out, so the
-  // pair sounds exactly like the original when played back to back.
+  // The left half keeps the fade-in, the right half keeps the fade-out, and both
+  // envelopes meet at the value interpolated at the cut, so the pair sounds
+  // exactly like the original when played back to back.
   item.fadeOutSec = 0
+  rebaseItemEnvelopes(item, oldInSec, oldOutSec, item.envelopes)
+  rebaseItemEnvelopes(rightHalf, oldInSec, oldOutSec, rightHalf.envelopes)
 
   track.items.push(rightHalf)
   return { project: next, note: t('在 {0}s 分割片段「{1}」', at.toFixed(2), item.label || item.id) }
@@ -186,6 +265,50 @@ export function setClipPan(project, { trackId, itemId, pan }) {
   if (tidy(value) === tidy(item.pan)) return { project: next, note: '' }
   item.pan = tidy(value)
   return { project: next, note: t('调整片段「{0}」声像 {1}', item.label || item.id, item.pan) }
+}
+
+/**
+ * Replace or clear one envelope channel (`kind` is `'gainDb'` or `'pan'`).
+ * `points` of `null` or `[]` clears that channel while leaving the other alone.
+ * Values are relative to static `gainDb` (dB, -60..24) and `pan` (-2..2).
+ */
+export function setClipEnvelope(project, { trackId, itemId, kind, points }) {
+  if (kind !== 'gainDb' && kind !== 'pan') throw new EditError(`unknown envelope kind: ${kind}`)
+  const next = clone(project)
+  const track = findTrack(next, trackId)
+  const item = findItem(track, itemId)
+  const length = itemLength(item)
+  const merged = {}
+  for (const key of ['gainDb', 'pan']) {
+    const existing = item.envelopes?.[key]
+    if (Array.isArray(existing) && existing.length > 0) merged[key] = existing.map((p) => ({ timeSec: p.timeSec, value: p.value }))
+  }
+  if (points !== undefined && points !== null) {
+    if (!Array.isArray(points)) throw new EditError('envelope points must be an array, null or omitted')
+    const [min, max] = kind === 'gainDb' ? [-60, 24] : [-2, 2]
+    let prevTime = -1
+    for (const point of points) {
+      if (!point || typeof point !== 'object') throw new EditError('each envelope point needs timeSec and value')
+      const timeSec = Number(point.timeSec)
+      const value = Number(point.value)
+      if (!Number.isFinite(timeSec) || timeSec < 0 || timeSec > length + 1e-6) {
+        throw new EditError(`envelope timeSec must be between 0 and ${length}s`)
+      }
+      if (!Number.isFinite(value) || value < min || value > max) {
+        throw new EditError(`${kind} envelope value must stay between ${min} and ${max}`)
+      }
+      if (!(timeSec > prevTime)) throw new EditError('envelope timeSec must be strictly increasing')
+      prevTime = timeSec
+    }
+    if (points.length > 0) merged[kind] = points.map((p) => ({ timeSec: p.timeSec, value: p.value }))
+    else delete merged[kind]
+  } else {
+    delete merged[kind]
+  }
+  if (Object.keys(merged).length > 0) item.envelopes = merged
+  else delete item.envelopes
+  const label = kind === 'gainDb' ? '增益' : '声像'
+  return { project: next, note: item.envelopes?.[kind] ? t('设置片段「{0}」{1}包络', item.label || item.id, label) : t('清除片段「{0}」{1}包络', item.label || item.id, label) }
 }
 
 /**

@@ -338,14 +338,23 @@ const FIXED_GAIN = 0.015
  * export contains — not a `ConvolverNode` approximating it.
  */
 export function createReverbProcessor(sampleRate, fx) {
-  const resolved = resolveFx(fx)
   const scale = sampleRate / 44100
-  const feedback = resolved.roomSize * 0.28 + 0.7
-  const damp1 = resolved.damping * 0.4
-  const damp2 = 1 - damp1
-  const wet1 = resolved.wet * (resolved.width / 2 + 0.5)
-  const wet2 = resolved.wet * ((1 - resolved.width) / 2)
-  const dry = resolved.dry
+  let feedback = 0.7
+  let damp1 = 0
+  let damp2 = 1
+  let wet1 = 0
+  let wet2 = 0
+  let dry = 1
+  const configure = (nextFx) => {
+    const resolved = resolveFx(nextFx)
+    feedback = resolved.roomSize * 0.28 + 0.7
+    damp1 = resolved.damping * 0.4
+    damp2 = 1 - damp1
+    wet1 = resolved.wet * (resolved.width / 2 + 0.5)
+    wet2 = resolved.wet * ((1 - resolved.width) / 2)
+    dry = resolved.dry
+  }
+  configure(fx)
 
   const makeBank = (offset) => ({
     combs: COMB_TUNING.map((tuning) => ({
@@ -389,6 +398,13 @@ export function createReverbProcessor(sampleRate, fx) {
   let wetLeft = new Float32Array(128)
   let wetRight = new Float32Array(128)
   return {
+    /**
+     * Change parameters without resetting the comb/allpass memory, so a live
+     * knob move in preview keeps the running reverb tail instead of chopping it.
+     */
+    setParams(nextFx) {
+      configure(nextFx)
+    },
     /**
      * Process one block in place. Blocks may be any length; state carries over, so
      * a 128-frame worklet block and one 15-minute buffer give the same result.
@@ -489,14 +505,20 @@ export function monoEnvelope(channels) {
   return env
 }
 
-export function applyDuck(channels, sampleRate, fx, envelope) {
+export function applyDuck(channels, sampleRate, fx, envelope, { offsetSec = 0 } = {}) {
   const resolved = resolveFx(fx)
   if (!envelope || envelope.length === 0) return channels
   const curve = buildDuckCurve(envelope, sampleRate, resolved)
-  const frames = Math.min(channels[0].length, curve.length)
+  // The curve is built from project t=0 so the attack/release state entering a
+  // clip already reflects the voice that came before it; a clip starting later
+  // on the timeline must read the curve at its own timeline offset, not at 0.
+  const offsetFrames = Math.max(0, Math.round((Number(offsetSec) || 0) * sampleRate))
+  const last = curve.length - 1
+  const frames = channels[0].length
   for (let i = 0; i < frames; i++) {
-    channels[0][i] *= curve[i]
-    if (channels[1]) channels[1][i] *= curve[i]
+    const value = curve[Math.min(last, offsetFrames + i)]
+    channels[0][i] *= value
+    if (channels[1]) channels[1][i] *= value
   }
   return channels
 }
@@ -581,19 +603,24 @@ export function stretchChannels(channels, factor) {
  * default for a clip inside a fixed-length slot): a clip's place on the timeline
  * is decided by the project, not by the effect.
  */
-export function applyPitch(channels, sampleRate, fx, { preserveLength = false } = {}) {
+function fitChannelsToLength(channels, targetFrames) {
+  const target = Math.max(1, Math.round(targetFrames))
+  return channels.map((source) => {
+    if (source.length === target) return source
+    const fitted = new Float32Array(target)
+    fitted.set(source.subarray(0, Math.min(source.length, target)))
+    return fitted
+  })
+}
+
+export function applyPitch(channels, sampleRate, fx, { preserveLength = false, targetFrames } = {}) {
   const resolved = resolveFx(fx)
   const factor = pitchFactor(resolved)
   if (Math.abs(factor - 1) < 1e-9) return channels
   let out = resolved.preservePitch ? stretchChannels(channels, factor) : resampleChannels(channels, factor)
   if (preserveLength) {
-    const target = channels[0].length
-    out = out.map((source) => {
-      if (source.length === target) return source
-      const fitted = new Float32Array(target)
-      fitted.set(source.subarray(0, Math.min(source.length, target)))
-      return fitted
-    })
+    const target = Number.isFinite(targetFrames) && targetFrames > 0 ? Math.round(targetFrames) : channels[0].length
+    out = fitChannelsToLength(out, target)
   }
   return out
 }
@@ -613,16 +640,31 @@ export function applyPitch(channels, sampleRate, fx, { preserveLength = false } 
 export function applyFxChain(channels, sampleRate, chain, context = {}) {
   const resolved = resolveChain(chain)
   if (resolved.length === 0) return channels
+  const preserveLength = context.preserveLength === true
+  const lengthFrames = Number(context.lengthFrames)
   let out = channels
-  for (const fx of resolved) {
+  for (let index = 0; index < resolved.length; index++) {
+    const fx = resolved[index]
+    if (fx.type === 'pitch') {
+      // Fit consecutive speed changes once, after the run: fitting each step
+      // separately padded a faster first step with zeros before the next step
+      // stretched them, which broke chains that multiply back to unity.
+      const runLength = out[0].length
+      let end = index
+      while (end + 1 < resolved.length && resolved[end + 1].type === 'pitch') end++
+      for (let step = index; step <= end; step++) out = applyPitch(out, sampleRate, resolved[step], { preserveLength: false })
+      const target = index === 0 && Number.isFinite(lengthFrames) && lengthFrames > 0 ? Math.round(lengthFrames) : runLength
+      out = preserveLength ? fitChannelsToLength(out, target) : out
+      index = end
+      continue
+    }
     switch (fx.type) {
       case 'eq': out = applyEq(out, sampleRate, fx); break
       case 'compressor': out = applyCompressor(out, sampleRate, fx); break
       case 'limiter': out = applyLimiter(out, sampleRate, fx); break
       case 'reverb': out = applyReverb(out, sampleRate, fx); break
       case 'delay': out = applyDelay(out, sampleRate, fx); break
-      case 'duck': out = applyDuck(out, sampleRate, fx, context.duckEnvelopes?.get(fx.sourceTrackId)); break
-      case 'pitch': out = applyPitch(out, sampleRate, fx, { preserveLength: context.preserveLength === true }); break
+      case 'duck': out = applyDuck(out, sampleRate, fx, context.duckEnvelopes?.get(fx.sourceTrackId), { offsetSec: context.offsetSec }); break
       default: break
     }
   }

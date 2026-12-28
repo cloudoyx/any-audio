@@ -138,7 +138,46 @@ function Ruler({ scale, durationSec, onSeek, beats, display, height }) {
   }, marks)
 }
 
-function Clip({ item, track, peaks, scale, height, color, selected, preview, audible = true, onPointerDown, onSelect, onOpen }) {
+function MiniEnvelopeOverlay({ item, width, height }) {
+  const channels = [
+    { key: 'gainDb', points: item.envelopes?.gainDb, min: -60, max: 24, stroke: '#6ea8ff' },
+    { key: 'pan', points: item.envelopes?.pan, min: -2, max: 2, stroke: '#f0a44c' },
+  ].filter((entry) => Array.isArray(entry.points) && entry.points.length > 0)
+  if (!channels.length) return null
+  const length = Math.max(0.001, lengthOf(item))
+  return h('svg', {
+    'data-clip-envelope-curves': item.id,
+    width,
+    height,
+    style: { position: 'absolute', left: 0, top: 0, width, height, pointerEvents: 'none', zIndex: 1 },
+  }, channels.map((channel) => {
+    const points = channel.points
+      .map((point) => ({
+        time: Math.max(0, Math.min(length, Number(point.timeSec) || 0)),
+        value: Math.max(channel.min, Math.min(channel.max, Number(point.value) || 0)),
+      }))
+      .sort((a, b) => a.time - b.time)
+    const x = (time) => (time / length) * width
+    const y = (value) => 3 + (1 - (value - channel.min) / (channel.max - channel.min)) * (height - 6)
+    const poly = [...points]
+    return [
+      h('polyline', {
+        key: channel.key,
+        fill: 'none',
+        stroke: channel.stroke,
+        strokeWidth: 1.5,
+        strokeOpacity: 0.92,
+        points: poly.map((point) => `${x(point.time).toFixed(2)},${y(point.value).toFixed(2)}`).join(' '),
+      }),
+    ]
+  }))
+}
+
+function lengthOf(item) {
+  return itemLengthSec(item)
+}
+
+function Clip({ item, track, peaks, scale, height, color, selected, preview, audible = true, onPointerDown, onSelect, onOpen, onOpenEnvelope }) {
   const lengthSec = itemLengthSec(item)
   const dragging = preview && preview.itemId === item.id && preview.trackId === track.id
   const offset = dragging ? preview.deltaSec * scale : 0
@@ -188,10 +227,11 @@ function Clip({ item, track, peaks, scale, height, color, selected, preview, aud
     h('span', {
       style: {
         position: 'absolute', left: 6, top: 1, fontSize: 10, color: 'inherit',
-        maxWidth: Math.max(0, width - 12), overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+        maxWidth: Math.max(0, width - 48), overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
         opacity: 0.85, pointerEvents: 'none',
       },
     }, item.label || item.id),
+    h(MiniEnvelopeOverlay, { item, width, height: height - 4 }),
     h('div', {
       'data-edge': 'start',
       style: { position: 'absolute', left: 0, top: 0, width: EDGE_GRAB, height: '100%', cursor: 'ew-resize' },
@@ -200,6 +240,23 @@ function Clip({ item, track, peaks, scale, height, color, selected, preview, aud
       'data-edge': 'end',
       style: { position: 'absolute', right: 0, top: 0, width: EDGE_GRAB, height: '100%', cursor: 'ew-resize' },
     }),
+    onOpenEnvelope ? h('button', {
+      type: 'button',
+      'data-envelope-entry': item.id,
+      title: tr('打开片段音量 / 声像包络曲线', 'Open clip volume / pan envelopes'),
+      'aria-label': `${tr('包络', 'Envelopes')}: ${item.label || item.id}`,
+      onPointerDown: (event) => event.stopPropagation(),
+      onClick: (event) => {
+        event.stopPropagation()
+        onOpenEnvelope(track.id, item.id)
+      },
+      style: {
+        position: 'absolute', right: 8, top: 2, zIndex: 3,
+        padding: width >= 96 ? '1px 5px' : '1px 4px', fontSize: 9, lineHeight: 1.4,
+        border: '1px solid rgba(110,168,255,0.7)', borderRadius: 4,
+        background: 'rgba(22,28,40,0.82)', color: '#cfe2ff', cursor: 'pointer',
+      },
+    }, width >= 96 ? tr('∿ 包络', '∿ Curve') : '∿') : null,
   )
 }
 
@@ -317,7 +374,7 @@ function TrackHead({ track, active, audible = true, height, headWidth = HEAD_WID
   )
 }
 
-function TrackRow({ track, peaksById, scale, active, headWidth, rowHeight, style, compact, showScoreEntry = false, audible = true, levelDb = null, surface, onSelect, onEdit, onOpenScore, drag, selection, onClipPointerDown, onClipSelect, onClipOpen, range, onRangeStart }) {
+function TrackRow({ track, peaksById, scale, active, headWidth, rowHeight, style, compact, showScoreEntry = false, audible = true, levelDb = null, surface, onSelect, onEdit, onOpenScore, drag, selection, onClipPointerDown, onClipSelect, onClipOpen, onOpenEnvelope, range, onRangeStart }) {
   const height = rowHeight
   const band = range && range.trackId === track.id && range.toSec > range.fromSec
   return h('div', {
@@ -344,6 +401,7 @@ function TrackRow({ track, peaksById, scale, active, headWidth, rowHeight, style
         preview: drag.preview,
         onSelect: () => onClipSelect(track.id, item.id),
         onOpen: () => onClipOpen?.(track.id, item.id),
+        onOpenEnvelope,
         onPointerDown: (event) => onClipPointerDown(event, track, item),
       })),
       // The range the person dragged: drawn behind nothing, on top of the clips,
@@ -367,7 +425,7 @@ function TrackRow({ track, peaksById, scale, active, headWidth, rowHeight, style
   )
 }
 
-export function Timeline({ root, projectId, project, materials, transport, onEdit, selection, onSelect, onClipOpen, onOpenScore, onMentionPayload, refreshMaterials, onUndo, onRedo, range, onRange, onClearSelection, scale = 60, onScale, fitToken = 0, rowHeight = TRACK_HEIGHT, onVisibleSpan, keyboardSuspended = false }) {
+export function Timeline({ root, projectId, project, materials, transport, onEdit, selection, onSelect, onClipOpen, onOpenEnvelope, onOpenScore, onMentionPayload, refreshMaterials, onUndo, onRedo, range, onRange, onClearSelection, scale = 60, onScale, fitToken = 0, rowHeight = TRACK_HEIGHT, onVisibleSpan, keyboardSuspended = false }) {
   const [activeTrackId, setActiveTrackId] = useState(project.tracks[0]?.id ?? null)
   const [headWidth, setHeadWidth] = useState(HEAD_WIDTH)
   const peaksById = usePeaks(root, projectId, materials)
@@ -796,6 +854,7 @@ export function Timeline({ root, projectId, project, materials, transport, onEdi
             onClipPointerDown: startDrag,
             onClipSelect: (trackId, itemId) => onSelect?.(trackId, itemId),
             onClipOpen,
+            onOpenEnvelope,
             range,
             surface,
             onRangeStart: startRange,

@@ -59,12 +59,17 @@ export function chainNeedsWorklet(chain) {
   return resolveChain(chain).some((fx) => fx.type === 'reverb')
 }
 
+function biquadFrequency(context, hz) {
+  const nyquist = Number(context?.sampleRate) > 0 ? context.sampleRate / 2 - 1 : 20000
+  return Math.max(20, Math.min(hz, Math.min(20000, nyquist)))
+}
+
 function makeBiquad(context, band) {
   const node = context.createBiquadFilter()
   node.type = band.type === 'lowshelf' ? 'lowshelf' : band.type === 'highshelf' ? 'highshelf' : 'peaking'
-  node.frequency.value = band.freqHz
+  node.frequency.value = biquadFrequency(context, band.freqHz)
   node.gain.value = band.gainDb
-  if (node.type === 'peaking') node.Q.value = band.q
+  node.Q.value = band.q
   return node
 }
 
@@ -120,16 +125,60 @@ function buildEffect(context, fx, { hasWorklet = false } = {}) {
       return chainOf([node])
     }
     case 'delay': {
+      // Ping-pong crosses the left and right feedback paths. A four-gain matrix
+      // around two delay lines expresses both normal and cross feedback without
+      // adding or removing connections when the switch flips mid-playback.
+      if (typeof context.createChannelSplitter === 'function' && typeof context.createChannelMerger === 'function') {
+        const input = context.createGain()
+        const output = context.createGain()
+        const dry = context.createGain()
+        const wet = context.createGain()
+        const splitter = context.createChannelSplitter(2)
+        const merger = context.createChannelMerger(2)
+        const delayL = context.createDelay(2)
+        const delayR = context.createDelay(2)
+        const fbSelfL = context.createGain()
+        const fbSelfR = context.createGain()
+        const fbCrossL = context.createGain()
+        const fbCrossR = context.createGain()
+        const delaySpec = { stereo: true, delayL, delayR, dryNode: dry, wetNode: wet, fbSelfL, fbSelfR, fbCrossL, fbCrossR }
+        configureDelaySpec(delaySpec, resolved)
+
+        input.connect(dry)
+        dry.connect(output)
+        input.connect(splitter)
+        splitter.connect(delayL, 0)
+        splitter.connect(delayR, 1)
+        delayL.connect(merger, 0, 0)
+        delayR.connect(merger, 0, 1)
+        merger.connect(wet)
+        wet.connect(output)
+
+        delayL.connect(fbSelfL)
+        fbSelfL.connect(delayL)
+        delayR.connect(fbSelfR)
+        fbSelfR.connect(delayR)
+        delayR.connect(fbCrossL)
+        fbCrossL.connect(delayL)
+        delayL.connect(fbCrossR)
+        fbCrossR.connect(delayR)
+
+        return {
+          input,
+          output,
+          nodes: [input, output, dry, wet, splitter, merger, delayL, delayR, fbSelfL, fbSelfR, fbCrossL, fbCrossR],
+          effectType: 'delay',
+          delaySpec,
+        }
+      }
       const input = context.createGain()
       const output = context.createGain()
       const delay = context.createDelay(2)
-      delay.delayTime.value = resolved.timeSec
       const feedback = context.createGain()
-      feedback.gain.value = resolved.feedback
       const wet = context.createGain()
-      wet.gain.value = resolved.wet
       const dry = context.createGain()
-      dry.gain.value = resolved.dry
+      const delaySpec = { stereo: false, legacyNodes: [input, output, delay, feedback, wet, dry] }
+      configureDelaySpec(delaySpec, resolved)
       input.connect(dry)
       dry.connect(output)
       input.connect(delay)
@@ -137,7 +186,7 @@ function buildEffect(context, fx, { hasWorklet = false } = {}) {
       wet.connect(output)
       delay.connect(feedback)
       feedback.connect(delay)
-      return { input, output, nodes: [input, output, delay, feedback, wet, dry], effectType: 'delay' }
+      return { input, output, nodes: [input, output, delay, feedback, wet, dry], effectType: 'delay', delaySpec }
     }
     case 'reverb': {
       if (!hasWorklet) return passthrough(context)
@@ -164,6 +213,27 @@ function buildEffect(context, fx, { hasWorklet = false } = {}) {
   }
 }
 
+function configureDelaySpec(spec, fx) {
+  if (spec.stereo) {
+    spec.delayL.delayTime.value = fx.timeSec
+    spec.delayR.delayTime.value = fx.timeSec
+    spec.wetNode.gain.value = fx.wet
+    spec.dryNode.gain.value = fx.dry
+    spec.fbSelfL.gain.value = fx.pingPong ? 0 : fx.feedback
+    spec.fbSelfR.gain.value = fx.pingPong ? 0 : fx.feedback
+    spec.fbCrossL.gain.value = fx.pingPong ? fx.feedback : 0
+    spec.fbCrossR.gain.value = fx.pingPong ? fx.feedback : 0
+    return
+  }
+  const [input, output, delay, feedback, wet, dry] = spec.legacyNodes
+  void input
+  void output
+  delay.delayTime.value = fx.timeSec
+  feedback.gain.value = fx.feedback
+  wet.gain.value = fx.wet
+  dry.gain.value = fx.dry
+}
+
 function passthrough(context) {
   const node = context.createGain()
   node.gain.value = 1
@@ -183,6 +253,19 @@ function chainOf(nodes) {
  * gain nodes so the caller can schedule their curves once the playhead position
  * is known.
  */
+/**
+ * Shape-only key of the non-pitch part of a chain (types, EQ band types/counts,
+ * compressor makeup node presence). Pitch changes and plain value moves do
+ * not change this key, so live updates only rebuild when wiring must change.
+ */
+export function chainStructureKey(chain) {
+  return JSON.stringify(resolveChain(chain).filter((fx) => fx.type !== 'pitch').map((fx) => {
+    if (fx.type === 'eq') return ['eq', fx.bands.map((band) => band.type).join(',')]
+    if (fx.type === 'compressor') return ['compressor', Boolean(fx.makeupDb)]
+    return [fx.type]
+  }))
+}
+
 export function buildFxChain(context, chain, { hasWorklet = false } = {}) {
   const resolved = resolveChain(chain)
   if (resolved.length === 0) return null
@@ -204,11 +287,17 @@ export function buildFxChain(context, chain, { hasWorklet = false } = {}) {
     nodes,
     effects: usable,
     effectTypes: usable.map((entry) => entry.effectType ?? entry.fx.type),
+    structureKey: chainStructureKey(chain),
     pitchFx: built.filter((entry) => entry.fx.type === 'pitch').map((entry) => entry.fx),
     duckCurves: usable
       .filter((entry) => entry.duckGain)
       .map((entry) => ({ fx: entry.fx, gain: entry.duckGain })),
     dispose() {
+      // Tell worklet processors to end; disconnecting alone leaves an active
+      // processor returning true forever on the audio thread.
+      for (const entry of usable) {
+        try { entry.worklet?.port.postMessage({ type: 'stop' }) } catch { /* gone */ }
+      }
       for (const node of nodes) {
         try { node.disconnect() } catch { /* already gone */ }
       }
@@ -228,36 +317,35 @@ export function buildFxChain(context, chain, { hasWorklet = false } = {}) {
 export function updateFxChain(built, chain) {
   if (!built) return true
   // `pitch` is the one type with no node of its own, so it is left out of the
-  // positional walk — the chain's *sound* is still the same length as
-  // `built.effects` only after that. Leaving it in made every chain that carried
-  // a pitch effect report "the shape changed" and quietly stop applying the
-  // person's EQ or compressor move until the next play.
+  // positional walk; its change is reported below once non-pitch values are set.
   const resolved = resolveChain(chain)
   const wanted = resolved.filter((fx) => fx.type !== 'pitch')
   if (wanted.length !== built.effects.length) return false
+  let duckSlot = 0
   for (let index = 0; index < wanted.length; index++) {
     const fx = wanted[index]
     const entry = built.effects[index]
     const currentType = entry.effectType ?? entry.fx.type
     if (currentType !== fx.type) return false
+    entry.fx = fx
     switch (fx.type) {
       case 'eq': {
-        // One node per band, both here and in `buildEffect`: the counts match by
-        // construction, so a band turning from 0 dB to +18 dB only writes values
-        // onto nodes that already exist. Filtering flat bands on either side is
-        // what made this branch throw and blank the panel.
+        // One node per band, both here and in `buildEffect`. A changed band type
+        // (peaking ↔ shelf) is a filter-shape change, so report false for rebuild.
         const bands = entry.nodes
         if (bands.length !== fx.bands.length) return false
         for (let b = 0; b < bands.length; b++) {
           const wanted = fx.bands[b]
           const node = bands[b]
-          node.frequency.value = wanted.freqHz
+          if (node.type !== wanted.type) return false
+          node.frequency.value = biquadFrequency(node.context, wanted.freqHz)
           node.gain.value = wanted.gainDb
-          if (node.type === 'peaking') node.Q.value = wanted.q
+          node.Q.value = wanted.q
         }
         break
       }
       case 'compressor': {
+        if (Boolean(fx.makeupDb) !== Boolean(entry.nodes[1])) return false
         const node = entry.nodes[0]
         node.threshold.value = fx.thresholdDb
         node.ratio.value = fx.ratio
@@ -274,22 +362,19 @@ export function updateFxChain(built, chain) {
         break
       }
       case 'delay': {
-        const [input, output, delay, feedback, wet, dry] = entry.nodes
-        void input
-        void output
-        delay.delayTime.value = fx.timeSec
-        feedback.gain.value = fx.feedback
-        wet.gain.value = fx.wet
-        dry.gain.value = fx.dry
+        if (entry.delaySpec) configureDelaySpec(entry.delaySpec, fx)
         break
       }
       case 'reverb':
         entry.worklet?.port.postMessage({ type: 'params', fx })
         break
-      case 'duck':
-        // The curve is re-scheduled by the caller, which owns the envelope.
-        entry.duckGain = entry.duckGain ?? null
+      case 'duck': {
+        // The curve itself is re-scheduled by the caller, which owns the envelope.
+        const slot = built.duckCurves?.[duckSlot]
+        if (slot) slot.fx = fx
+        duckSlot++
         break
+      }
       default:
         break
     }
@@ -323,19 +408,25 @@ function pitchKey(list) {
  * second is plenty for a several-second envelope.
  */
 export function applyDuckCurve(gainNode, curve, { fromSec, when, durationSec, pointsPerSecond }) {
-  if (!gainNode || !curve || curve.length === 0) return
-  const start = Math.max(0, Math.floor(fromSec * pointsPerSecond))
-  const count = Math.max(2, Math.min(curve.length - start, Math.ceil(durationSec * pointsPerSecond)))
-  if (count <= 1) return
-  const slice = curve.subarray(start, start + count)
-  const span = count / pointsPerSecond
-  gainNode.gain.setValueCurveAtTime(slice, when, span)
+  if (!gainNode || !curve || curve.length === 0 || !(pointsPerSecond > 0)) return
+  const lastIndex = curve.length - 1
+  const start = Math.max(0, Math.min(lastIndex, Math.floor(Math.max(0, Number(fromSec) || 0) * pointsPerSecond)))
+  const wanted = Math.max(1, Math.ceil(Math.max(0, Number(durationSec) || 0) * pointsPerSecond) + 1)
+  const count = Math.min(curve.length - start, wanted)
+  const param = gainNode.gain
+  if (typeof param.cancelAndHoldAtTime === 'function') param.cancelAndHoldAtTime(when)
+  else param.cancelScheduledValues?.(when)
+  if (count >= 2) {
+    const slice = curve.subarray(start, start + count)
+    param.setValueCurveAtTime(slice, when, (count - 1) / pointsPerSecond)
+  } else {
+    param.setValueAtTime(curve[start], when)
+  }
 }
 
 /** How much faster the clip is consumed, from the chain's pitch effect. */
 export function chainPlaybackRate(chain) {
-  const fx = resolveChain(chain).find((entry) => entry.type === 'pitch')
-  return fx ? pitchFactor(resolveFx(fx)) : 1
+  return chainPitch(chain).factor
 }
 
 /**

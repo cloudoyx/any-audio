@@ -1,4 +1,7 @@
 import { validGrid } from './music-grid.js'
+import { ENVELOPE_KINDS, ENVELOPE_RANGES } from './envelopes.js'
+
+export { ENVELOPE_RANGES }
 /**
  * Project file shape: defaults, validation and the schemaVersion migration hook.
  *
@@ -253,6 +256,42 @@ export function validateFxChain(chain, path) {
 }
 
 /**
+ * Validate clip envelopes: optional `gainDb` and `pan` point lists.
+ *
+ * Missing or null means "no envelope". Each present channel must be an array of
+ * `{ timeSec, value }` with strictly increasing `timeSec` inside
+ * `0..lengthSec` (when `lengthSec` is supplied) and values inside
+ * `ENVELOPE_RANGES`. Like `validateFxChain`, bad values are rejected, never
+ * clamped. `null` for one channel is accepted so callers can clear one side.
+ */
+export function validateEnvelopes(envelopes, path = 'envelopes', lengthSec) {
+  if (envelopes === undefined || envelopes === null) return undefined
+  if (!isPlainObject(envelopes)) fail(`${path} must be an object with optional gainDb and pan arrays`)
+  for (const key of Object.keys(envelopes)) {
+    if (!ENVELOPE_KINDS.includes(key)) fail(`${path}.${key} is not a supported envelope; use gainDb or pan`)
+  }
+  const maxTime = Number.isFinite(lengthSec) && lengthSec >= 0 ? lengthSec + 1e-6 : Infinity
+  for (const kind of ENVELOPE_KINDS) {
+    const list = envelopes[kind]
+    if (list === undefined || list === null) continue
+    if (!Array.isArray(list)) fail(`${path}.${kind} must be an array of { timeSec, value } points`)
+    const [min, max] = ENVELOPE_RANGES[kind]
+    let previousTime = -Infinity
+    list.forEach((point, index) => {
+      const at = `${path}.${kind}[${index}]`
+      if (!isPlainObject(point)) fail(`${at} must be an object with timeSec and value`)
+      const timeSec = number(point.timeSec, `${at}.timeSec`, { min: 0, max: maxTime })
+      number(point.value, `${at}.value`, { min, max })
+      if (!(timeSec > previousTime)) {
+        fail(`${at}.timeSec must be strictly increasing (got ${timeSec} after ${previousTime})`)
+      }
+      previousTime = timeSec
+    })
+  }
+  return envelopes
+}
+
+/**
  * Validate an already-migrated project. Rejects instead of repairing: a value
  * the caller got wrong must surface, not be silently replaced with a default.
  */
@@ -330,6 +369,7 @@ export function validateProject(project) {
       flag(item.muted, `${at}.muted`)
       if (typeof item.label !== 'string') fail(`${at}.label must be a string`)
       validateFxChain(item.fx, `${at}.fx`)
+      validateEnvelopes(item.envelopes, `${at}.envelopes`, item.outSec - item.inSec)
     })
   })
 

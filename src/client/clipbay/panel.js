@@ -28,6 +28,8 @@ import { MaterialBin } from './material-bin.js'
 import { Preview } from './preview.js'
 import { ClipProperties } from './properties.js'
 import { FxEditor } from './fx-editor.js'
+import { EnvelopeEditor } from './envelope-editor.js'
+import { applyEnvelopeEdit } from './envelope-model.js'
 import { buildMention, appendToDraft } from './mention.js'
 import { CREATION_ENTRIES, ENTRY_ICONS, draftWithEntry, entryText } from './entries.js'
 import { tr } from './copy.js'
@@ -40,7 +42,7 @@ import {
   setClipGain, setClipPan, setClipFades, setClipMuted, assertWithinLimits,
   renameTrack, setTrackMuted, setTrackSolo, deleteTrack,
   setClipFx, setMasterFx, setMasterFader,
-  EditError,
+  setClipEnvelope, EditError,
 } from './edit.js'
 
 export const CLIP_BAY_ID = 'clip-bay'
@@ -467,6 +469,23 @@ function applyClipEdit(project, track, item, request, playhead, trackId, itemId)
       return setClipMuted(project, { trackId, itemId, muted: request.muted })
     case 'fx':
       return setClipFx(project, { trackId, itemId, chain: request.chain })
+    case 'envelope': {
+      const wanted = request.envelopes && typeof request.envelopes === 'object' ? request.envelopes : {}
+      let next = project
+      for (const channel of ['gainDb', 'pan']) {
+        const points = Array.isArray(wanted[channel]) && wanted[channel].length ? wanted[channel] : null
+        next = setClipEnvelope(next, { trackId, itemId, kind: channel, points }).project
+      }
+      const updated = next.tracks.find((entry) => entry.id === trackId)?.items.find((entry) => entry.id === itemId)
+      if (JSON.stringify(item.envelopes ?? null) === JSON.stringify(updated?.envelopes ?? null)) {
+        return { project: next, note: '' }
+      }
+      const label = item.label || item.id
+      return {
+        project: next,
+        note: tr(`调整片段「${label}」包络曲线`, `Adjust envelope curves of "${label}"`),
+      }
+    }
     // 卷帘窗 applies an edited score by pointing the clip at the new material
     // (方案 §4: 「应用后只替换对应片段」). It is one clip's material and nothing
     // else, so it goes through the same history and the same autosave as every
@@ -553,7 +572,7 @@ function useComposerInset(panel, enabled = true) {
   return inset
 }
 
-function ProjectShell({ root, projectId, onBack, inputActions, useInput, settingsEntry = 'none', composerCollapse = null }) {
+export function ProjectShell({ root, projectId, onBack, inputActions, useInput, settingsEntry = 'none', composerCollapse = null }) {
   const { status, error, project, materials, dirty, hasDraft, reload, refreshMaterials, update, undo, redo, save, discard, canUndo, canRedo } = useProject(root, projectId)
   const musicSettings = useMonitorSettings()
   const [clicks] = useState(clickMonitor)
@@ -594,6 +613,10 @@ function ProjectShell({ root, projectId, onBack, inputActions, useInput, setting
   // registered editor wants to draw. Null means nothing is open, and a build with
   // no editor registered can never reach this state (no button is drawn either).
   const [rollState, setRollState] = useState(null)
+  // Envelope curve editor: { trackId, itemId, kind } or null. Non-modal so the
+  // person keeps transport, Save and global undo while shaping a curve.
+  const [envelopeTarget, setEnvelopeTarget] = useState(null)
+  const [envelopeClipboard, setEnvelopeClipboard] = useState(null)
   // 添加到对话 gets richer while 卷帘窗 is open: the editor can publish its
   // selection (track, clip, project-time range, the chosen note and the lyric) and
   // the mention carries it (方案 §4 第 6 条). Null means "the clip's own mention",
@@ -883,6 +906,55 @@ function ProjectShell({ root, projectId, onBack, inputActions, useInput, setting
     if (request.kind === 'delete' || request.kind === 'track-delete') setSelection(null)
   }, [project, selection, transport.positionSec, update])
 
+  useEffect(() => {
+    if (!envelopeTarget || !project) return
+    const track = project.tracks.find((entry) => entry.id === envelopeTarget.trackId)
+    if (!track?.items?.some((entry) => entry.id === envelopeTarget.itemId)) setEnvelopeTarget(null)
+  }, [project, envelopeTarget])
+
+  const openEnvelopeEditor = useCallback((trackId, itemId, kind = 'gainDb') => {
+    if (!trackId || !itemId) return
+    setSelection({ trackId, itemId })
+    setEnvelopeTarget({ trackId, itemId, kind: kind === 'pan' ? 'pan' : 'gainDb' })
+  }, [])
+
+  const changeEnvelopeKind = useCallback((kind) => {
+    setEnvelopeTarget((previous) => (previous ? { ...previous, kind: kind === 'pan' ? 'pan' : 'gainDb' } : previous))
+  }, [])
+
+  const closeEnvelopeEditor = useCallback(() => {
+    if (project) setTransportProject(project)
+    setEnvelopeTarget(null)
+  }, [project, setTransportProject])
+
+  const applyEnvelopeRequest = useCallback((envelopes) => {
+    if (!envelopeTarget) return
+    applyEdit({
+      kind: 'envelope',
+      trackId: envelopeTarget.trackId,
+      itemId: envelopeTarget.itemId,
+      envelopes,
+    })
+    // usePlayback's setProject -> applyMix detects curveKey changes and reschedules
+    // envGain / panLeft / panRight curves on the running graph without restarting.
+  }, [applyEdit, envelopeTarget])
+
+  // During a pointer drag the project itself is not pushed per frame; the
+  // playback graph receives a temporary arrangement so audition hears the drag.
+  const previewEnvelopeRequest = useCallback((envelopes) => {
+    if (!project || !envelopeTarget) return
+    if (!envelopes) {
+      setTransportProject(project)
+      return
+    }
+    const preview = applyEnvelopeEdit(project, {
+      trackId: envelopeTarget.trackId,
+      itemId: envelopeTarget.itemId,
+      envelopes,
+    })
+    if (preview.changed) setTransportProject(preview.project)
+  }, [project, envelopeTarget, setTransportProject])
+
   /**
    * 改谱: hand the track to the registered 卷帘窗 and render what it returns.
    *
@@ -939,6 +1011,15 @@ function ProjectShell({ root, projectId, onBack, inputActions, useInput, setting
   // is the number the property panel shows first (I-38).
   const selectedMaterial = selectedItem
     ? materials.find((entry) => entry.id === selectedItem.material) ?? null
+    : null
+  const envelopeTrack = envelopeTarget
+    ? project.tracks.find((entry) => entry.id === envelopeTarget.trackId) ?? null
+    : null
+  const envelopeItem = envelopeTrack
+    ? envelopeTrack.items.find((entry) => entry.id === envelopeTarget.itemId) ?? null
+    : null
+  const envelopeMaterial = envelopeItem
+    ? materials.find((entry) => entry.id === envelopeItem.material) ?? null
     : null
   const formats = availableFormats(project)
   const chosenFormat = formats.includes(exportFormat) ? exportFormat : formats[0]
@@ -1164,6 +1245,13 @@ function ProjectShell({ root, projectId, onBack, inputActions, useInput, setting
       h('span', { style: { width: 1, height: 18, background: C.border, margin: '0 2px' } }),
       h(ZoomControls, { setScale, fitAll }),
       h(GridControls, { grid, onChange: setGrid, settings: musicSettings, root, project, materials, selectedId: selectedItem?.id, pause: transport.pause, position: transport.positionSec ?? 0 }),
+      selectedItem ? h('button', {
+        type: 'button',
+        onClick: () => openEnvelopeEditor(selectedTrack?.id, selectedItem.id, envelopeTarget?.itemId === selectedItem.id ? envelopeTarget.kind : 'gainDb'),
+        title: tr('打开所选片段的音量 / 声像包络曲线编辑器', 'Open volume / pan envelopes for the selected clip'),
+        style: { ...S.btn(envelopeTarget?.itemId === selectedItem.id ? 'primary' : 'normal'), ...TOOL_BTN, padding: '4px 8px' },
+        'data-open-envelope-button': true,
+      }, tr('∿ 包络', '∿ Envelopes')) : null,
       h('span', { style: { flex: 1 } }),
       h(Btn, {
         onClick: () => setDensity(density === 'compact' ? 'standard' : 'compact'),
@@ -1209,7 +1297,7 @@ function ProjectShell({ root, projectId, onBack, inputActions, useInput, setting
     // the right column stops beside them instead of pushing them down (方案 §3:
     // 「右侧停靠栏，上方等比视频、下方片段属性」).
     h('div', { style: { display: 'flex', gap: 8, flex: 1, minHeight: 0 } },
-      h('div', { style: { flex: '1 1 0', minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column' } },
+      h('div', { style: { flex: '1 1 0', minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column', position: 'relative' } },
         h(Timeline, {
           keyboardSuspended: !!rollState?.roll?.Render,
           root,
@@ -1221,6 +1309,7 @@ function ProjectShell({ root, projectId, onBack, inputActions, useInput, setting
           selection,
           onSelect: selectClip,
           onClipOpen: () => { setDockOpen(true); setDockView('clip') },
+          onOpenEnvelope: openEnvelopeEditor,
           onOpenScore: openScore,
           onMentionPayload: setRollMention,
           refreshMaterials,
@@ -1235,6 +1324,28 @@ function ProjectShell({ root, projectId, onBack, inputActions, useInput, setting
           onVisibleSpan: setVisibleSpan,
           rowHeight: density === 'compact' ? TRACK_HEIGHT_COMPACT : TRACK_HEIGHT,
         }),
+        envelopeTarget && envelopeTrack && envelopeItem
+          ? h(EnvelopeEditor, {
+            root,
+            projectId,
+            project,
+            track: envelopeTrack,
+            item: envelopeItem,
+            material: envelopeMaterial,
+            transport,
+            activeKind: envelopeTarget.kind,
+            onKindChange: changeEnvelopeKind,
+            onApply: applyEnvelopeRequest,
+            onPreview: previewEnvelopeRequest,
+            onClose: closeEnvelopeEditor,
+            onUndo: undo,
+            onRedo: redo,
+            canUndo,
+            canRedo,
+            clipboard: envelopeClipboard,
+            onClipboardChange: setEnvelopeClipboard,
+          })
+          : null,
       ),
       dockOpen
         ? h('aside', {
@@ -1322,6 +1433,7 @@ function ProjectShell({ root, projectId, onBack, inputActions, useInput, setting
                   // name the track whose level drives it.
                   tracks: project.tracks,
                   onClear: clearSelection,
+                  onOpenEnvelope: openEnvelopeEditor,
                   onEdit: (request) => applyEdit({ ...request, trackId: selection?.trackId, itemId: selection?.itemId }),
                 }),
           ),
@@ -1463,6 +1575,13 @@ function HelpDrawer({ open, onClose, surface }) {
           item(t('点一下选中，右侧改增益、声像、淡入淡出。')),
           item(t('拖动片段移动；拖左右边缘裁剪；在播放头处点「分割」。')),
           item(t('M 静音这条轨，S 独奏这条轨；轨道只是分组，没有音量。')),
+        ),
+      ),
+      section(tr('音量与声像包络', 'Volume & pan envelopes'),
+        h('ul', { style: { margin: 0, paddingLeft: 18 } },
+          item(tr('选中片段后点右侧「∿ 编辑包络曲线」，或直接点片段右上角「∿ 包络」。', 'Select a clip and click "∿ Edit envelopes" on the right, or "∿ Curve" on the clip.')),
+          item(tr('双击波形加点、拖动调时间或数值；Shift/Ctrl 或框选多点后可整组移动。', 'Double-click waveform to add points, drag to adjust; Shift/Ctrl or marquee selects several to move together.')),
+          item(tr('支持精确时间/数值输入、按工程节拍吸附、跨片段复制粘贴、撤销重做；播放中修改能实时听到，保存复用上方「保存」。', 'Exact time/value input, beat-grid snapping, cross-clip copy/paste and undo/redo are built in; edits are audible live and saved with Save.')),
         ),
       ),
       section(t('添加到对话'),

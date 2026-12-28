@@ -49,6 +49,7 @@ export function serializeProject(project) {
         muted: item.muted,
         label: item.label,
         ...(item.fx?.length ? { fx: serializeChain(item.fx) } : {}),
+        ...serializeEnvelopeField(item.envelopes),
       })),
     })),
   }
@@ -92,6 +93,24 @@ const FX_SCALAR_FIELDS = [
   'kneeDb', 'makeupDb', 'roomSize', 'damping', 'wet', 'dry', 'width', 'timeSec',
   'feedback', 'pingPong', 'targetDb', 'rate', 'pitchSemitones', 'preservePitch',
 ]
+
+/**
+ * Clip envelopes, field by field and with no import so this module still loads
+ * on its own. Like `fx`, empty arrays are omitted rather than written as `[]`:
+ * a channel with no points has no effect, and a clip with no envelopes looks
+ * exactly like one saved before envelopes existed.
+ */
+function serializeEnvelopeField(envelopes) {
+  if (!envelopes || typeof envelopes !== 'object' || Array.isArray(envelopes)) return {}
+  const out = {}
+  for (const kind of ['gainDb', 'pan']) {
+    const list = envelopes[kind]
+    if (Array.isArray(list) && list.length > 0) {
+      out[kind] = list.map((point) => ({ timeSec: point.timeSec, value: point.value }))
+    }
+  }
+  return Object.keys(out).length > 0 ? { envelopes: out } : {}
+}
 
 /** Length of one clip on the timeline, derived from its source range. */
 export function itemLengthSec(item) {
