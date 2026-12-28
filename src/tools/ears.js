@@ -201,6 +201,8 @@ export function summarizeCheckup(result) {
       ungatedLufs: metrics.ungatedLufs,
       shortTermMaxLufs: metrics.shortTermMaxLufs,
       shortTermMaxAtSec: metrics.shortTermMaxAtSec,
+      loudnessRangeLu: metrics.loudnessRangeLu ?? null,
+      loudnessRangeReason: metrics.loudnessRangeReason ?? null,
     },
     peaks: {
       samplePeakDb: metrics.samplePeakDb,
@@ -338,7 +340,15 @@ function checkupLines(checkup) {
   const origin = checkup.timeOrigin === 'project' ? '工程秒' : '文件秒'
   lines.push(`声音体检：${checkup.label}`)
   lines.push(`分析范围：${checkup.range.fromSec}s – ${checkup.range.toSec}s（${origin}；${checkup.timeOriginLabel}）`)
-  lines.push(`响度：${metric(checkup.loudness.integratedLufs, ' LUFS')}（ITU-R BS.1770-4；最响 100 毫秒 ${metric(checkup.loudness.shortTermMaxLufs, ' LUFS')} @ ${checkup.loudness.shortTermMaxAtSec}s）；RMS 仅作参考 ${metric(checkup.rmsDb, ' dBFS')}`)
+  const loudnessRange = checkup.loudness.loudnessRangeLu
+  const loudnessRangeText = loudnessRange !== null && loudnessRange !== undefined
+    ? `响度范围 LRA ${loudnessRange} LU（EBU Tech 3342，3 秒短时窗口）`
+    : checkup.loudness.loudnessRangeReason === 'too-short'
+      ? '响度范围 LRA —（不足两个 3 秒短时窗口）'
+      : checkup.loudness.loudnessRangeReason === 'silent'
+        ? '响度范围 LRA —（整段低于 -70 LUFS 门限）'
+        : '响度范围 LRA —'
+  lines.push(`响度：${metric(checkup.loudness.integratedLufs, ' LUFS')}（ITU-R BS.1770-4；最响 100 毫秒 ${metric(checkup.loudness.shortTermMaxLufs, ' LUFS')} @ ${checkup.loudness.shortTermMaxAtSec}s）；${loudnessRangeText}；RMS 仅作参考 ${metric(checkup.rmsDb, ' dBFS')}`)
   lines.push(`峰值：采样 ${metric(checkup.peaks.samplePeakDb, ' dBFS')}，真峰值 ${metric(checkup.peaks.truePeakDb, ' dBTP')}（${checkup.peaks.truePeakMethod}）；贴顶 ${checkup.peaks.clipRuns} 处${checkup.peaks.firstClipAtSec !== null ? `（首次 ${checkup.peaks.firstClipAtSec}s）` : ''}`)
   const channelText = (checkup.channels ?? []).map((channel) => `${channel.name} 峰值 ${channel.peakDb} / RMS ${channel.rmsDb} dBFS`).join('，')
   if (channelText) lines.push(`声道：${channelText}`)
@@ -479,7 +489,7 @@ export const earsToolDefinition = finalizeTool({
     'Choose tasks independently or combine them: separate (vocal and backing stems), transcribe (timed words), score (vocal notes with lyrics and review flags), music (BPM, beats, bars, key, chords and bass), perform (score vs audio), coord (parts vs parts), checkup (levels). Results are local files and timing data. No project or voicebank is required. ' +
     'For a vocal score from a mixed song run all three. For a dry vocal use transcribe + score. For dialogue or timed words use transcribe only. For stems alone use separate. ' +
     'music answers "what chord is under these words": run tasks:["music"] on the song or accompaniment, then pass range and the same outDir to read chords, bass and bars without analysing again. Read harmony from the accompaniment: prefer separated backing or original accompaniment material over a mix (lead vocal bends chords). Meter is given only when strong-beat marks support one, else meter is not identified. Doubled beat intervals are split only when grid and onsets support it (marked fill-half); unconfirmed stretches are reported as uncertain (possibly a real tempo change). Silent beats have no chord or bass. Whole-song key and local key are separate. The optional beat model (Beat This!) is installed under Settings → AnyAudio → 耳朵, never download it yourself: when absent, music still returns the key and fixed-window chord/bass candidates (analysisUnit "fixed-window", harmonyDegraded true, no BPM/beats/meter/bars). ' +
-    'checkup renders a saved project: pass project:"<id>" with optional tracks, clips, materials (original file), range and compareWith. Trims, speed, effects, mute and solo apply to the saved project.json; an unsaved draft is reported, never substituted. Needs no model, never edits the project; loudness is LUFS (BS.1770-4), reported apart from RMS. Agent-run only: no clip-bay button or panel. checkup measures levels only and does not replace tempo and harmony, perform or coord checks. ' +
+    'checkup renders a saved project: pass project:"<id>" with optional tracks, clips, materials (original file), range and compareWith. Trims, speed, effects, mute and solo apply to the saved project.json; an unsaved draft is reported, never substituted. Needs no model, never edits the project; loudness is LUFS (BS.1770-4) with its loudness range LRA (EBU Tech 3342), reported apart from RMS. Agent-run only: no clip-bay button or panel. checkup measures levels only and does not replace tempo and harmony, perform or coord checks. ' +
     'Use language:"zh" (FunASR) or "en" (Whisper Medium), "auto" if unknown. Chinese is read by FunASR and English by Whisper Medium. A leftover Whisper small is a compatibility fallback. The result identifies the engine that actually read the words. The upgrade hint applies only when the old small ran. ' +
     'Default workspace jobs return product paths and, for a score, earsJob and a compact handoff with note ranges, unmatched words and warnings. Check analysis for the actual signal used. To retry pass retry.outDir as outDir. Missing components are named under Settings → AnyAudio → 耳朵. Never download models yourself. ' +
     '"score_coord" is a standalone pure-score task: use tasks:["score_coord"] alone, with no audio input, model, ears runtime or settings check, and exactly one of score (path), scoreData (inline original or exported score object) or project (saved id). Optional scoreTracks and range limit it. It reads only committed project.json and frozen score snapshots (applying mute/solo, start and in/out trims), returns scoreCoord with summary, issues, coverage and limits, and never replaces perform/coord on audio.',
@@ -552,7 +562,7 @@ export const earsToolDefinition = finalizeTool({
         items: { type: 'string', enum: ALL_TASKS },
         description:
           'Default: separate+transcribe+score. Mixed song: all three (or separate alone for stems). Dry vocal: transcribe + score. Dialogue: transcribe only. score alone pulls in transcription. '
-          + 'checkup measures levels without any model (combinable on file input). '
+          + 'checkup measures levels without any model (combinable on file input), including loudness range LRA by EBU Tech 3342; a clip shorter than two 3-second short-term windows, or silence, returns no LRA with the reason instead of 0 LU. '
           + 'score_coord must be used alone as tasks:["score_coord"] with exactly one of score, scoreData or project (optional scoreTracks/range); no audio, model or runtime, never combined with other tasks. '
           + 'music returns BPM, beats, bars, key, chords/bass and supports range follow-up; reads separated backing if present else input, and only takes project + one materials id. Without beat model, music only degrades to fixed-window harmony (harmonyDegraded). '
           + 'perform checks input against score (a .score.json) with optional scoreTracks. '
@@ -774,6 +784,7 @@ export const earsToolDefinition = finalizeTool({
           oneOf: [{ type: 'object', additionalProperties: true }, { type: 'null' }],
           description:
             'Sound check-up: what was analysed (saved project, clip, tracks, range, time origin), loudness in LUFS with RMS kept separate, '
+            + 'loudness range LRA in LU (EBU Tech 3342: 3-second short-term windows, absolute gate -70 LUFS and a relative gate 20 LU below the mean; null with its reason when the clip is too short or silent), '
             + 'peaks and suspected clipping, silence runs, isolated spikes, channel balance, findings that each carry a time to re-listen, '
             + 'an optional A/B comparison measured over one equal window (with its alignment, conditions and limits), and the paths of the full local report (checkup.md / checkup.json). '
             + 'reused:true means the answer came from an identical earlier request; a different range or comparison is always measured again.',

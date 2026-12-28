@@ -12,8 +12,9 @@
  * 2. It never writes to the project. Rendering is a pure function of the project
  *    file, and everything this module writes goes into a job folder.
  * 3. Every number carries its origin and its unit. Loudness is LUFS by
- *    BS.1770-4; RMS is reported separately as a level reference, because the two
- *    are not interchangeable.
+ *    BS.1770-4; loudness range (LRA) is the EBU Tech 3342 spread of the gated
+ *    short-term distribution; RMS is reported separately as a level reference,
+ *    because the two are not interchangeable.
  * 4. Reading a source is split in two: describing it is cheap (project file,
  *    file stats), decoding is expensive. That split is what lets a follow-up
  *    question about a sub-range be answered from the stored report instead of
@@ -31,7 +32,9 @@ import { contentEndSec } from '../project/schema.js'
 import { readProject, readMaterialIndex, readDraft, projectExists } from '../project/store.js'
 import { findFfmpeg, runFfmpeg } from '../tools/shared.js'
 
-export const CHECKUP_VERSION = 1
+// Version 2 adds the EBU Tech 3342 loudness range. A version-1 report cannot
+// answer for it, so it is re-measured instead of being handed back as current.
+export const CHECKUP_VERSION = 2
 export const MAX_ANALYZE_SEC = 15 * 60
 export const MIN_RANGE_SEC = 0.05
 const NATIVE_FORMATS = new Set(['.wav'])
@@ -677,6 +680,11 @@ export function analyzeSignal(described, decoded) {
     blocksKept: measured.blocksKept,
     shortTermMaxLufs: measured.shortTermMaxLufs,
     shortTermMaxAtSec: round((measured.shortTermMaxAtSec ?? 0) + winFrom, 2),
+    loudnessRangeLu: measured.loudnessRangeLu,
+    loudnessRangeReason: measured.loudnessRangeReason ?? null,
+    loudnessRangeWindows: measured.loudnessRangeWindows ?? 0,
+    loudnessRangeGated: measured.loudnessRangeGated ?? 0,
+    loudnessRangeGateLufs: measured.loudnessRangeGateLufs ?? null,
     samplePeakDb: measured.samplePeakDb,
     samplePeakAtSec: round((measured.samplePeakAtSec ?? 0) + winFrom, 3),
     truePeakDb: truePeak.truePeakDb,
@@ -843,6 +851,7 @@ export function compareSignals(main, other, { window, alignment }) {
   }
   add('积分响度', 'LUFS', a.integratedLufs, b.integratedLufs, '响度差本身不是错，除非两版本本应完全相同。')
   add('最响 100 毫秒', 'LUFS', a.shortTermMaxLufs, b.shortTermMaxLufs, '用来判断峰值段落是否被改动。')
+  add('响度范围', 'LU', a.loudnessRangeLu, b.loudnessRangeLu, '同一窗口内的短时响度分布宽度（EBU Tech 3342）；变大常意味着压缩变少或段落电平更悬殊。')
   add('采样峰值', 'dBFS', a.samplePeakDb, b.samplePeakDb, '峰值变化常来自音量、限幅或效果链。')
   add('真峰值估算', 'dBTP', a.truePeakDb, b.truePeakDb, '超过 0 就要留意导出削顶。')
   add('左右电平差', 'dB', a.balance?.balanceDb ?? null, b.balance?.balanceDb ?? null, '声像或单声道状态是否改变。')
@@ -896,6 +905,7 @@ export function compareSignals(main, other, { window, alignment }) {
   if (main.described.project?.soloActive || other.described.project?.soloActive) {
     limits.push('渲染时有轨道处于独奏状态，听到的不是完整混音。')
   }
+  limits.push('响度范围（LRA）依赖窗口长度：这里的两个值取自同一对齐窗口，可与彼此比较，不能和不同窗口长度的测量值直接对照。')
   limits.push('响度、峰值、静音的变化说明"声音变了"，不能说明"变得更好"；好不好要人耳判断。')
 
   return {
@@ -975,6 +985,17 @@ export function fingerprintOf(sides) {
   return sha256(JSON.stringify({ version: CHECKUP_VERSION, sides: parts }))
 }
 
+/** One sentence for the LRA row: why it is missing, or what was gated out. */
+function loudnessRangeNote(metrics) {
+  if (metrics.loudnessRangeReason === 'too-short') {
+    return `EBU Tech 3342 至少需要两个完整的 3 秒短时窗口；这段只有 ${metrics.loudnessRangeWindows ?? 0} 个，无法给出范围。`
+  }
+  if (metrics.loudnessRangeReason === 'silent') {
+    return '这段的短时响度都低于 -70 LUFS 绝对门限，没有可测的响度范围。'
+  }
+  return `EBU Tech 3342：3 秒短时窗口、100 毫秒步进，绝对门限 -70 LUFS、相对门限 ${metrics.loudnessRangeGateLufs ?? '—'} LUFS（低 20 LU），保留 ${metrics.loudnessRangeGated}/${metrics.loudnessRangeWindows} 个窗口；百分位按门限内窗口插值。`
+}
+
 /** The complete local report: every number, every doubt, and where it came from. */
 export function renderReportMarkdown(payload) {
   const { analysis, comparison } = payload
@@ -1028,6 +1049,7 @@ export function renderReportMarkdown(payload) {
   lines.push(`| 积分响度 | ${m.integratedLufs ?? '—'} LUFS | ITU-R BS.1770-4，400 ms 块、绝对门限 -70 LUFS、相对门限 -10 LU |`)
   lines.push(`| 未门限响度 | ${m.ungatedLufs ?? '—'} LUFS | 不做相对门限的结果，只用来看素材本身的动态 |`)
   lines.push(`| 最响 100 毫秒 | ${m.shortTermMaxLufs ?? '—'} LUFS @ ${m.shortTermMaxAtSec}s | 短时峰值，便于找最响的一段 |`)
+  lines.push(`| 响度范围（LRA） | ${m.loudnessRangeLu ?? '—'} LU | ${loudnessRangeNote(m)} |`)
   lines.push(`| 采样峰值 | ${m.samplePeakDb ?? '—'} dBFS @ ${m.samplePeakAtSec}s | 逐个样本的最大绝对值 |`)
   lines.push(`| 真峰值估算 | ${m.truePeakDb ?? '—'} dBTP | ${m.truePeakMethod === '4x-oversampled' ? '4 倍过采样，只算峰值附近' : m.truePeakMethod === 'sample-peak-only' ? '峰值低于 -6 dBFS，不做过采样' : '无信号'} |`)
   lines.push(`| RMS 电平参考 | ${m.rmsDb ?? '—'} dBFS | 仅作电平参考，**不是** LUFS |`)
@@ -1092,6 +1114,7 @@ export function renderReportMarkdown(payload) {
   lines.push('')
   lines.push('- 这里报告的是测量值和据此提出的疑点，不是"好不好听"的结论。')
   lines.push('- 静音、尖峰、声道差都有正常解释；报告只标出值得复听的位置，不代替人耳判断。')
+  lines.push('- 响度范围（LRA）依赖窗口长度：本次按整段或所选范围的短时分布计算，和不同长度窗口的测量值不能直接对照。')
   lines.push('- 工程的分析对象是**已保存版本**；剪辑台里没保存的改动不在其中。')
   lines.push('')
   return lines.join('\n')
@@ -1378,6 +1401,7 @@ export function compareOverSameWindow({ main, other }) {
     material: other.described.material ?? null,
     metrics: {
       integratedLufs: otherWindowMetrics.integratedLufs,
+      loudnessRangeLu: otherWindowMetrics.loudnessRangeLu,
       samplePeakDb: otherWindowMetrics.samplePeakDb,
       truePeakDb: otherWindowMetrics.truePeakDb,
     },
@@ -1459,5 +1483,3 @@ export async function readStoredCheckup(jobDir, { fingerprint, requestKey } = {}
 export const __checkupTest = {
   clampRange, findingsFor, displayPathOf, downmixToStereo, MIN_RANGE_SEC, validateRangeEarly, requestKeyOf,
 }
-
-

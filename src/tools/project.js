@@ -17,12 +17,13 @@
 import { DEFAULT_GRID, METERS, DIVISIONS, validGrid, atBar, barPosition } from '../project/music-grid.js'
 import { readFile, stat } from 'node:fs/promises'
 import { isAbsolute, resolve } from 'node:path'
-import { contentEndSec, LIMITS, TRACK_CATEGORIES, MATERIAL_KINDS, validateFxChain, validateEnvelopes } from '../project/schema.js'
+import { contentEndSec, LIMITS, TRACK_CATEGORIES, MATERIAL_KINDS, MAX_FX_PER_CHAIN, MAX_EQ_BANDS, validateFxChain, validateEnvelopes } from '../project/schema.js'
 import { sliceEnvelope } from '../project/envelopes.js'
 import { createProject, listProjects, readDraft, readMaterialIndex, readProject, saveProject, writeMaterialIndex } from '../project/store.js'
 import { ensureMaterialLevels, findMaterial, registerMaterial, deleteMaterial, referencesFor } from '../project/materials.js'
 import { importFile, importGeneratedMaterial } from '../project/import.js'
-import { exportProject, renderProject } from '../project/render.js'
+import { EXPORT_NORMALIZE_PEAK_DB, exportProject, renderProject } from '../project/render.js'
+import { resolveChain } from '../audio/fx.js'
 import { ensureTrack, placeClip } from '../project/attach.js'
 import { projectDir, resolveInside } from '../project/paths.js'
 import { findFfmpeg, finalizeTool, nowStamp, outputDir, relativeToWorkspace, resolveOutputPath, textBlocks, textRenderer, workspaceRootOf } from './shared.js'
@@ -81,7 +82,59 @@ async function measureMissingLevels(workspaceRoot, project, index) {
 }
 
 
-async function projectSummary(workspaceRoot, project) {
+/** Whether a track reaches the mix at all — the renderer's own mute/solo rule. */
+function trackAudible(track, anySolo) {
+  return track.muted !== true && (!anySolo || track.solo === true)
+}
+
+/**
+ * The order in which the renderer turns a clip's fields into sound.
+ *
+ * Stated once, as data, because "does the fade come before the effect" is
+ * exactly the question a mix-detail read exists to answer, and prose that
+ * drifted from render.js would be worse than none.
+ */
+const MIX_SIGNAL_ORDER = [
+  'trim to inSec/outSec',
+  'clip gainDb',
+  'fadeInSec/fadeOutSec (cosine, overlapping fades multiply)',
+  'clip fx in array order',
+  'gain envelope',
+  'pan plus pan envelope (equal power, centre is unity)',
+  'track mute/solo',
+  'normalizeGainDb + masterFaderDb',
+  'masterFx in array order',
+]
+
+/**
+ * One clip's mix settings as the renderer reads them.
+ *
+ * The stored chain is passed through resolveChain so every parameter appears
+ * with the value that will actually be used — a compressor that omitted
+ * thresholdDb is reported as -18 dB, which is what the DSP does. Reading the
+ * defaults out of fx.js instead of restating them is what keeps this view and
+ * the exported sound from disagreeing.
+ */
+function clipMixSettings(item) {
+  const inSec = Number(item.inSec) || 0
+  const outSec = Number(item.outSec) || 0
+  const lengthSec = Math.max(0, outSec - inSec)
+  return {
+    endSec: Number(((Number(item.startSec) || 0) + lengthSec).toFixed(6)),
+    lengthSec: Number(lengthSec.toFixed(6)),
+    inSec,
+    outSec,
+    gainDb: Number(item.gainDb) || 0,
+    pan: Number(item.pan) || 0,
+    fadeInSec: Number(item.fadeInSec) || 0,
+    fadeOutSec: Number(item.fadeOutSec) || 0,
+    muted: item.muted === true,
+    envelopes: item.envelopes ?? null,
+    fx: resolveChain(item.fx ?? []),
+  }
+}
+
+async function projectSummary(workspaceRoot, project, { mixDetail = false } = {}) {
   // Levels are measured on demand so an older project answers "how loud is this"
   // from then on (improvement plan 03, I-37). The measuring lives in the material
   // module because the clip bay's own read route needs exactly the same pass.
@@ -90,6 +143,9 @@ async function projectSummary(workspaceRoot, project) {
   // plan 05). Saying so keeps the Agent from "fixing" a state the person is
   // still auditioning, and from being surprised when the panel saves over it.
   const draft = await readDraft(workspaceRoot, project.id).catch(() => null)
+  const anySolo = project.tracks.some((track) => track.solo)
+  const masterFaderDb = Number(project.masterFaderDb) || 0
+  const normalizeGainDb = Number(project.normalizeGainDb) || 0
   return {
     projectId: project.id,
     name: project.name,
@@ -105,6 +161,13 @@ async function projectSummary(workspaceRoot, project) {
       category: track.category,
       muted: track.muted,
       solo: track.solo,
+      // Only a mix-detail read pays for these: the compact reply stays exactly
+      // what it was, because most calls only need the arrangement.
+      ...(mixDetail ? {
+        audible: trackAudible(track, anySolo),
+        clipCount: track.items.length,
+        audibleClipCount: track.items.filter((item) => item.muted !== true).length,
+      } : {}),
       clips: track.items.map((item) => ({
         id: item.id,
         material: item.material,
@@ -122,8 +185,23 @@ async function projectSummary(workspaceRoot, project) {
         // EQ live" is answered by the shape of the value rather than by asking.
         ...(item.fx?.length ? { fx: item.fx } : {}),
         ...(item.envelopes ? { envelopes: item.envelopes } : {}),
+        ...(mixDetail ? { mix: clipMixSettings(item) } : {}),
       })),
     })),
+    ...(mixDetail ? {
+      mix: {
+        sampleRate: project.sampleRate,
+        masterFaderDb,
+        normalizeGainDb,
+        normalizeFrozen: normalizeGainDb !== 0,
+        normalizeTargetDb: EXPORT_NORMALIZE_PEAK_DB,
+        appliedGainDb: Number((normalizeGainDb + masterFaderDb).toFixed(2)),
+        anySolo,
+        masterFx: resolveChain(project.masterFx ?? []),
+        fxLimits: { perChain: MAX_FX_PER_CHAIN, eqBands: MAX_EQ_BANDS },
+        signalOrder: MIX_SIGNAL_ORDER,
+      },
+    } : {}),
     materials: index.materials.map((material) => ({
       id: material.id,
       kind: material.kind,
@@ -573,7 +651,10 @@ async function runRead(workspaceRoot, args) {
     return { ok: true, mode: 'read', projects: rows }
   }
   const project = await readProject(workspaceRoot, args.projectId)
-  return { ok: true, mode: 'read', ...(await projectSummary(workspaceRoot, project)) }
+  // The detailed view is opt-in: an ordinary read answers "what is here", while
+  // mixDetail answers "what will it sound like", which is a different and much
+  // larger question (every clip's resolved chain, plus the bus).
+  return { ok: true, mode: 'read', ...(await projectSummary(workspaceRoot, project, { mixDetail: args.mixDetail === true })) }
 }
 
 /**
@@ -682,13 +763,26 @@ async function runRender(workspaceRoot, args, exec) {
 export const projectToolDefinition = finalizeTool({
   name: 'anyaudio_project',
   description:
-    'Manage a multitrack project. "create" returns projectId. "add_material" imports an external file and places its clip. Generated clips already in the project need no second import. "read" returns the arrangement, material levels, clip envelopes and stable identifiers. "update" edits by identifier. Tracks group clips, while gain, pan, fades, envelopes and effects belong to clips. Clip envelopes have the optional shape {gainDb:[{timeSec,value}],pan:[{timeSec,value}]}: timeSec is seconds measured from the start of the clip on the timeline (0 to outSec-inSec, strictly increasing); gainDb value is dB relative to static gainDb (-60..24), pan value is relative to static pan (-2..2, final pan clamped to [-1,1]); linear interpolation, endpoint hold outside the points, an empty or omitted array has no effect. Set both at once with field:"envelopes" (value null clears all) or one channel with field:"envelopeGainDb"/"envelopePan" (value [] or null clears only that channel). Changing inSec/outSec re-cuts the curves against the final window of that batch (interpolated at both cut edges, endpoint-held outside), no matter in which order the changes are listed — moving both ends in one update is safe, and an explicit envelope set in the same update replaces that channel (validated against the final window) instead of being trimmed. "render" exports WAV or MP3, or MP4 when video is attached. ' +
+    'Manage a multitrack project. "create" returns projectId. "add_material" imports an external file and places its clip. Generated clips already in the project need no second import. "read" returns the arrangement, material levels, clip envelopes and stable identifiers; pass mixDetail:true for every clip\'s mix settings as the renderer hears them plus the bus and each track\'s audible state. "update" edits by identifier. Tracks group clips, while gain, pan, fades, envelopes and effects belong to clips. Clip envelopes have the optional shape {gainDb:[{timeSec,value}],pan:[{timeSec,value}]}: timeSec is seconds measured from the start of the clip on the timeline (0 to outSec-inSec, strictly increasing); gainDb value is dB relative to static gainDb (-60..24), pan value is relative to static pan (-2..2, final pan clamped to [-1,1]); linear interpolation, endpoint hold outside the points, an empty or omitted array has no effect. Set both at once with field:"envelopes" (value null clears all) or one channel with field:"envelopeGainDb"/"envelopePan" (value [] or null clears only that channel). Changing inSec/outSec re-cuts the curves against the final window of that batch (interpolated at both cut edges, endpoint-held outside), no matter in which order the changes are listed — moving both ends in one update is safe, and an explicit envelope set in the same update replaces that channel (validated against the final window) instead of being trimmed. "render" exports WAV or MP3, or MP4 when video is attached. ' +
+    'Effect chains: "fx" on a clip or "masterFx" on the project is an ordered array of at most ' + MAX_FX_PER_CHAIN + ' effects. The array order is the processing order (each effect hears the output of the one before it), and setting the field replaces the whole chain rather than appending ([] or null clears it). Every field below is optional and takes the default shown unless marked required; a value outside its range is rejected, never clamped. ' +
+    'eq: bands 1–' + MAX_EQ_BANDS + ' applied in series, 0 dB bands skipped; each {type peaking|lowshelf|highshelf (default peaking), freqHz 20–20000 Hz (default 1000), gainDb -24–24 dB (default 0), q 0.1–18 (default 1)}. ' +
+    'compressor: thresholdDb -60–0 dB (default -18), ratio 1–20 (default 3), attackSec 0.001–1 s (default 0.01), releaseSec 0.01–2 s (default 0.12), kneeDb 0–40 dB (default 6), makeupDb -24–24 dB (default 0). ' +
+    'limiter: ceilingDb -12–0 dB (default -1), releaseSec 0.01–2 s (default 0.08); instant attack. ' +
+    'reverb: roomSize 0–1 (default 0.6), damping 0–1 (default 0.4), wet 0–1 (default 0.28), dry 0–1 (default 0.85), width 0–1 (default 0.8); a clip chain gets 2 s of tail to decay into. ' +
+    'delay: timeSec 0.01–2 s (default 0.28), feedback 0–0.95 (default 0.3), wet 0–1 (default 0.22), dry 0–1 (default 0.85), pingPong boolean (default false); a clip chain gets 2 s of tail. ' +
+    'duck: sourceTrackId (required, the track id whose level drives it), targetDb -40–0 dB (default -9), thresholdDb -60–0 dB (default -42), attackSec 0.001–1 s (default 0.12), releaseSec 0.01–2 s (default 0.4); the sidechain is the clips of that track with their gain, fades and gain envelope, without effects or pan. ' +
+    'pitch: rate 0.25–4 (default 1), pitchSemitones -12–12 (default 0), preservePitch boolean (default false); rate is playback speed and a semitone is a 2^(1/12) speed step unless preservePitch keeps the pitch; a clip chain fits the result back into the clip length. ' +
+    'Bus: export gain is normalizeGainDb + masterFaderDb, applied once and never re-normalised (normalizeGainDb is measured on the first export toward a ' + EXPORT_NORMALIZE_PEAK_DB + ' dBFS peak and then frozen, so update refuses it, while masterFaderDb is yours, -120–120 dB). masterFx runs after that sum, never before (or a bus limiter would be undone by the fader), holds at most ' + MAX_FX_PER_CHAIN + ' effects like every chain, and exists only on the project, never on a track. A clip runs trim, then gainDb, then fades (cosine; overlapping fades multiply), then fx in array order, then the gain envelope, then pan, then track mute/solo. ' +
     `Limits: ${LIMITS.tracks} tracks and ${LIMITS.durationSec / 60} minutes. Writes are validated and recorded in project history.`,
   parameters: {
     type: 'object',
     properties: {
       mode: { type: 'string', enum: MODES, description: 'What to do: create, add_material, read, update or render.' },
       projectId: { type: 'string', description: 'The project id. Required for every mode except create, and optional for read (omit to list projects).' },
+      mixDetail: {
+        type: 'boolean',
+        description: 'read: also return the mix as the renderer hears it — every clip end and length, trim, gain, pan, fades, mute, envelopes and effect settings with defaults filled in, each track\'s audible state, and the bus (fader, frozen normalisation, bus chain, per-chain limits and signal order). Off by default so an ordinary read stays short.',
+      },
       name: { type: 'string', description: 'create: the project name.' },
       sampleRate: { type: 'number', description: 'create: internal sample rate, default 48000.' },
       note: { type: 'string', description: 'A short human sentence recorded in the project history.' },
@@ -734,7 +828,7 @@ export const projectToolDefinition = finalizeTool({
             trackId: { type: 'string', description: 'Required for target:"track". For target:"clip" it may be left out: the clip id is unique across the project, so the host works out which track owns it.' },
             clipId: { type: 'string', description: 'Required for target:"clip".' },
             materialId: { type: 'string', description: 'Required for target:"material". mode:"read" lists every material id with its measured level and how many clips use it.' },
-            field: { type: 'string', description: 'Field name on the target. For envelopes: "envelopes" (value {gainDb?,pan?} replaces both, null clears all) or "envelopeGainDb" / "envelopePan" (value [{timeSec,value}, ...] sets one channel, [] or null clears only that one). Units: timeSec = clip-local seconds 0..outSec-inSec strictly increasing; gainDb value = relative dB to clip gainDb (-60..24); pan value = relative pan to clip pan (-2..2, final pan clamped [-1,1]).' },
+            field: { type: 'string', description: 'Field name on the target. For envelopes: "envelopes" (value {gainDb?,pan?} replaces both, null clears all) or "envelopeGainDb" / "envelopePan" (value [{timeSec,value}, ...] sets one channel, [] or null clears only that one). Units: timeSec = clip-local seconds 0..outSec-inSec strictly increasing; gainDb value = relative dB to clip gainDb (-60..24); pan value = relative pan to clip pan (-2..2, final pan clamped [-1,1]). Field "fx" replaces the whole effect chain — the array order is the processing order, at most ' + MAX_FX_PER_CHAIN + ' - and "masterFx" replaces the whole bus chain; see the effect reference in the tool description for every type, unit, range and default.' },
             value: {},
           },
           required: ['target', 'field'],
@@ -767,6 +861,7 @@ export const projectToolDefinition = finalizeTool({
         materials: { type: 'array', items: { type: 'object', additionalProperties: true } },
         projects: { type: 'array', items: { type: 'object', additionalProperties: true } },
         applied: { type: 'array', items: { type: 'string' } },
+        mix: { type: 'object', additionalProperties: true },
         // `null` is a real answer here, not a missing field: importing a picture
         // that carries no audio stream legitimately produces no material and no
         // clip. Declaring only `object` made the host reject the whole call with
@@ -857,7 +952,10 @@ export const projectToolDefinition = finalizeTool({
         // muting or deleting one was impossible even though `update` supports all
         // three (measured on a real session: the Agent read the project, saw
         // "旁白 · 晓晓 · 晓晓", wrote "read 返回轨道名但无 id", and gave up).
-        lines.push(`- ${track.id} "${track.name}" [${track.category}]${track.muted ? ' (muted)' : ''}${track.solo ? ' (solo)' : ''} ${clips.length ? `(${clips.length} clips)` : '(empty)'}`)
+        const trackDetail = track.audible === undefined
+          ? ''
+          : `, ${track.audible ? 'audible' : 'silent'}, ${track.audibleClipCount}/${track.clipCount} clips unmuted`
+        lines.push(`- ${track.id} "${track.name}" [${track.category}]${track.muted ? ' (muted)' : ''}${track.solo ? ' (solo)' : ''} ${clips.length ? `(${clips.length} clips)` : '(empty)'}${trackDetail}`)
         for (const item of clips) {
           const end = Number(item.startSec) + (Number(item.outSec) - Number(item.inSec))
           // The gain is reported for the same reason: a change is absolute, not
@@ -872,7 +970,23 @@ export const projectToolDefinition = finalizeTool({
           if (envParts.length > 0) {
             lines.push(`      envelopes (timeSec: seconds from clip start, 0 to outSec-inSec = 0–${(Number(item.outSec) - Number(item.inSec)).toFixed(3)}s; gainDb value: dB relative to static gainDb, -60..24; pan value: relative to static pan, -2..2, final pan clamped [-1,1]; linear interp, endpoint hold outside points, empty = no effect): ${envParts.join('; ')}`)
           }
+          if (item.mix) {
+            const mix = item.mix
+            lines.push(`      mix: position ${Number(item.startSec).toFixed(2)}s, ends ${mix.endSec.toFixed(2)}s, trim ${mix.inSec.toFixed(2)}–${mix.outSec.toFixed(2)}s (length ${mix.lengthSec.toFixed(2)}s), pan ${mix.pan.toFixed(2)}, fade in ${mix.fadeInSec.toFixed(2)}s / out ${mix.fadeOutSec.toFixed(2)}s, ${mix.muted ? 'muted' : 'unmuted'}`)
+            lines.push(`      fx: ${mix.fx.length === 0 ? 'none' : mix.fx.map((fx) => JSON.stringify(fx)).join(' → ')}`)
+          }
         }
+      }
+      if (value.mix) {
+        const mix = value.mix
+        const chain = mix.masterFx.length === 0 ? 'none' : mix.masterFx.map((fx) => fx.type).join(' → ')
+        const normalize = mix.normalizeFrozen
+          ? `frozen at ${Number(mix.normalizeGainDb).toFixed(2)} dB toward a ${Number(mix.normalizeTargetDb).toFixed(1)} dBFS peak`
+          : `not measured yet; the first export freezes it toward a ${Number(mix.normalizeTargetDb).toFixed(1)} dBFS peak`
+        lines.push(`Bus: master fader ${Number(mix.masterFaderDb).toFixed(1)} dB + normalize ${Number(mix.normalizeGainDb).toFixed(1)} dB (${normalize}) = ${Number(mix.appliedGainDb).toFixed(1)} dB, then master chain: ${chain}`)
+        if (mix.masterFx.length > 0) lines.push(`  master fx: ${mix.masterFx.map((fx) => JSON.stringify(fx)).join(' → ')}`)
+        lines.push(`Signal order: ${mix.signalOrder.join(' → ')}`)
+        lines.push(`FX limits: ${mix.fxLimits.perChain} effects per chain, ${mix.fxLimits.eqBands} EQ bands, project rate ${mix.sampleRate} Hz; a value outside its range is rejected, not clamped.`)
       }
       if (value.tracks.some((track) => (track.clips ?? []).some((item) => item.envelopes?.gainDb?.length || item.envelopes?.pan?.length))) {
         lines.push('Envelope edits: target:"clip" with field:"envelopes" (replaces {gainDb?,pan?}, value null clears both) or field:"envelopeGainDb" / "envelopePan" (one channel; value [] or null clears only that channel). Changing inSec/outSec re-cuts the curves to the final window of that update (both ends may move together, in any order); an explicit envelope set in the same update wins for the channels it names and is validated against that final length.')

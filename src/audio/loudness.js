@@ -7,6 +7,13 @@
  * are reported under their own names — an RMS number presented as "LUFS" is off
  * by several dB on almost every real signal.
  *
+ * Loudness range (LRA) follows EBU Tech 3342 on the same K-weighted frames:
+ * short-term loudness over 3 s windows stepped by 100 ms, an absolute gate at
+ * -70 LUFS and a relative gate 20 LU below the mean of what survives, then the
+ * 95th minus the 10th percentile. It describes how wide the level distribution
+ * is, not how loud the programme is, and it needs at least two complete windows
+ * before a range means anything.
+ *
  * Everything streams: the meter is fed chunks, keeps biquad state across the
  * boundary and folds each 10 ms frame into a running series, so a fifteen-minute
  * project costs the same memory as a ten-second clip.
@@ -23,6 +30,9 @@ const LOUDNESS_OFFSET = -0.691
 const FRAME_SEC = 0.01
 const BLOCK_FRAMES = 40 // 400 ms window
 const HOP_FRAMES = 10 // 100 ms hop
+const SHORT_TERM_FRAMES = 300 // 3 s window: EBU Tech 3342 loudness range
+const SHORT_TERM_HOP_FRAMES = 10 // 100 ms step: 96.7 % overlap, above the 66 % minimum
+const LRA_RELATIVE_GATE_LU = -20
 
 /** -0.02 dBFS: at or above this a sample cannot survive 16-bit PCM unbent. */
 const CLIP_LEVEL = 0.9977
@@ -103,6 +113,53 @@ function toDecibels(value) {
 
 function loudnessOf(energy) {
   return energy > 0 ? LOUDNESS_OFFSET + 10 * Math.log10(energy) : -Infinity
+}
+
+/**
+ * Loudness range from the short-term series (EBU Tech 3342).
+ *
+ * Both gates matter: the absolute one drops digital silence, the relative one
+ * drops the quiet tail so an intro or a fade-out cannot stretch the number. The
+ * answer is the spread between the 95th and 10th percentile of what survives.
+ *
+ * A range needs something to range over. Fewer than two complete 3 s windows is
+ * `too-short`; a signal whose short-term loudness never clears -70 LUFS is
+ * `silent`. Both return null instead of a fabricated 0 LU.
+ */
+function loudnessRangeOf(shortTermEnergies) {
+  const windows = shortTermEnergies.length
+  if (windows < 2) return { lu: null, windows, gated: 0, gateLufs: null, reason: 'too-short' }
+  const aboveAbsolute = []
+  for (const energy of shortTermEnergies) {
+    const loudness = loudnessOf(energy)
+    if (loudness > ABSOLUTE_GATE_LUFS) aboveAbsolute.push({ energy, loudness })
+  }
+  if (!aboveAbsolute.length) return { lu: null, windows, gated: 0, gateLufs: null, reason: 'silent' }
+  const meanEnergy = aboveAbsolute.reduce((sum, item) => sum + item.energy, 0) / aboveAbsolute.length
+  const gateLufs = loudnessOf(meanEnergy) + LRA_RELATIVE_GATE_LU
+  const kept = aboveAbsolute
+    .filter((item) => item.loudness > gateLufs)
+    .map((item) => item.loudness)
+    .sort((left, right) => left - right)
+  // The loudest window is always above mean - 20 LU, so kept is never empty.
+  const range = percentileOf(kept, 0.95) - percentileOf(kept, 0.1)
+  return {
+    lu: round(range, 1),
+    windows,
+    gated: kept.length,
+    gateLufs: Number.isFinite(gateLufs) ? round(gateLufs, 1) : null,
+    reason: null,
+  }
+}
+
+/** Linear-interpolated percentile of an ascending list; one value is itself. */
+function percentileOf(sorted, fraction) {
+  if (sorted.length === 1) return sorted[0]
+  const position = fraction * (sorted.length - 1)
+  const lower = Math.floor(position)
+  const upper = Math.min(sorted.length - 1, lower + 1)
+  const weight = position - lower
+  return sorted[lower] * (1 - weight) + sorted[upper] * weight
 }
 
 function round(value, digits = 2) {
@@ -266,6 +323,16 @@ export function createMeter({ sampleRate, channelCount = 2 } = {}) {
       }
     }
 
+    // The loudness range reuses these 10 ms frame energies: a 3 s short-term
+    // window every 100 ms is the same K-weighted signal, not a second pass.
+    const shortTermEnergies = []
+    for (let start = 0; start + SHORT_TERM_FRAMES <= frameEnergy.length; start += SHORT_TERM_HOP_FRAMES) {
+      let energy = 0
+      for (let offset = 0; offset < SHORT_TERM_FRAMES; offset++) energy += frameEnergy[start + offset]
+      shortTermEnergies.push(energy / SHORT_TERM_FRAMES)
+    }
+    const loudnessRange = loudnessRangeOf(shortTermEnergies)
+
     return {
       sampleRate,
       channelCount,
@@ -278,6 +345,11 @@ export function createMeter({ sampleRate, channelCount = 2 } = {}) {
       relativeGateLufs: Number.isFinite(relativeGate) ? round(relativeGate, 1) : null,
       shortTermMaxLufs: Number.isFinite(shortTermMax) ? shortTermMax : null,
       shortTermMaxAtSec: round(shortTermMaxAtSec, 2),
+      loudnessRangeLu: loudnessRange.lu,
+      loudnessRangeWindows: loudnessRange.windows,
+      loudnessRangeGated: loudnessRange.gated,
+      loudnessRangeGateLufs: loudnessRange.gateLufs,
+      loudnessRangeReason: loudnessRange.reason,
       samplePeak,
       samplePeakDb: round(toDecibels(samplePeak), 2),
       samplePeakAtSec: round(samplePeakAtSec, 3),
@@ -527,4 +599,7 @@ export function describeChannels(measured) {
   }
 }
 
-export const __loudnessTest = { CLIP_LEVEL, FRAME_SEC, BLOCK_FRAMES, HOP_FRAMES, loudnessOf }
+export const __loudnessTest = {
+  CLIP_LEVEL, FRAME_SEC, BLOCK_FRAMES, HOP_FRAMES, SHORT_TERM_FRAMES, SHORT_TERM_HOP_FRAMES,
+  loudnessOf, loudnessRangeOf,
+}
