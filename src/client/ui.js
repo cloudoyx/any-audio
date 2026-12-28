@@ -199,10 +199,11 @@ function isDarkColor(color) {
  * voice list became unreadable in dark mode. The option colours are set as well,
  * because a browser that ignores `color-scheme` on a select still honours them.
  */
-export function Select({ value, onChange, options, title, style }) {
+export function Select({ value, onChange, options, title, style, ...rest }) {
   const surface = useSurface()
   const dark = isDarkColor(surface)
   return h('select', {
+    ...rest,
     value,
     onChange: event => onChange(event.target.value),
     title,

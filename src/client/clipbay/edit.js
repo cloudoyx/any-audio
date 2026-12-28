@@ -307,7 +307,7 @@ export function setClipEnvelope(project, { trackId, itemId, kind, points }) {
   }
   if (Object.keys(merged).length > 0) item.envelopes = merged
   else delete item.envelopes
-  const label = kind === 'gainDb' ? '增益' : '声像'
+  const label = kind === 'gainDb' ? t('增益') : t('声像')
   return { project: next, note: item.envelopes?.[kind] ? t('设置片段「{0}」{1}包络', item.label || item.id, label) : t('清除片段「{0}」{1}包络', item.label || item.id, label) }
 }
 

@@ -1,4 +1,4 @@
-import { h, S, C, useRef, useState } from '../ui.js'
+import { h, S, C, Select, useRef, useState } from '../ui.js'
 import { tr } from './copy.js'
 import { DEFAULT_GRID, DIVISIONS, METERS, barPosition, placedGrid, timing, validGrid } from '../../project/music-grid.js'
 import { api } from '../api.js'
@@ -139,14 +139,14 @@ export function GridControls({ grid, onChange, position, settings, root, project
         h('span', { style: { fontSize: 12, opacity: 0.75 } }, valid ? timing(candidate).bar.toFixed(3) + tr(' 秒 / 小节', ' s / bar') : '—')),
       choice && h('div', { style: { display: 'grid', gap: 8, padding: 11, background: 'color-mix(in srgb, currentColor 5%, transparent)', borderRadius: 9 } },
         h('label', { style: { ...row, flexWrap: 'nowrap' } }, tr('参考片段', 'Clip'),
-          h('select', { 'data-grid-clip': true, value: choice.item.id, style: { ...S.input, minWidth: 0, flex: 1, height: 30, color: 'CanvasText', background: 'Canvas' },
-            onChange: e => {
+          h(Select, { 'data-grid-clip': true, value: choice.item.id, options: choices.map(c => ({ value: c.item.id, label: c.name })), style: { minWidth: 0, flex: 1, height: 30, color: 'CanvasText', background: 'Canvas' },
+            onChange: value => {
               request.current++
-              setPicked(e.target.value)
+              setPicked(value)
               setBusy('')
               setFailed(true)
               setNotice(tr('已切换片段。请重新读取、分析或选择手动设置。', 'Clip changed. Read, analyse or choose manual.'))
-            } }, choices.map(c => h('option', { key: c.item.id, value: c.item.id }, c.name)))),
+            } })),
         h('div', { style: row },
           choice.hasScore && button(tr('从乐谱读取', 'Read score'), () => loadGrid('score'), true,
             { disabled: !!busy, 'data-grid-score': true }),

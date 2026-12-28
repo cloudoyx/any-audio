@@ -7,7 +7,7 @@
  * (project history + draft autosave + Save).
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { h, C, S, useSurface } from '../ui.js'
+import { h, C, S, Select, useSurface } from '../ui.js'
 import { tr } from './copy.js'
 import { DEFAULT_GRID, DIVISIONS, snapTime, timing } from '../../project/music-grid.js'
 import { usePeaks } from './peaks.js'
@@ -29,14 +29,6 @@ function EBtn({ children, kind = 'normal', disabled = false, style, ...rest }) {
     style: { ...S.btn(kind, disabled), ...style },
     ...rest,
   }, children)
-}
-
-function ESelect({ value, onChange, options, style, ...rest }) {
-  return h('select', {
-    value, onChange: (event) => onChange(event.target.value),
-    style: { ...S.input, ...style },
-    ...rest,
-  }, options.map((option) => h('option', { key: option.value, value: option.value }, option.label)))
 }
 
 function divisionLabel(division) {
@@ -618,7 +610,7 @@ export function EnvelopeEditor({
 
     h('div', { style: toolbarRow },
       h(EBtn, { onClick: () => setSnapEnabled(!snapEnabled), kind: snapEnabled ? 'primary' : undefined, style: tiny, 'data-envelope-snap': snapEnabled ? 'on' : 'off', title: tr('拖动和加点时吸附到工程节拍；按住 Alt 可临时不吸附', 'Snap drags and new points to project beats; hold Alt to bypass') }, `${tr('节拍吸附', 'Beat snap')}：${snapEnabled ? tr('开', 'On') : tr('关', 'Off')}`),
-      h(ESelect, {
+      h(Select, {
         value: division,
         onChange: setDivision,
         options: DIVISIONS.map((value) => ({ value, label: `${divisionLabel(value)} (${fmt(timing({ ...gridWithDivision, division: value }).step, 4)}s)` })),
@@ -630,7 +622,7 @@ export function EnvelopeEditor({
       h('span', { style: { width: 1, height: 18, background: C.border } }),
       h(EBtn, { onClick: () => setSelected(points.map((_, index) => index)), disabled: !points.length, style: tiny, 'data-env-select-all': true }, tr('全选', 'All')),
       h(EBtn, { onClick: copySelection, disabled: !points.length, style: tiny, title: 'Ctrl+C', 'data-env-copy': true }, tr('复制', 'Copy')),
-      h(ESelect, {
+      h(Select, {
         value: pasteMode, onChange: setPasteMode,
         options: [{ value: 'insert', label: tr('粘贴到播放头', 'Paste at playhead') }, { value: 'replace', label: tr('替换整条曲线', 'Replace whole curve') }],
         style: { width: 122, padding: '2px 4px', fontSize: 11, height: 25 },
