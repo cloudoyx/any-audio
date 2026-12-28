@@ -24,6 +24,9 @@
  * which is what keeps a crafted request from reading any folder on the disk.
  */
 import { createHash } from 'node:crypto'
+import { readFile, stat } from 'node:fs/promises'
+import { declaredGrid, estimateGrid } from '../project/score-grid.js'
+import { gridFromAnalysis } from '../project/music-grid.js'
 import { basename, join, resolve } from 'node:path'
 import { ProjectPathError, MATERIALS_DIR, projectDir, projectFile, resolveInside } from '../project/paths.js'
 import { MaterialError, deleteMaterial, findMaterial, materialPath, updateMaterial } from '../project/materials.js'
@@ -840,6 +843,45 @@ async function handle(req, res, { url, method, path, ctx }) {
     throw new RouteError(405, 'method not allowed')
   }
 
+  if (path === '/clipbay/grid') {
+    if (method !== 'POST') throw new RouteError(405, 'method not allowed')
+    const root = workspaceRootOf(ctx, url)
+    const projectId = projectIdOf(url, 'project')
+    await requireProject(root, projectId)
+    const { source, materialId } = await readJsonBody(req) ?? {}
+    const mat = await materialFor(root, projectId, materialId)
+    const missing = reason => json(res, 200, { ok: true, grid: null, reason })
+    if (source === 'score') {
+      const rel = mat.source?.snapshot
+      if (mat.source?.tool !== 'anyaudio_music' || !rel?.endsWith('.score.json')) return missing('noScore')
+      const file = resolveInside(projectDir(root, projectId), rel, 'score snapshot')
+      try {
+        if ((await stat(file)).size > 32 * 1024 * 1024) return missing('noScore')
+        const score = JSON.parse(await readFile(file, 'utf8'))
+        const exact = declaredGrid(score)
+        if (exact) return json(res, 200, { ok: true, source: 'score', grid: exact })
+        const guess = estimateGrid(score)
+        if (!guess) return missing('irregular')
+        return json(res, 200, { ok: true, source: 'estimate', ...guess })
+      } catch { return missing('noScore') }
+    }
+    if (source !== 'audio') throw new RouteError(400, 'unknown grid source')
+    if (!isToolEnabled(readToolSwitches(), 'ears')) return missing('disabled')
+    // Reuse the existing per-signal cache, including work done by the agent.
+    // No client path, custom output directory, or project write is accepted.
+    try {
+      const result = await withRenderQueue('grid:' + root + ':' + projectId + ':' + mat.id, () =>
+        earsToolDefinition.execute({ project: projectId, materials: [mat.id], tasks: ['music'] }, { agent: { workspaceRoot: root } }))
+      const grid = gridFromAnalysis(result?.music)
+      if (!grid) return missing(result?.music?.harmonyDegraded ? 'noModel' : 'noBeats')
+      return json(res, 200, { ok: true, source: 'audio', grid,
+        reused: result.reuse?.shared === true || result.reuse?.music === 'reused',
+        uncertain: !result.music.meterIdentified || result.music.tempoAmbiguous || result.music.beatsUncertain > 0 })
+    } catch {
+      return missing((await earsReady())?.ready?.music ? 'failed' : 'noModel')
+    }
+  }
+
   if (path === '/clipbay/ears/checkup') {
     // 耳朵体检 from the editing surface. It reads the saved project (the renderer
     // is the only honest reader of trims, offsets, speed and chains), writes its
@@ -1042,7 +1084,7 @@ export function needsClientHeader(path) {
     path === '/clipbay/rpp' || path === '/clipbay/material' || path === '/clipbay/score' ||
     path === '/clipbay/score/import' || path === '/clipbay/score/render' ||
     path === '/clipbay/score/apply' || path === '/clipbay/score/draft' ||
-    path === '/clipbay/score/recognize' || path === '/clipbay/ears/checkup'
+    path === '/clipbay/score/recognize' || path === '/clipbay/ears/checkup' || path === '/clipbay/grid'
 }
 
 /**

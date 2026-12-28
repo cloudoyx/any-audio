@@ -16,6 +16,8 @@ import { contentEndSec, LIMITS, TRACK_CATEGORIES } from './schema.js'
 import { newItemId, newTrackId } from './paths.js'
 import { readProject, saveProject } from './store.js'
 import { importGeneratedMaterial } from './import.js'
+import { placedGrid } from './music-grid.js'
+import { declaredGrid } from './score-grid.js'
 
 export class AttachError extends Error {
   constructor(message) {
@@ -195,8 +197,11 @@ export async function attachClip(workspaceRoot, projectId, material, {
   fadeOutSec = 0,
   label,
   note,
+  scoreGrid,
 } = {}) {
   const project = await readProject(workspaceRoot, projectId)
+  const seedGrid = scoreGrid && !project.musicGrid &&
+    !project.tracks.some(t => t.category === 'music' && t.items.length)
   const length = (outSec === undefined ? material.durationSec : Number(outSec)) - (inSec === undefined ? 0 : Number(inSec))
   if (!(length > 0)) {
     throw new AttachError(`${material.id}: the clip range ${inSec ?? 0}–${outSec ?? material.durationSec}s is empty`)
@@ -222,6 +227,10 @@ export async function attachClip(workspaceRoot, projectId, material, {
     fadeOutSec,
     label: label ?? material.label ?? material.id,
   })
+  if (seedGrid) {
+    const grid = placedGrid(scoreGrid, clip)
+    if (grid) project.musicGrid = grid
+  }
   assertWithinLimits(project)
   await saveProject(workspaceRoot, project, {
     by: 'agent',
@@ -302,6 +311,7 @@ export async function attachMaterialFile(workspaceRoot, projectId, sourcePath, {
     material = imported.material
   }
   const placed = await attachClip(workspaceRoot, projectId, material, {
+    scoreGrid: tool === 'anyaudio_music' ? declaredGrid(snapshot) : null,
     trackName,
     category,
     startSec,

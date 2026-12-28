@@ -1,4 +1,16 @@
 // Project time is always seconds. BPM counts quarter notes, even in compound meters.
+export function placedGrid(grid, item, speed = 1) {
+  if (!grid || !item || !(speed > 0)) return null
+  const bpm = +(grid.bpm * speed).toFixed(6)
+  const raw = item.startSec + (grid.offsetSec - item.inSec) / speed
+  const bar = timing(grid).bar / speed
+  // If trimming moved the first downbeat before project zero, use the next
+  // downbeat on the same grid. Never clamp a pickup to an arbitrary phase.
+  const offsetSec = +(raw < 0 ? raw + Math.ceil(-raw / bar - 1e-8) * bar : raw).toFixed(6)
+  const next = { ...grid, bpm, offsetSec: Math.max(0, offsetSec) }
+  return validGrid(next) ? next : null
+}
+
 export const METERS = ['2/4','3/4','4/4','5/4','6/4','7/4','3/8','5/8','6/8','7/8','9/8','12/8','2/2']
 export const DIVISIONS = ['bar','1/2','1/4','1/8','1/16','1/32','1/4T','1/8T','1/16T']
 export const DEFAULT_GRID = Object.freeze({

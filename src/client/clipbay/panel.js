@@ -1163,7 +1163,7 @@ function ProjectShell({ root, projectId, onBack, inputActions, useInput, setting
         `${clockLabel(transport?.positionSec ?? 0)} / ${clockLabel(contentEnd)}`),
       h('span', { style: { width: 1, height: 18, background: C.border, margin: '0 2px' } }),
       h(ZoomControls, { setScale, fitAll }),
-      h(GridControls, { grid, onChange: setGrid, settings: musicSettings, position: transport.positionSec ?? 0 }),
+      h(GridControls, { grid, onChange: setGrid, settings: musicSettings, root, project, materials, selectedId: selectedItem?.id, pause: transport.pause, position: transport.positionSec ?? 0 }),
       h('span', { style: { flex: 1 } }),
       h(Btn, {
         onClick: () => setDensity(density === 'compact' ? 'standard' : 'compact'),

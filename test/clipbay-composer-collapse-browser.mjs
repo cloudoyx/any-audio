@@ -128,6 +128,14 @@ async function openFixture({ lang = 'zh', standalone = false, extraTracks = 0, d
     const url = new URL(route.request().url())
     const suffix = url.pathname.replace('/api/dsh-any-audio', '')
     const json = (body) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) })
+    if (suffix === '/clipbay/grid') {
+      const body = route.request().postDataJSON()
+      disk.request = body
+      if (disk.fail) return json({ok:true,grid:null,reason:'noBeats'})
+      const score = body.source === 'score'
+      return json({ok:true,source:score?'estimate':'audio',reused:!score,
+        grid:{bpm:score?66:120,meter:'4/4',offsetSec:score?0:0.125,snap:false,division:'1/4',display:'both'}})
+    }
     if (suffix === '/clipbay/projects') {
       return json({ projects: [{ id: project.id, name: project.name, mtimeMs: Date.now(), hasVideo: false, trackCount: 1, durationSec: 40 }] })
     }
@@ -136,7 +144,7 @@ async function openFixture({ lang = 'zh', standalone = false, extraTracks = 0, d
         disk.project = route.request().postDataJSON().project
         return json({ ok: true })
       }
-      if (disk.project) return json({ project: disk.project, materials })
+      if (disk.project) return json({ project: disk.project, materials: disk.materials ?? materials })
       const extra = Array.from({length: extraTracks}, (_,i) => ({
         ...project.tracks[0], id: 'extra_' + i, items: [], name: '空轨 ' + i,
       }))
@@ -378,17 +386,64 @@ try {
     } finally { await page.close() }
   })
 
-  await test('导入待确认，真实播放有强弱拍，拖动、双侧裁剪与音符对齐工程网格', async () => {
+  await test('从旧谱推算，试听独立且可取消，分析失败不能应用默认值', async () => {
+    const disk = {project, materials:[{...materials[0],source:{tool:'anyaudio_music',snapshot:'sources/a.score.json'}}]}
+    const {page,errors} = await openFixture({disk})
+    try {
+      page.setDefaultTimeout(4000)
+      await page.locator('[data-grid-open]').click()
+      const dialog = page.locator('[data-grid-dialog][open]')
+      assert.equal(await dialog.locator('input[type=file]').count(),0)
+      await dialog.locator('[data-grid-score]').click()
+      await dialog.getByText(/乐谱推算/).waitFor()
+      assert.equal(await dialog.locator('[data-grid-field=bpm]').inputValue(),'66')
+      assert.equal(await dialog.locator('[data-grid-field=offsetSec]').inputValue(),'2')
+      assert.deepEqual(disk.request,{source:'score',materialId:'m_sing'})
+      await dialog.locator('[data-grid-analyse]').click()
+      await dialog.getByText(/与乐谱不一致/).waitFor()
+      await dialog.locator('[data-grid-score]').click()
+      await dialog.getByText(/^乐谱推算/).waitFor()
+      await page.evaluate(() => {
+        window.notes = []
+        const create = AudioContext.prototype.createOscillator
+        AudioContext.prototype.createOscillator = function () {
+          const osc = create.call(this)
+          const start = osc.start.bind(osc)
+          osc.start = at => { window.notes.push([osc.frequency.value,at]); start(at) }
+          return osc
+        }
+      })
+      await dialog.locator('[data-grid-listen]').click()
+      await page.waitForFunction(()=>window.notes.length>=2)
+      const notes = await page.evaluate(()=>window.notes)
+      assert.equal(notes[0][0],1550)
+      assert.ok(Math.abs(notes[1][1]-notes[0][1]-60/66)<0.01)
+      await dialog.getByRole('button',{name:'取消'}).click()
+      await page.waitForTimeout(1050)
+      assert.equal((await page.evaluate(()=>window.notes)).length,notes.length)
+      assert.equal(await page.locator('[data-grid-mark]').count(),0)
+      assert.equal(await page.locator('[data-metronome]').count(),0)
+      await page.locator('[data-grid-open]').click()
+      disk.fail = true
+      await dialog.locator('[data-grid-analyse]').click()
+      await dialog.getByRole('alert').waitFor()
+      assert.ok(await dialog.locator('button[type=submit]').isDisabled())
+      await dialog.locator('[data-grid-manual]').click()
+      assert.ok(await dialog.locator('button[type=submit]').isEnabled())
+      assert.deepEqual(errors,[])
+    } finally {await page.close()}
+  })
+
+  await test('工程内分析待确认，真实播放有强弱拍，拖动、双侧裁剪与音符对齐工程网格', async () => {
     const { page, errors } = await openFixture()
     try {
       page.setDefaultTimeout(3500)
       const tools = page.locator('[data-music-tools]').first()
       await tools.locator('[data-grid-open]').click()
       const dialog = page.locator('[data-grid-dialog][open]')
-      await dialog.locator('input[type=file]').setInputFiles({ name: 'music.json', mimeType: 'application/json',
-        buffer: Buffer.from(JSON.stringify({ tempo: { bpm: 120 }, meter: { meterName: '4/4' }, bars: [{ startSec: 0.125 }] })) })
-      await dialog.getByRole('status').waitFor()
-      assert.equal(await dialog.locator('[data-grid-field=offsetSec]').inputValue(), '0.125')
+      await dialog.locator('[data-grid-analyse]').click()
+      await dialog.getByText(/已有音频分析/).waitFor()
+      assert.equal(await dialog.locator('[data-grid-field=offsetSec]').inputValue(), '2.125')
       assert.equal(await page.locator('[data-grid-mark]').count(), 0)
       await dialog.locator('input[type=checkbox]').check()
       await dialog.locator('button[type=submit]').click()

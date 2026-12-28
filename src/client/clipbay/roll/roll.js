@@ -1716,7 +1716,7 @@ export function SingRoll({
         'data-roll-clock': true,
         style: { fontFamily: 'Consolas, monospace', fontSize: 13, minWidth: 56, textAlign: 'center' },
       }, clock(positionSec)),
-      h(GridControls, { grid: musicGrid, onChange: setGrid ?? setLocalGrid, position: positionSec, settings }),
+      h(GridControls, { grid: musicGrid, onChange: setGrid ?? setLocalGrid, position: positionSec, settings, root, project, materials, selectedId: item?.id, pause: stopPlaying }),
       pendingPlay
         ? h('span', {
           'data-roll-waiting': true,
