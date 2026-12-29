@@ -188,8 +188,10 @@ async function downloadUrl(url, dest, { fetchImpl, signal, sha256, onProgress, l
         const buf = Buffer.from(value)
         if (!out.write(buf)) {
           await new Promise((ok, bad) => {
-            out.once('drain', ok)
-            out.once('error', bad)
+            const drained = () => { out.off('error', failed); ok() }
+            const failed = err => { out.off('drain', drained); bad(err) }
+            out.once('drain', drained)
+            out.once('error', failed)
           })
         }
         received += buf.length
@@ -245,7 +247,7 @@ async function downloadArtifact(spec, dest, ctx) {
  * vocoder is downloaded during the environment step but consumed later, during
  * the voicebank step, so its staging file is the only idempotency marker.
  */
-async function ensureStagedArtifact(spec, dest, ctx) {
+export async function ensureStagedArtifact(spec, dest, ctx) {
   if (existsSync(dest)) {
     try {
       if (await sha256File(dest) === spec.sha256) {
@@ -268,7 +270,7 @@ function urlLabel(url) {
   }
 }
 
-async function runProcess(command, args, { signal, onLine, cwd } = {}) {
+export async function runProcess(command, args, { signal, onLine, cwd, env } = {}) {
   // DSH's sandbox forbids capturing a child's output through pipes (EPERM), and
   // a bare spawn failure used to surface as only "exited with code 1". Redirect
   // stdout/stderr to temp files instead: no pipe, and the full output survives
@@ -280,7 +282,7 @@ async function runProcess(command, args, { signal, onLine, cwd } = {}) {
   const err = await open(errPath, 'w')
   try {
     await new Promise((resolvePromise, rejectPromise) => {
-      const child = spawn(command, args, { windowsHide: true, cwd, stdio: ['ignore', out.fd, err.fd] })
+      const child = spawn(command, args, { windowsHide: true, cwd, env, stdio: ['ignore', out.fd, err.fd] })
       const onAbort = () => child.kill()
       signal?.addEventListener?.('abort', onAbort, { once: true })
       const cleanup = () => signal?.removeEventListener?.('abort', onAbort)
@@ -313,7 +315,7 @@ async function runProcess(command, args, { signal, onLine, cwd } = {}) {
 }
 
 /** Extract an archive using the OS tar (Windows 10+ ships bsdtar, handles zip). */
-async function defaultExtract(archive, destDir, ctx) {
+export async function defaultExtract(archive, destDir, ctx) {
   await mkdir(destDir, { recursive: true })
   await runProcess('tar', ['-xf', archive, '-C', destDir], {
     signal: ctx.signal,

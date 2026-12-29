@@ -416,6 +416,7 @@ export function scheduledLength(entries) {
 }
 
 function materialUrl(root, projectId, materialId) {
+  if (materialId.startsWith('svc:')) return API + '/clipbay/svc/audio?' + new URLSearchParams({root,project:projectId,token:materialId.slice(4)})
   return `${API}/clipbay/media?root=${encodeURIComponent(root)}&project=${encodeURIComponent(projectId)}&id=${encodeURIComponent(materialId)}`
 }
 
@@ -448,6 +449,9 @@ function createBufferCache(context, root, projectId) {
   }
   return {
     get(materialId) {
+      if (materialId.startsWith('svc:')) {
+        for (const id of buffers.keys()) if (id.startsWith('svc:') && id !== materialId) buffers.delete(id)
+      }
       if (buffers.has(materialId)) return Promise.resolve(buffers.get(materialId))
       if (pending.has(materialId)) return pending.get(materialId)
       const request = fetch(materialUrl(root, projectId, materialId))
@@ -580,7 +584,7 @@ export function usePlayback(root, projectId, clicks) {
     setPositionEverywhere(next)
   }, [setPositionEverywhere])
 
-  const play = useCallback(async (fromSeconds, { wrap = true } = {}) => {
+  const play = useCallback(async (fromSeconds, { wrap = true, until = Infinity, onEnd } = {}) => {
     const project = projectRef.current
     if (!project) return
     let context
@@ -863,7 +867,7 @@ export function usePlayback(root, projectId, clicks) {
     const tick = () => {
       if (tokenRef.current !== token) return
       const at = fromRef.current + Math.max(0, context.currentTime - startedAtRef.current)
-      if (at >= fromRef.current + total) {
+      if (at >= Math.min(until, fromRef.current + total)) {
         stopSources()
         startedAtRef.current = 0
         playingRef.current = false
@@ -875,6 +879,7 @@ export function usePlayback(root, projectId, clicks) {
         setPlaying(false)
         setPositionEverywhere(0)
         master.disconnect()
+        onEnd?.()
         return
       }
       setPositionEverywhere(at)

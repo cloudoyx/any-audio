@@ -34,7 +34,7 @@ export {
 
 /** 这段素材是不是演唱：入口按素材判断，不看轨道分类（旧《小星星》被归为 tts）。 */
 export function canEditSingMaterial(material) {
-  return material?.kind === 'sing'
+  return material?.kind === 'sing' && !material.source?.svc
 }
 
 /** 从面板的选择得到卷帘窗目标；片段不存在时返回 null。 */

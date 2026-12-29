@@ -930,8 +930,9 @@ const singingState = {
 const singingTree = SingingTab({ state: singingState, reload: () => {}, notify: () => {} })
 const singingText = text(singingTree)
 
-step('the singing tab has the six sections in the three-step order', () => {
-  assert.deepEqual(titles(singingTree), ['引擎状态', '第一步：安装唱歌环境', '第二步：下载声库包', '第三步：安装声库包', '选声库', '选设备'])
+step('the singing tab separates conversion from the three-step SVS setup', () => {
+  assert.equal(singingTree.children[0].type.name,'SvcSettings')
+  assert.deepEqual(titles(singingTree), ['按谱演唱 · SVS', '第一步：安装唱歌环境', '第二步：下载声库包', '第三步：安装声库包', '选声库', '选设备'])
 })
 
 step('the environment button follows the runtime, not the whole singing readiness', () => {

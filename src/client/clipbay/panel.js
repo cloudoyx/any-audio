@@ -35,6 +35,7 @@ import { CREATION_ENTRIES, ENTRY_ICONS, draftWithEntry, entryText } from './entr
 import { tr } from './copy.js'
 import { useComposerCollapse, collapsedRootStyle, ComposerCollapseButton, COMPOSER_COLLAPSED_ATTR } from './composer-collapse.js'
 import { currentPianoRoll } from './roll-hook.js'
+import { SvcEditor } from './svc-editor.js'
 import { setClipMaterial } from './roll/material-edit.js'
 import { unappliedRollDrafts } from './roll/index.js'
 import {
@@ -1265,6 +1266,10 @@ export function ProjectShell({ root, projectId, onBack, inputActions, useInput, 
       h('span', { style: { width: 1, height: 18, background: C.border, margin: '0 2px' } }),
       h(ZoomControls, { setScale, fitAll }),
       h(GridControls, { grid, onChange: setGrid, settings: musicSettings, root, project, materials, selectedId: selectedItem?.id, pause: transport.pause, position: transport.positionSec ?? 0 }),
+      selectedItem && selectedMaterial ? h(Btn, {title:'歌声转换', onClick:() => {
+        transport.pause()
+        setRollState({roll:{Render:SvcEditor},context:{root,projectId,project,item:selectedItem,material:selectedMaterial,update,refreshMaterials}})
+      }},'换声') : null,
       selectedItem ? h('button', {
         type: 'button',
         onClick: () => openEnvelopeEditor(selectedTrack?.id, selectedItem.id, envelopeTarget?.itemId === selectedItem.id ? envelopeTarget.kind : 'gainDb'),

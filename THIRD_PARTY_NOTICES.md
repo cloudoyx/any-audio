@@ -5,6 +5,22 @@ component that the plugin uses, downloads, or was designed after.
 
 ## Runtime dependencies
 
+**Optional singing voice conversion.** Applio 3.7.2 is installed separately
+from <https://github.com/IAHispano/Applio/releases/tag/3.7.2>. Review the
+upstream MIT license and terms of use. ContentVec and RMVPE files are
+downloaded from the Applio model repository. Their respective upstream
+terms apply. No voice weights or recordings are bundled in AnyAudio.
+
+- 大肥鱼·清甜 — 大肥鱼 RVC 演唱版 v1 by YinZilu / 尹紫鹭幻想社.
+  Unmodified weights and index, CC BY-NC 4.0, attribution and noncommercial
+  use required. <https://github.com/HermitST/dafeiyu-rvc> and
+  <https://creativecommons.org/licenses/by-nc/4.0/>. Artwork and example
+  recordings have separate rights.
+- 大肥鱼·软萌 — FeiyuVoice-RVC v2 by Esmerubphire, v1 retrieval index,
+  source audio credited to 星落落_oi. The publisher grants no blanket
+  open-source or commercial license. Consult the publisher for other uses.
+  <https://huggingface.co/Esmerubphire/FeiyuVoice-RVC> (NOTICE and COPYRIGHT).
+
 **spessasynth_core** — version 4.3.22, Apache License 2.0.
 Pure TypeScript SoundFont / MIDI synthesizer used to render notes to audio.
 Installed through npm as a normal dependency and not vendored in this

@@ -39,6 +39,7 @@ import {
   composeMaterial, encodeMaterial, readMaterialAudio, removePreviewWav, renderRegions, writePreviewWav,
 } from '../project/score-render.js'
 import { importGeneratedMaterial } from '../project/import.js'
+import { previewSvc, applySvc, previewFor, discardSvc } from '../project/svc.js'
 import { earsStatus } from '../audio/ears-install.js'
 import { loadEarsScore } from '../audio/ears-score-ref.js'
 import { runCheckup } from '../audio/ears-checkup.js'
@@ -464,6 +465,29 @@ async function registerAppliedMaterial({ workspaceRoot, projectId, status, resul
 }
 
 async function handle(req, res, { url, method, path, ctx }) {
+  if (path === '/clipbay/svc') {
+    if (method !== 'POST') throw new RouteError(405, 'method not allowed')
+    if (!isToolEnabled(readToolSwitches(), 'sing')) throw new RouteError(403, '唱歌工具已关闭')
+    const root = workspaceRootOf(ctx, url)
+    const projectId = projectIdOf(url, 'project')
+    await requireProject(root, projectId)
+    const body = await readJsonBody(req)
+    if (body.action === 'preview') return json(res, 200, await previewSvc(root, projectId, body))
+    if (body.action === 'apply') {
+      const material = await applySvc(root, projectId, body.token, body.materialId)
+      return json(res, 200, { ok:true, material })
+    }
+    if (body.action === 'discard') {
+      await discardSvc(root, projectId, body.token)
+      return json(res, 200, { ok:true })
+    }
+    throw new RouteError(400, '未知换声操作')
+  }
+  if (path === '/clipbay/svc/audio') {
+    if (method !== 'GET') throw new RouteError(405, 'method not allowed')
+    const p = previewFor(workspaceRootOf(ctx, url), projectIdOf(url,'project'), url.searchParams.get('token'))
+    return serveFile(req, res, p.file, { contentType:'audio/wav' })
+  }
   if (path === '/clipbay/projects') {
     if (method !== 'GET') throw new RouteError(405, 'method not allowed')
     const root = workspaceRootOf(ctx, url)
@@ -1093,6 +1117,7 @@ async function handle(req, res, { url, method, path, ctx }) {
  * one fixed file from the plugin itself and accepts no path from the request.
  */
 export function needsClientHeader(path) {
+  if (path === '/clipbay/svc') return true
   return path === '/clipbay/projects' || path === '/clipbay/project' || path === '/clipbay/draft' || path === '/clipbay/versions' ||
     path === '/clipbay/render' || path === '/clipbay/render/cancel' || path === '/clipbay/midi' ||
     path === '/clipbay/rpp' || path === '/clipbay/material' || path === '/clipbay/score' ||

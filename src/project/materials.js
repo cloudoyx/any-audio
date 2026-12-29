@@ -150,6 +150,9 @@ export async function deleteMaterial(workspaceRoot, projectId, materialId, { del
   const project = await readProject(workspaceRoot, projectId)
   assertMaterialUnused(project, materialId)
   const index = await readMaterialIndex(workspaceRoot, projectId)
+  if (index.materials.some(m => m.source?.svc?.original === materialId)) {
+    throw new MaterialError('仍有换声素材依赖这份原声，请先移除相关换声素材')
+  }
   const entry = findMaterial(index, materialId)
   if (!entry) throw new MaterialError(`material "${materialId}" is not in project "${projectId}"`)
 

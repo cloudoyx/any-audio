@@ -150,7 +150,9 @@ class SingingProcess {
   sing(task, call = {}) {
     return this._enqueue(async () => {
       const config = this._configFor(call)
-      if (!task || !Array.isArray(task.notes) || task.notes.length === 0) {
+      if (this.base.conversion) {
+        if (!task?.input || !task?.model) throw new SingingProcessError('缺少换声输入或声线')
+      } else if (!task || !Array.isArray(task.notes) || task.notes.length === 0) {
         throw new SingingProcessError(
           'notes must be a non-empty array of [startSec, durSec, midi|null, lyric]',
           { code: 'BAD_NOTES', kind: 'param' },
@@ -225,7 +227,7 @@ class SingingProcess {
 
       let child
       try {
-        child = spawn(config.command, config.args, { stdio: STDIO, windowsHide: true })
+        child = spawn(config.command, config.args, { stdio: STDIO, windowsHide: true, cwd: this.base.cwd, env: this.base.env })
       } catch (err) {
         rejectStart(new SingingProcessError(`Cannot spawn singing worker: ${err.message}`, { code: 'SPAWN_FAILED' }))
         return

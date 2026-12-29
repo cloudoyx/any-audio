@@ -1,6 +1,6 @@
 {
   "name": "dsh-any-audio",
-  "version": "0.7.6",
+  "version": "0.8.0-dev.1",
   "description": "An agent audio studio for DeepSeek Harness: compose, narrate, add effects, mix, fine-tune every track on a timeline.",
   "type": "module",
   "main": "src/index.js",
@@ -94,6 +94,7 @@
   },
   "scripts": {
     "build": "node scripts/build-client.mjs",
+    "test:svc": "node test/svc-regions.mjs && node test/svc-project.mjs",
     "build:codex": "node codex/scripts/build-package.mjs",
     "build:codex:slim": "node codex/scripts/build-package.mjs && node codex/scripts/build-single-file.mjs",
     "font": "node scripts/fetch-font.mjs",

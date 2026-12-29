@@ -21,6 +21,7 @@ import { parseWav, encodeWav, peakOf, resample, rmsOf, toDb } from '../audio/wav
 import { assembleSingingNotes, loadEarsScore } from '../audio/ears-score-ref.js'
 import { readConfig } from '../config.js'
 import { attachMaterialFile } from '../project/attach.js'
+import { runSvcTool } from '../project/svc.js'
 import { projectDir } from '../project/paths.js'
 import { createSingingProcess } from '../audio/singing-process.js'
 import { buildScore, scoreRelPath } from '../project/score.js'
@@ -107,12 +108,26 @@ async function readWavMono(path) {
 export const singToolDefinition = finalizeTool({
   name: 'anyaudio_sing',
   description:
+    'For RVC use mode voices, inspect or convert. Convert an isolated vocal material. Supply itemId to replace that clip only, otherwise add a track. ' +
     'Synthesize vocals with DiffSinger in projectId. Provide either notes or earsJob. The configured voicebank is used unless overridden. Each call adds a vocal clip with the editable score, phrase positions, voicebank and device. Reusing a WAV alone loses this link. ' +
     'Direct notes are [startSec, durSec, midi, lyric]. Times are absolute seconds. A null MIDI pitch marks a rest and phrase break. For a melisma put the syllable on the first note and "" on following notes. ' +
     'earsJob accepts a completed workspace vocal score. It preserves original pitch, timing, phrase boundaries and sustains. lyricEdits replaces text by zero-based note index without altering the source score. The saved score supports local regeneration in the piano roll.',
   parameters: {
     type: 'object',
     properties: {
+      mode: { type: 'string', enum: ['sing','voices','inspect','convert'], description: 'Default sing. voices lists installed RVC voices. inspect returns conversion settings and regions in frames.' },
+      materialId: { type:'string', description:'Project vocal material for inspect/convert. Re-edit latest result for local edits.' },
+      itemId: { type:'string', description:'Replace this matching clip in place, keeping mix and trims.' },
+      edits: { type:'array', description:'Ordered edits. First set global settings.voice to a listed id. Omit times for global, or use both seconds relative to the original material. Null settings clears region. reset:true replaces all settings.', items: {
+        type:'object', required:['settings'], properties:{
+          fromSec:{type:'number'}, toSec:{type:'number'}, reset:{type:'boolean'},
+          settings:{ oneOf:[{ type:'null' }, {type:'object', additionalProperties:false, properties:{
+            voice:{type:'string'}, pitch:{type:'integer',description:'Semitones from -24 to 24.'},
+            retrieval:{type:'number',description:'Index mix 0 to 1.'}, protect:{type:'number',description:'0 to 0.5, lower protects consonants more.'},
+            dynamics:{type:'number',description:'0 follows original loudness, 1 keeps converted dynamics.'}, tune:{type:'number',description:'0 off to 1 full automatic pitch correction.'},
+          }}] },
+        },
+      }},
       notes: {
         type: 'array',
         description: 'Direct notes in singing order. Pass notes or earsJob, never both. Rest: [startSec,durSec,null,""]. Continued syllable: [startSec,durSec,midi,""].',
@@ -179,6 +194,7 @@ export const singToolDefinition = finalizeTool({
       },
     },
     render: textRenderer((args, value) => {
+      if (value.voices || Object.hasOwn(value, 'svc')) return JSON.stringify(value)
       const lines = [
         `Sung ${value.durationSec.toFixed(2)}s @ ${value.sampleRate} Hz → ${value.file}`,
         `peak ${Number(value.peakDb).toFixed(1)} dBFS, RMS ${Number(value.rmsDb).toFixed(1)} dBFS`,
@@ -212,6 +228,7 @@ export const singToolDefinition = finalizeTool({
   async execute(args, exec) {
     const workspaceRoot = exec?.arrangementRoot ?? await workspaceRootOf(exec)
     const projectId = requireProjectId(args, 'anyaudio_sing')
+    if (['voices','inspect','convert'].includes(args.mode)) return runSvcTool(workspaceRoot, projectId, args)
     const earsJob = typeof args.earsJob === 'string' ? args.earsJob.trim() : ''
     const hasNotes = Array.isArray(args.notes) && args.notes.length > 0
     if (earsJob && hasNotes) {

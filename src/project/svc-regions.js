@@ -51,11 +51,10 @@ export function editSvcRegions(regions, frames, { start, end }, patch) {
 
 // Both inputs cover the same source context, already aligned to the project
 // sample rate. The join never borrows frames from outside the selection.
-export function spliceSvcChannel(base, converted, { start, end }, fadeFrames) {
+export function spliceSvcChannel(base, converted, { start, end }, fadeFrames, out = base.slice()) {
   checkSpan(start, end, base.length)
   if (converted.length !== base.length) throw new RangeError('换声结果与原音频未对齐')
   if (!Number.isSafeInteger(fadeFrames) || fadeFrames < 0) throw new RangeError('无效的过渡长度')
-  const out = base.slice()
   const fade = Math.min(fadeFrames, Math.floor((end - start - 1) / 2))
   for (let i = start; i < end; i++) {
     if (!Number.isFinite(converted[i])) throw new Error('换声结果中存在无效采样')

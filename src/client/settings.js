@@ -9,6 +9,7 @@
 import { h, Fragment, useState, useEffect, useCallback, useMemo, useRef, useSurface, C, S, bytes, Btn, Field, TextInput, NumberInput, Select, Switch, Notice, Card, HelpTip } from './ui.js'
 import { t, jobFailure, detectLanguage, setLanguage, setLanguagePreference, language } from './i18n.js'
 import { api, API } from './api.js'
+import { SvcSettings } from './svc-settings.js'
 import { BASE_PACK, DownloadLinks, VoicebankDownloadLinks, useVoicebankSources, installVoicebankZip } from './base-pack.js'
 
 const GITHUB_URL = 'https://github.com/cloudoyx/any-audio'
@@ -1136,7 +1137,8 @@ function SingingTab({ state, reload, notify }) {
   ]
 
   return h(Fragment, null,
-    h(Card, { title: t('引擎状态'), desc: t('本地歌声合成需要先装好运行环境、声库和声码器。') },
+    h(SvcSettings),
+    h(Card, { title: '按谱演唱 · SVS', desc: '用歌词和旋律合成歌声，适合原创、改词与和声。' + t('本地歌声合成需要先装好运行环境、声库和声码器。') },
       status?.ok
         ? h(Fragment, null,
           h('div', { style: S.row },

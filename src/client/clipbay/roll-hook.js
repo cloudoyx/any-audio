@@ -82,7 +82,7 @@ export function subscribePianoRoll(listener) {
 export function canEditScore(track, materialById) {
   for (const item of track?.items ?? []) {
     const material = materialById?.get?.(item.material)
-    if (material?.kind === 'sing') return true
+    if (material?.kind === 'sing' && !material.source?.svc) return true
   }
   return false
 }
@@ -94,7 +94,7 @@ export function canEditScore(track, materialById) {
  */
 export function scoreTargets(track, materialById) {
   return (track?.items ?? [])
-    .filter((item) => materialById?.get?.(item.material)?.kind === 'sing')
+    .filter((item) => materialById?.get?.(item.material)?.kind === 'sing' && !materialById.get(item.material).source?.svc)
     .map((item) => ({
       itemId: item.id,
       materialId: item.material,

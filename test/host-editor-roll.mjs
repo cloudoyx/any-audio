@@ -22,6 +22,9 @@ import { encodeWav } from '../src/audio/wav.js'
 import { createProject, readProject } from '../src/project/store.js'
 import { attachMaterialFile } from '../src/project/attach.js'
 import { buildScore } from '../src/project/score.js'
+import { setStorageRoot } from '../src/storage.js'
+import { stopSvc } from '../src/audio/svc-process.js'
+const liveSvc = process.argv.includes('--svc-live')
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
 let chromium
@@ -135,6 +138,7 @@ try {
       dataDir: join(scratch, `${host.dir}-data`), roots: [workspace], portBase: 0, portSpan: 1, writeAddress: false,
     })
     const info = await bridge.start()
+    if (liveSvc) setStorageRoot(join(root,'output','换声 验收'))
     const page = await browser.newPage({ viewport: { width: 1400, height: 800 } })
     page.setDefaultTimeout(6000)
     const errors = []
@@ -180,6 +184,33 @@ try {
         await projectToolDefinition.execute({ mode:'structure',projectId:seeded.projectId,intent:'同步验证' },{ agent:{ workspaceRoot:workspace } })
         const updated = await refreshed
         assert.equal((await updated.json()).project.composition.intent,'同步验证')
+        const point = await page.locator('[data-envelope-entry]').first().evaluate(el => {
+          const r = el.parentElement.getBoundingClientRect()
+          return [r.left + r.width * 0.45, r.top + r.height * 0.65]
+        })
+        await page.mouse.click(...point)
+        await page.getByRole('button',{name:'换声',exact:true}).click()
+        const svc = page.getByRole('dialog',{name:'歌声转换'})
+        if (liveSvc) {
+          const response = () => page.waitForResponse(r=>r.url().includes('/clipbay/svc?'),{timeout:120000})
+          const preview = response()
+          await svc.getByRole('button',{name:'生成试听'}).click()
+          const take = await (await preview).json()
+          assert.ok(take.token, take.error)
+          const media = page.waitForResponse(r=>r.url().includes('/clipbay/svc/audio?'))
+          await svc.getByRole('button',{name:'播放',exact:true}).click()
+          assert.ok((await media).ok())
+          const apply = response()
+          await svc.getByRole('button',{name:'应用到此片段'}).click()
+          const applied = await (await apply).json()
+          assert.equal(applied.material.source.svc.original,seeded.materialId)
+          await svc.waitFor({state:'hidden'})
+          assert.deepEqual(errors,[])
+          return
+        }
+        await svc.getByText(/请先到.*安装歌声转换/).waitFor()
+        assert.equal(await svc.getByRole('button',{name:'生成试听'}).isDisabled(),true)
+        await svc.getByRole('button',{name:'取消'}).click()
         const edit = page.getByRole('button', { name: '改谱', exact: true })
         await edit.waitFor({ timeout: 3000 })
         await edit.click()
@@ -207,6 +238,7 @@ try {
       })
     } finally {
       await page.close()
+      if (liveSvc) await stopSvc()
       await bridge.stop()
     }
   }

@@ -116,7 +116,7 @@ export function engineTools() {
       }
 
       // 硬缺失：缺环境就别让它崩在渲染里，直接说缺什么、去哪配。
-      if (engine) {
+      if (engine && !(definition.name === 'anyaudio_sing' && ['voices','convert','inspect'].includes(args.mode))) {
         const ready = await readiness();
         if (ready.items[engine]?.state === 'missing') {
           return { ok: false, ...MISSING[engine], next: NEXT, settingsUrl: await settingsLink(root) };
