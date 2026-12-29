@@ -475,6 +475,7 @@ async function handle(req, res, { url, method, path, ctx }) {
     const projectId = projectIdOf(url)
     if (method === 'GET') {
       const project = await requireProject(root, projectId)
+      if (url.searchParams.get('revision') === '1') return json(res,200,{ ok:true,revision:project.arrangementRevision ?? null })
       const index = await readMaterialIndex(root, projectId)
       return json(res, 200, { ok: true, project, materials: index.materials })
     }
@@ -489,10 +490,21 @@ async function handle(req, res, { url, method, path, ctx }) {
       }
       // The browser appends its own history entries on semantic operations, so
       // the route must not add a second one for every autosave.
+      const current = await requireProject(root,projectId)
+      if (current.arrangementRevision !== project.arrangementRevision) throw new RouteError(409,'工程已有新版本，请重新打开后再编辑')
       const saved = await saveProject(root, project, { by: 'user', note: '' })
       return json(res, 200, { ok: true, project: saved })
     }
     throw new RouteError(405, 'method not allowed')
+  }
+
+  if (path === '/clipbay/versions') {
+    if (method !== 'POST') throw new RouteError(405, 'method not allowed')
+    const root = workspaceRootOf(ctx, url)
+    const projectId = projectIdOf(url)
+    await requireProject(root, projectId)
+    const { versions } = await import('../project/versions.js')
+    return json(res, 200, { ok: true, ...await versions(root, projectId, await readJsonBody(req)) })
   }
 
   if (path === '/clipbay/draft') {
@@ -513,6 +525,8 @@ async function handle(req, res, { url, method, path, ctx }) {
       if (project.id !== projectId) {
         throw new RouteError(400, `project id in the body (${String(project.id)}) does not match the request (${projectId})`)
       }
+      const current = await requireProject(root,projectId)
+      if (current.arrangementRevision !== project.arrangementRevision) throw new RouteError(409,'工程已有新版本，请重新打开后再编辑')
       await writeDraft(root, projectId, project)
       return json(res, 200, { ok: true })
     }
@@ -1079,7 +1093,7 @@ async function handle(req, res, { url, method, path, ctx }) {
  * one fixed file from the plugin itself and accepts no path from the request.
  */
 export function needsClientHeader(path) {
-  return path === '/clipbay/projects' || path === '/clipbay/project' || path === '/clipbay/draft' ||
+  return path === '/clipbay/projects' || path === '/clipbay/project' || path === '/clipbay/draft' || path === '/clipbay/versions' ||
     path === '/clipbay/render' || path === '/clipbay/render/cancel' || path === '/clipbay/midi' ||
     path === '/clipbay/rpp' || path === '/clipbay/material' || path === '/clipbay/score' ||
     path === '/clipbay/score/import' || path === '/clipbay/score/render' ||

@@ -116,6 +116,19 @@
 
 同一素材可以反复使用。例如两处钟声来自同一条录音，第二处需要更远，只调整第二个片段的增益、声像与空间感。要让一整组声音降低相同幅度，读出组内片段各自的增益，逐个加上同一差值，可以一次提交。不要把它们全部写成同一个数。
 
+### 续作、改段落与找回历史版本
+
+以下操作都用 `anyaudio_project`，传 `projectId`，独立宿主照常传 `workspaceRoot`。以保存的工程为准。有草稿先让用户决定保存还是放弃。按任务选择，下面的操作彼此独立。
+
+- `mode:"summary"` 看网格、片段和声部、音域、音符数及密度（首音到末音之间每秒音符数）。统计包括静音谱面，播放还要看 muted 和 solo。unavailable 是无谱或未可靠对应的片段。scoredThroughBar 是查询内末音所在小节，不含无音尾奏。纯音频用 read，不推断曲式。
+- 加 `section:"桥段"` 或 `bar:9,bars:4`（第 9 至 12 小节），用 trackIds 或原谱 partNames 缩小范围。重名用段落 ID 和轨道 ID。加 `detail:true,limit:60` 查工程秒数、拍位、音高、歌词，传 nextOffset 到 offset 翻页。跨界音只显示相交部分。
+- `mode:"structure",sections:[{name:"桥段",bar:9,bars:4,note:"弦乐转入"}],intent:"保留现场感"` 仅添加标记和创作记录。传段落 id 可只改部分字段，removeSection 按 ID 或唯一名称移除标记，replaceSections:true 从头定义全部段落。intent 和段落 note 可省略或用空串清空，review 为真时先核对实际谱面。更换网格只改变小节定位，标记跟随小节编号。
+- `mode:"edit_bars"` 按上述 section 或 bar、bars 选范围，要求工程已保存节拍网格。previewOnly:true 查看影响范围，去掉后执行并重新演奏或演唱。回读 summary。跨界音按保留区间截断，复查延音、歌词和混响衔接。
+- operation 取 insert（在起点插空）、delete（删除并合拢）、repeat（紧随原段新增 times 次，默认一次）、copy（在目标前插入副本）、replace（等长覆盖）、move（抽出后移到原目标前）。后三者传 toBar 或 toSection，所有坐标均以修改前为准。replace 保留目标段落名称。
+- 桥段从第 9 小节开始共四小节，缩到两小节用 `operation:"delete",bar:11,bars:2`。只换第二遍旋律用 `operation:"replace",section:"主歌一",toSection:"主歌二",trackIds:["旋律轨实际ID"]`。重复副歌但不复制鼓用 `operation:"repeat",section:"副歌",excludeTracks:["鼓轨实际ID"]`。
+- 默认全曲操作，传 trackIds 或 partNames 后默认只动所选，段落标记不移。scope:"all" 让全曲一起腾位或合拢，copy 和 repeat 只复制所选声部，excludeTracks 排除的声部在新增范围留空。无谱素材默认不动。只有明确要剪辑真实音频时才传 audioTracks 列出相关轨道 ID。视频固定。检查 unchangedAudio 和画面对齐。
+- 所有工程可用 `mode:"snapshot",name:"初稿",note:"未修音"` 保存版本。snapshots 列出时间、名称、备注和 ID。compare_versions 传 versionId 对比当前，再传 otherVersionId 对比第二个历史版本。restore_snapshot 传 versionId 整体恢复，先自动保存当前状态，backup 返回可回退版本。历史版本独立于剪辑台撤销。恢复使用当时存档的音频。
+
 ## 4　音乐创作与编曲
 
 **多轨有谱先过谱面关。** 编配有两条以上可核对谱面声部时，首次完成编配后、任何音频检查之前，必须实际单独调用一次 `anyaudio_ears({"tasks":["score_coord"],"project":"prj_xxx"})`（工程 id 换成实际值），不能用还没跑的 `music`、`perform`、`coord` 或体检代替，也不能只计划或口头声明。先保存工程；只改音量未动音符不重复，改音符、时值、音高或声部后保存并复查受影响的 `score_coord`。不足两条、没有可用谱面快照或工具不可用时，交代未执行的原因和已查范围。

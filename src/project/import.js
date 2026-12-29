@@ -288,7 +288,7 @@ export async function importFile(workspaceRoot, projectId, sourcePath, { findFfm
  * internal format). The caller supplies the creation snapshot contents.
  */
 export async function importGeneratedMaterial(workspaceRoot, projectId, {
-  sourcePath, kind, snapshotKind, snapshot, score, tool, label, peakDb, rmsDb,
+  sourcePath, kind, snapshotKind, snapshot, score, tool, label, peakDb, rmsDb, performance,
 }) {
   const dir = projectDir(workspaceRoot, projectId)
   await assertReadableFile(sourcePath)
@@ -336,6 +336,7 @@ export async function importGeneratedMaterial(workspaceRoot, projectId, {
     source: {
       kind: 'generated',
       snapshot: snapshotRel,
+      ...(performance ? { performance } : {}),
       ...(scoreRel ? { score: scoreRel, scoreVersion: 1 } : {}),
       tool: tool ?? null,
       label: label ?? null,

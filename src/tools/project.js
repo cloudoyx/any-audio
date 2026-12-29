@@ -30,7 +30,12 @@ import { findFfmpeg, finalizeTool, nowStamp, outputDir, relativeToWorkspace, res
 import { readConfig } from '../config.js'
 import { providerInfo, voiceDisplayName } from '../audio/tts-providers.js'
 
-const MODES = ['create', 'add_material', 'read', 'update', 'render']
+import { versions } from '../project/versions.js'
+import { composition } from '../project/composition.js'
+import { editArrangement } from '../project/edit-arrangement.js'
+const VERSION_MODES = ['snapshot', 'snapshots', 'compare_versions', 'restore_snapshot']
+const MUSIC_MODES = ['summary','structure','edit_bars']
+const MODES = ['create', 'add_material', 'read', 'update', 'render', ...VERSION_MODES, ...MUSIC_MODES]
 
 /**
  * The narration engine and voice the person picked in Settings → AnyAudio.
@@ -824,6 +829,7 @@ async function runRender(workspaceRoot, args, exec) {
 export const projectToolDefinition = finalizeTool({
   name: 'anyaudio_project',
   description:
+    'For existing scores use summary (compact or detail), structure (optional intent and section labels), edit_bars (cross-track edits with automatic performance). For any project use snapshot, snapshots, compare_versions and restore_snapshot. ' +
     'Manage a multitrack project. "create" returns projectId. "add_material" imports an external file and places its clip. Generated clips already in the project need no second import. "read" returns the arrangement, material levels, clip envelopes and stable identifiers; pass mixDetail:true for every clip\'s mix settings as the renderer hears them plus the bus and each track\'s audible state. "update" edits by identifier. Tracks group clips, while gain, pan, fades, envelopes and effects belong to clips. Clip envelopes have the optional shape {gainDb:[{timeSec,value}],pan:[{timeSec,value}]}: timeSec is seconds measured from the start of the clip on the timeline (0 to outSec-inSec, strictly increasing); gainDb value is dB relative to static gainDb (-60..24), pan value is relative to static pan (-2..2, final pan clamped to [-1,1]); linear interpolation, endpoint hold outside the points, an empty or omitted array has no effect. Set both at once with field:"envelopes" (value null clears all) or one channel with field:"envelopeGainDb"/"envelopePan" (value [] or null clears only that channel). Changing inSec/outSec re-cuts the curves against the final window of that batch (interpolated at both cut edges, endpoint-held outside), no matter in which order the changes are listed — moving both ends in one update is safe, and an explicit envelope set in the same update replaces that channel (validated against the final window) instead of being trimmed. "render" exports WAV or MP3, or MP4 when video is attached. ' +
     'Effect chains: "fx" on a clip or "masterFx" on the project is an ordered array of at most ' + MAX_FX_PER_CHAIN + ' effects. The array order is the processing order (each effect hears the output of the one before it), and setting the field replaces the whole chain rather than appending ([] or null clears it). Every field below is optional and takes the default shown unless marked required; a value outside its range is rejected, never clamped. ' +
     'eq: bands 1–' + MAX_EQ_BANDS + ' applied in series, 0 dB bands skipped; each {type peaking|lowshelf|highshelf (default peaking), freqHz 20–20000 Hz (default 1000), gainDb -24–24 dB (default 0), q 0.1–18 (default 1)}. ' +
@@ -839,13 +845,35 @@ export const projectToolDefinition = finalizeTool({
   parameters: {
     type: 'object',
     properties: {
-      mode: { type: 'string', enum: MODES, description: 'What to do: create, add_material, read, update or render.' },
+      mode: { type: 'string', enum: MODES, description: 'snapshot saves the committed project (name, optional note), snapshots lists IDs, compare_versions compares versionId with otherVersionId or current, restore_snapshot restores versionId after backing up current. Resolve drafts first.' },
+      versionId: { type: 'string', description: 'ID from snapshots.' },
+      intent: { type: 'string', description: 'structure: optional creative intent, empty string clears. review:true means check against changed arrangement.' },
+      sections: { type:'array',description:'structure: add {name,bar,bars,note?} or patch by id. Bars are 1-based, bars is a length. Requires saved musicGrid.',
+        items:{ type:'object',properties:{ id:{type:'string'}, name:{type:'string'}, bar:{type:'integer'}, bars:{type:'integer'}, note:{type:'string'} } } },
+      removeSection:{ type:'string',description:'structure: remove label by ID or unique name. Audio unchanged.' },
+      replaceSections:{ type:'boolean',description:'structure: clear previous labels before adding sections.' },
+      section:{ type:'string',description:'summary: ID or unique section name instead of bar and bars.' },
+      bar:{ type:'integer',description:'First bar, 1-based.' }, bars:{ type:'integer',description:'Length in whole bars.' },
+      operation:{ type:'string',enum:['insert','delete','copy','replace','move','repeat'],description:'edit_bars: insert empty, delete closes gap, copy inserts before destination, replace overwrites equal length, move before original destination, repeat after source. Reperforms changed scores.' },
+      toBar:{ type:'integer',description:'Destination bar before edit.' },
+      toSection:{ type:'string',description:'Destination section ID or unique name instead of toBar.' },
+      times:{ type:'integer',description:'Additional repeats, default 1, max 100.' },
+      scope:{ type:'string',enum:['selected','all'],description:'Defaults to selected for trackIds/partNames, otherwise all. all shifts whole score and section labels. Use excludeTracks to leave inserted repeats empty on omitted parts.' },
+      audioTracks:{ type:'array',items:{type:'string'},description:'Explicitly apply timeline cuts to unscored audio on these track IDs. Default keeps unscored audio fixed. Video always fixed.' },
+      previewOnly:{ type:'boolean',description:'edit_bars: show affected tracks without saving or performing.' },
+      trackIds:{ type:'array',items:{ type:'string' }, description:'Limit to project track IDs.' },
+      partNames:{ type:'array',items:{ type:'string' },description:'Limit to original score part names from summary.' },
+      excludeTracks:{ type:'array',items:{ type:'string' },description:'Project track IDs to omit.' },
+      detail:{ type:'boolean',description:'summary: include clipped note events in project seconds, MIDI pitch and lyrics.' },
+      offset:{ type:'integer',description:'summary: resume at nextOffset.' },
+      limit:{ type:'integer',description:'summary: max note events, 1–200, default 60.' },
+      otherVersionId: { type: 'string', description: 'Second historical ID, omit for current.' },
       projectId: { type: 'string', description: 'The project id. Required for every mode except create, and optional for read (omit to list projects).' },
       mixDetail: {
         type: 'boolean',
         description: 'read: also return the mix as the renderer hears it — every clip end and length, trim, gain, pan, fades, mute, envelopes and effect settings with defaults filled in, each track\'s audible state, and the bus (fader, frozen normalisation, bus chain, per-chain limits and signal order). Off by default so an ordinary read stays short.',
       },
-      name: { type: 'string', description: 'create: the project name.' },
+      name: { type: 'string', description: 'Project name for create or version name for snapshot.' },
       sampleRate: { type: 'number', description: 'create: internal sample rate, default 48000.' },
       note: { type: 'string', description: 'A short human sentence recorded in the project history.' },
       sourcePath: { type: 'string', description: 'add_material: the file to move into the project, relative to the workspace or absolute.' },
@@ -936,6 +964,7 @@ export const projectToolDefinition = finalizeTool({
       },
     },
     render: textRenderer((_args, value) => {
+      if (VERSION_MODES.includes(value.mode) || MUSIC_MODES.includes(value.mode)) return JSON.stringify(value)
       if (value.mode === 'render') {
         return [
           `Rendered ${Number(value.durationSec).toFixed(2)}s of ${value.trackCount} tracks (${value.clipCount} clips) → ${value.relative || value.file}`,
@@ -1089,6 +1118,9 @@ export const projectToolDefinition = finalizeTool({
     const mode = args?.mode
     if (!MODES.includes(mode)) throw new Error(`unknown mode "${mode}"; use one of ${MODES.join(', ')}`)
     const workspaceRoot = await requireWorkspace(exec)
+    if (mode === 'edit_bars') return { ok:true,mode,...await editArrangement(workspaceRoot,args.projectId,args,exec) }
+    if (MUSIC_MODES.includes(mode)) return { ok:true, mode, ...await composition(workspaceRoot,args.projectId,args) }
+    if (VERSION_MODES.includes(mode)) return { ok: true, mode, ...await versions(workspaceRoot,args.projectId,args) }
     switch (mode) {
       case 'create': return runCreate(workspaceRoot, args)
       case 'add_material': return runAddMaterial(workspaceRoot, args, exec)

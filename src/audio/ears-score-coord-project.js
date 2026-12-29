@@ -349,6 +349,10 @@ function selectSnapshotVoices(document, material, context) {
   if (material.kind !== 'music-stem') {
     return { error: { reason: 'material-not-score-stem', detail: `素材类型 ${material.kind ?? '未记录'} 不是可逐个对应的配乐分轨` } }
   }
+  const part = material.source?.performance?.part
+  if (Number.isInteger(part) && available.includes(document.tracks[part])) {
+    return { voices:[document.tracks[part]],matchedBy:'performance.part' }
+  }
   const candidates = [
     material.source?.label,
     material.source?.trackName,

@@ -81,6 +81,12 @@ Person and agent share one timeline. Select a range, press "Add to conversation"
 
 Every instrument track can also be exported as a MIDI file, one per track, ready to open in Cubase, Reaper or another workstation to be re-voiced or refined there. The whole arrangement can also be written out as a REAPER project (`.rpp`): tracks, clip positions, volume, pan and fades come along; instruments and effects do not, so you load your own once you are in REAPER.
 
+### Continue an existing project
+
+Ask the agent for a score summary, to shorten a bridge or to repeat a chorus without drums. Bar edits use the saved grid and available scores. Unscored audio stays in place unless explicitly included. Video stays fixed. Optional section labels and creative notes travel with the project.
+
+Save pending changes and open **Versions** in the editor to name a snapshot, compare it with the current project or another snapshot, or restore it. Restore first saves your current work. Versions retain the actual audio and scores and share identical files. Back up the entire project folder.
+
 ## Install
 
 AnyAudio runs on three hosts, DSH, WorkBuddy and Codex. Install the one you use.

@@ -164,6 +164,22 @@ try {
         await page.getByRole('button', { name: new RegExp(seeded.name) }).click()
         await page.getByText('主唱', { exact: true }).first().waitFor({ timeout: 5000 })
         assert.ok(scripts.some((entry) => entry.status === 200 && /javascript/.test(entry.contentType)), `独立剪辑台应加载自己的 editor.js：${JSON.stringify(scripts)}`)
+        await page.getByRole('button', { name:'历史版本',exact:true }).click()
+        const versions = page.getByRole('dialog').filter({ hasText:'历史版本' })
+        await versions.getByPlaceholder('版本名称').fill('初稿')
+        await versions.getByRole('button',{ name:'保存版本' }).click()
+        await versions.getByRole('button',{ name:'比较',exact:true }).click({ timeout:5000 })
+        await versions.getByText('没有差异').waitFor({ timeout:5000 })
+        await versions.getByRole('button',{ name:'恢复所选版本' }).click()
+        await versions.getByRole('button',{ name:'确认恢复' }).click()
+        await versions.waitFor({ state:'hidden',timeout:5000 })
+        const { projectToolDefinition } = await import('../src/tools/project.js')
+        // Restore also reloads the project. Wait for the subsequent Agent revision specifically.
+        const refreshed = page.waitForResponse(async r => r.url().includes('/clipbay/project?root=') &&
+          r.status() === 200 && (await r.json()).project?.composition?.intent === '同步验证',{ timeout:12000 })
+        await projectToolDefinition.execute({ mode:'structure',projectId:seeded.projectId,intent:'同步验证' },{ agent:{ workspaceRoot:workspace } })
+        const updated = await refreshed
+        assert.equal((await updated.json()).project.composition.intent,'同步验证')
         const edit = page.getByRole('button', { name: '改谱', exact: true })
         await edit.waitFor({ timeout: 3000 })
         await edit.click()

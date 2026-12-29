@@ -443,7 +443,7 @@ export const musicToolDefinition = finalizeTool({
     }),
   },
   async execute(args, exec) {
-    const workspaceRoot = await workspaceRootOf(exec)
+    const workspaceRoot = exec?.arrangementRoot ?? await workspaceRootOf(exec)
     const projectId = requireProjectId(args, 'anyaudio_music')
     const { config } = await readConfig()
     const score = await readJsonParam(args.score, 'score', { workspaceRoot })
@@ -521,6 +521,7 @@ export const musicToolDefinition = finalizeTool({
     }
 
     const stems = []
+    const performance = { take: crypto.randomUUID(), sampleRate, tailSec, peakDb: peakSetting, font: fontPath ?? null }
     const stemFiles = []
     const usedStemNames = new Set()
     // Every call measures every track. This is the second step of "generate →
@@ -534,7 +535,8 @@ export const musicToolDefinition = finalizeTool({
     // come from running that track alone. Measured on a 12-track 64 s score
     // (48 kHz): the mixed render takes 2.7 s, the twelve stems 13.4 s — about
     // 5.9x, i.e. ~13 s more for that score.
-    const gain = Number.isFinite(rendered.appliedGain) ? rendered.appliedGain : 1
+    const gain = exec?.stemGain ?? (Number.isFinite(rendered.appliedGain) ? rendered.appliedGain : 1)
+    performance.gain = gain
     // Stem files are scratch space, not output. They exist for exactly as long as
     // it takes to copy them into materials/ and then go away: `out/` holds what a
     // person asked for, and a stem they can neither see nor delete does not count
@@ -577,6 +579,7 @@ export const musicToolDefinition = finalizeTool({
             await writeWavFile(stemPath, channels, sampleRate)
             const attached = await attachMaterialFile(workspaceRoot, projectId, stemPath, {
               kind: 'music-stem',
+              performance: { ...performance, part: compiled.tracks.indexOf(track) },
               trackName: track.name,
               category: 'music',
               snapshot: score,
@@ -608,6 +611,7 @@ export const musicToolDefinition = finalizeTool({
       ? stemFiles
       : [await attachMaterialFile(workspaceRoot, projectId, written.path, {
         kind: 'music',
+        performance,
         trackName: args.trackName || String(score.title ?? '').trim() || '音乐',
         category: 'music',
         snapshot: score,
@@ -620,7 +624,7 @@ export const musicToolDefinition = finalizeTool({
 
     const delivered = await deliverCopy(written.path, deliveryPath({
       workspaceRoot,
-      outputDir: config.output.dir,
+      outputDir: exec?.arrangementRoot ? null : config.output.dir,
       requested: args.output,
       stagedPath: written.path,
     }))

@@ -591,6 +591,7 @@ export function ProjectShell({ root, projectId, onBack, inputActions, useInput, 
   const [range, setRange] = useState(null)
   const [editError, setEditError] = useState('')
   const [saveError, setSaveError] = useState('')
+  const [historyOpen, setHistoryOpen] = useState(false)
   // Leaving with unsaved work is the one moment the person can lose it, so the
   // back button asks instead of guessing (improvement plan 05).
   const [leavePrompt, setLeavePrompt] = useState(false)
@@ -613,6 +614,24 @@ export function ProjectShell({ root, projectId, onBack, inputActions, useInput, 
   // registered editor wants to draw. Null means nothing is open, and a build with
   // no editor registered can never reach this state (no button is drawn either).
   const [rollState, setRollState] = useState(null)
+  // Follow Agent edits only while the editor is idle and holds no local changes.
+  useEffect(() => {
+    if (!project || dirty || rollState || historyOpen || transport.playing || status !== 'ready') return
+    let disposed = false
+    const check = async () => {
+      if (document.hidden || disposed) return
+      try {
+        const data = await api('/clipbay/project?revision=1&root=' + encodeURIComponent(root) + '&id=' + encodeURIComponent(projectId))
+        if (!disposed && data.revision !== undefined && data.revision !== (project.arrangementRevision ?? null)) {
+          disposed = true
+          await reload()
+        }
+      } catch { /* Keep the open project on a transient disconnect. */ }
+    }
+    const timer = setInterval(check,4000)
+    window.addEventListener('focus',check)
+    return () => { disposed = true; clearInterval(timer); window.removeEventListener('focus',check) }
+  },[root,projectId,project,dirty,rollState,historyOpen,transport.playing,status,reload])
   // Envelope curve editor: { trackId, itemId, kind } or null. Non-modal so the
   // person keeps transport, Save and global undo while shaping a curve.
   const [envelopeTarget, setEnvelopeTarget] = useState(null)
@@ -1117,6 +1136,7 @@ export function ProjectShell({ root, projectId, onBack, inputActions, useInput, 
         kind: dirty ? 'primary' : undefined,
         title: t('保存到工程文件'),
       }, t('保存')),
+      h(Btn, { disabled: dirty || hasDraft, title: t('请先保存当前修改'), onClick: () => { transport.pause(); setHistoryOpen(true) } }, t('历史版本')),
       dirty ? h(Btn, { onClick: () => { cancel(); void discard() }, title: t('放弃未保存的修改') }, t('放弃')) : null,
       h('span', { style: { flex: 1 } }),
       h(Btn, { onClick: undo, disabled: !canUndo, title: 'Ctrl+Z', style: { ...TOOL_BTN, padding: '4px 8px' } },
@@ -1443,6 +1463,7 @@ export function ProjectShell({ root, projectId, onBack, inputActions, useInput, 
     // The leave prompt is a modal, not a toast: it is the only moment the person
     // can lose an evening of edits, and a corner message is easy to miss
     // (improvement plan 05).
+    historyOpen ? h(VersionDialog, { root, projectId, reload, close: () => setHistoryOpen(false) }) : null,
     leavePrompt ? h('div', {
       style: {
         position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.55)',
@@ -1525,6 +1546,67 @@ export function ProjectShell({ root, projectId, onBack, inputActions, useInput, 
  * what, whether quitting loses their edits, and where the files land. Anything
  * longer stops being read.
  */
+function VersionDialog({ root, projectId, reload, close }) {
+  const surface = useSurface()
+  const [history, setHistory] = useState([])
+  const [name, setName] = useState('')
+  const [note, setNote] = useState('')
+  const [first, setFirst] = useState('')
+  const [second, setSecond] = useState('')
+  const [message, setMessage] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [confirm, setConfirm] = useState(false)
+  const url = '/clipbay/versions?root=' + encodeURIComponent(root) + '&id=' + encodeURIComponent(projectId)
+  const send = body => api(url, { method: 'POST', body })
+  const run = async mode => {
+    setBusy(true)
+    setMessage('')
+    setConfirm(false)
+    try {
+      const result = await send({ mode, name, note, versionId: first, otherVersionId: second })
+      if (mode === 'restore_snapshot') {
+        await reload()
+        close()
+      } else if (mode === 'compare_versions') {
+        setMessage(result.count ? result.count + ' · ' + result.changes.join('\n') : t('没有差异'))
+      } else {
+        const list = result.history ?? (await send({ mode: 'snapshots' })).history
+        setHistory(list)
+        setFirst(list[0]?.id ?? '')
+        setSecond('')
+        if (mode === 'snapshot') {
+          setName('')
+          setNote('')
+        }
+      }
+    } catch (e) { setMessage(e.message) } finally { setBusy(false) }
+  }
+  useEffect(() => { void run('snapshots') }, [root, projectId])
+  const options = history.map(v => ({ value: v.id, label: v.name + ' · ' + new Date(v.createdAt).toLocaleString() }))
+  const row = { display:'flex', gap:8, alignItems:'center', flexWrap:'wrap' }
+  const select = (value, change, choices) => h(Select, { value, options:choices, disabled:busy,
+    onChange:v => { change(v); setConfirm(false); setMessage('') }, style:{ maxWidth:'100%' } })
+  return h('div', { role:'dialog', 'aria-modal':true, onKeyDown:e => e.stopPropagation(),
+    style:{ position:'fixed', inset:0, zIndex:60, background:'rgba(0,0,0,.55)', display:'grid', placeItems:'center' } },
+    h('div', { style:{ background:surface, padding:18, width:'min(520px,90vw)', maxHeight:'80vh', overflow:'auto',
+      borderRadius:10, display:'flex', flexDirection:'column', gap:12 } },
+      h('div', { style:{ ...row, justifyContent:'space-between' } }, h('strong',null,t('历史版本')),
+        h(Btn,{ disabled:busy,onClick:close },t('关闭'))),
+      h('div',{ style:row },
+        h('input',{ style:S.input, placeholder:t('版本名称'), value:name, onInput:e => setName(e.target.value) }),
+        h('input',{ style:S.input, placeholder:t('备注'), value:note, onInput:e => setNote(e.target.value) }),
+        h(Btn,{ disabled:busy || !name.trim(), onClick:() => run('snapshot') },t('保存版本'))),
+      first ? select(first,setFirst,options) : null,
+      h('div',{ style:S.desc },history.find(v => v.id === first)?.note),
+      first ? h('div',{ style:row }, select(second,setSecond,[{ value:'',label:t('当前工程') },...options]),
+        h(Btn,{ disabled:busy || first === second, onClick:() => run('compare_versions') },t('比较')),
+        h(Btn,{ disabled:busy, onClick:() => setConfirm(true) },t('恢复所选版本'))) : null,
+      confirm ? h('div',{ style:row }, t('将先保存当前工程，再恢复') + ' ' + history.find(v => v.id === first)?.name,
+        h(Btn,{ onClick:() => run('restore_snapshot') },t('确认恢复')),
+        h(Btn,{ onClick:() => setConfirm(false) },t('取消'))) : null,
+      h('div',{ style:{ whiteSpace:'pre-wrap', overflowWrap:'anywhere' } },busy ? '…' : message)))
+}
+
 function HelpDrawer({ open, onClose, surface }) {
   if (!open) return null
   const section = (title, ...children) => h('section', { style: { marginBottom: 16 } },

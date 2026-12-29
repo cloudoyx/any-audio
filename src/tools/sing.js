@@ -210,7 +210,7 @@ export const singToolDefinition = finalizeTool({
     }),
   },
   async execute(args, exec) {
-    const workspaceRoot = await workspaceRootOf(exec)
+    const workspaceRoot = exec?.arrangementRoot ?? await workspaceRootOf(exec)
     const projectId = requireProjectId(args, 'anyaudio_sing')
     const earsJob = typeof args.earsJob === 'string' ? args.earsJob.trim() : ''
     const hasNotes = Array.isArray(args.notes) && args.notes.length > 0
@@ -386,7 +386,7 @@ export const singToolDefinition = finalizeTool({
     })
     const delivered = await deliverCopy(target, deliveryPath({
       workspaceRoot,
-      outputDir: config.output?.dir,
+      outputDir: exec?.arrangementRoot ? null : config.output?.dir,
       requested: args.output,
       stagedPath: target,
     }))
