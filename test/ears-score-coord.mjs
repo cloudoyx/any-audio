@@ -479,108 +479,72 @@ step('missing, malformed and illegal events stay explicit in coverage and issues
   assert.ok(!scoped.issues.some((issue) => issue.evidence.reason === 'invalid-articulation'))
 })
 
-const realProject = process.env.ANYAUDIO_SCORE_COORD_REAL_PROJECT || 'D:/Animation and Sound/.anyaudio/projects/prj_ub4rqahc'
+const realProject = process.env.ANYAUDIO_SCORE_COORD_REAL_PROJECT || 'D:/Animation and Sound/.anyaudio/projects/prj_jnu2l5a9'
 
-function loadSunsetCoastline(base) {
-  const project = JSON.parse(readFileSync(join(base, 'project.json'), 'utf8'))
-  const index = JSON.parse(readFileSync(join(base, 'materials', 'index.json'), 'utf8'))
-  const byName = new Map()
-  for (const material of index.materials ?? []) {
-    const snapshot = material?.source?.snapshot
-    if (typeof snapshot !== 'string') continue
-    const document = JSON.parse(readFileSync(join(base, snapshot), 'utf8'))
-    for (const track of document.tracks ?? []) {
-      if (!byName.has(track.name)) byName.set(track.name, track)
-    }
-  }
-  const tracks = (project.tracks ?? []).map((track) => byName.get(track.name)).filter(Boolean)
-  return { title: project.name, tracks }
+function loadWindowScore(base) {
+  const read = file => JSON.parse(readFileSync(join(base,file),'utf8'))
+  const project = read('project.json')
+  const index = read('materials/index.json')
+  const tracks = project.tracks.map(track => {
+    const material = index.materials.find(m => m.id === track.items[0].material)
+    assert.equal(material.kind,'music-stem')
+    const document = read(material.source.snapshot)
+    const matches = document.tracks.filter(t => t.name === material.source.label)
+    assert.equal(matches.length,1)
+    return matches[0]
+  })
+  return { title:project.name,tracks }
 }
 
-if (!existsSync(join(realProject, 'project.json'))) {
-  skip('real Sunset Coastline 118s/80s', `read-only fixture not present at ${realProject}`)
+if (!existsSync(join(realProject,'project.json'))) {
+  skip('real Afternoon by the Window', 'read-only fixture not present at ' + realProject)
 } else {
-  let sunset = null
-  step('load real Sunset Coastline score snapshots read-only', () => {
-    sunset = loadSunsetCoastline(realProject)
-    assert.equal(sunset.title, '日落海岸线')
-    assert.equal(sunset.tracks.length, 12)
+  const score = loadWindowScore(realProject)
+  step('窗边午后 · 12 frozen parts, full score', () => {
+    assert.equal(score.title,'窗边午后（Afternoon by the Window）')
+    assert.equal(score.tracks.length,12)
+    const { summary,issues } = analyze(score)
+    assert.equal(summary.durationSec,159.917)
+    assert.equal(summary.rawEntries,1440)
+    assert.equal(summary.events,1440)
+    assert.equal(summary.inRangeEvents,1440)
+    assert.equal(summary.invalidEntries,0)
+    assert.equal(summary.issueCount,199)
+    assert.equal(summary.truncated,false)
+    assert.equal(summary.semitoneOverlaps.sustainedPairs,41)
+    assert.equal(summary.longNoteCrossingGroups,109)
+    assert.equal(summary.harmonyChangesCrossed,147)
+    const deviations = issues.filter(i => i.kind === 'onset-deviation')
+    assert.equal(deviations.length,9)
+    assert.ok(deviations.every(i => i.tracks.includes('竖琴')))
+    assert.ok(issues.some(i => i.kind === 'long-note-harmony-change' && i.startSec === 12.5 && i.endSec === 15))
   })
-
-  step('real Sunset Coastline full score: 38 sustained semitone pairs and documented long notes', () => {
-    assert.ok(sunset)
-    const result = analyze(sunset)
-    const summary = result.summary
-    assert.equal(summary.tracks, 12)
-    assert.equal(summary.rawEntries, 2171)
-    assert.equal(summary.events, 3409)
-    assert.equal(summary.melodicEventsInRange, 2594)
-    assert.equal(summary.drumEventsInRange, 815)
-    assert.equal(summary.invalidEntries, 0)
-    assert.equal(summary.onsetDeviations, 0)
-    assert.equal(summary.truncated, false)
-    assert.equal(summary.semitoneOverlaps.sustainedPairs, 38)
-    assert.equal(summary.semitoneOverlaps.reportedPairs, 38)
-    assert.equal(summary.byKind['cross-track-semitone-overlap'], 38)
-    assert.equal(issuesOf(result, 'cross-track-semitone-overlap').length, 38)
-    assert.ok(result.issues.every((issue) => issue.evidence.actualIntervalSemitones !== 11 && issue.evidence.actualIntervalSemitones !== 13))
-    const long = issuesOf(result, 'long-note-harmony-change')
-    const at78 = long.find((issue) => issue.startSec === 78 && issue.endSec === 82)
-    assert.ok(at78, '78-82 second held string chord')
-    assert.deepEqual(at78.notes.map((note) => note.pitch), ['D4', 'F#4', 'B4', 'D5'])
-    assert.ok(at78.evidence.changes.some((change) => change.timeSec === 80))
-    assert.ok(at78.evidence.changes[0].beforePitchClasses.includes('F#'))
-    assert.ok(long.some((issue) => issue.startSec === 94 && issue.endSec === 98 && issue.evidence.changes.some((change) => change.timeSec === 96)))
-    const repeated = issuesOf(result, 'repeated-short-tension')
-    assert.ok(repeated.some((issue) => issue.evidence.intervalClasses.includes(6) && issue.evidence.repeatKey.pitchClasses.includes('F#') && issue.evidence.repeatKey.pitchClasses.includes('C')))
-    assert.ok(repeated.some((issue) => issue.evidence.intervalClasses.includes(1)))
-    assert.equal(summary.repeatedShortSeries, 11)
-    assert.equal(summary.repeatedShortOccurrences, 29)
-  })
-
-  step('real Sunset Coastline 0-118 seconds: clips late notes, preserves coverage, no false rhythm flags', () => {
-    assert.ok(sunset)
-    const result = analyze(sunset, { range: { startSec: 0, endSec: 118 } })
-    const summary = result.summary
-    assert.equal(summary.durationSec, 118)
-    assert.equal(summary.rawEntries, 2171)
-    assert.equal(summary.events, 3409)
-    assert.equal(summary.inRangeEvents, 3396)
-    assert.equal(summary.invalidEntries, 0)
-    assert.equal(summary.onsetDeviations, 0)
-    assert.equal(summary.truncated, false)
-    assert.equal(summary.semitoneOverlaps.sustainedPairs, 36)
-    assert.equal(summary.repeatedShortSeries, 11)
-    assert.equal(summary.repeatedShortOccurrences, 29)
-    assert.equal(summary.longNoteCrossingGroups, 3)
-    assert.equal(summary.longNotesCrossing, 12)
-    assert.equal(summary.harmonyChangesCrossed, 4)
-    assert.equal(summary.issueCount, 50)
-    assert.ok(result.issues.every((issue) => issue.startSec >= 0 && issue.startSec < 118 && issue.endSec <= 118))
-    assert.ok(!issuesOf(result, 'cross-track-semitone-overlap').some((issue) => issue.startSec >= 118))
-    assert.ok(issuesOf(result, 'long-note-harmony-change').some((issue) => issue.startSec === 78 && issue.endSec === 82))
-  })
-
-  step('real Sunset Coastline 0-80 seconds: shorter early section and boundary-safe clipping', () => {
-    assert.ok(sunset)
-    const result = analyze(sunset, { range: { startSec: 0, endSec: 80 } })
-    const summary = result.summary
-    assert.equal(summary.durationSec, 80)
-    assert.equal(summary.rawEntries, 2171)
-    assert.equal(summary.events, 3409)
-    assert.equal(summary.inRangeEvents, 1887)
-    assert.equal(summary.melodicEventsInRange, 1412)
-    assert.equal(summary.drumEventsInRange, 475)
-    assert.equal(summary.invalidEntries, 0)
-    assert.equal(summary.onsetDeviations, 0)
-    assert.equal(summary.truncated, false)
-    assert.equal(summary.semitoneOverlaps.sustainedPairs, 15)
-    assert.equal(summary.repeatedShortSeries, 4)
-    assert.equal(summary.repeatedShortOccurrences, 8)
-    assert.equal(summary.longNoteCrossingGroups, 0)
-    assert.equal(summary.issueCount, 19)
-    assert.ok(result.issues.every((issue) => issue.startSec >= 0 && issue.startSec < 80 && issue.endSec <= 80))
-    assert.ok(!issuesOf(result, 'long-note-harmony-change').some((issue) => issue.startSec === 78))
+  for (const [endSec,events,pairs,groups,changes,deviations,total] of [
+    [118,1011,30,63,95,9,130],
+    [80,664,19,47,75,8,81],
+  ]) {
+    step('窗边午后 · first ' + endSec + ' seconds preserve coverage and exclude later notes', () => {
+      const {summary,issues} = analyze(score,{range:{startSec:0,endSec}})
+      assert.equal(summary.durationSec,endSec)
+      assert.equal(summary.rawEntries,1440)
+      assert.equal(summary.inRangeEvents,events)
+      assert.equal(summary.melodicEventsInRange,events)
+      assert.equal(summary.invalidEntries,0)
+      assert.equal(summary.truncated,false)
+      assert.equal(summary.semitoneOverlaps.sustainedPairs,pairs)
+      assert.equal(summary.longNoteCrossingGroups,groups)
+      assert.equal(summary.harmonyChangesCrossed,changes)
+      assert.equal(summary.onsetDeviations,deviations)
+      assert.equal(summary.issueCount,total)
+      assert.ok(issues.every(i => i.startSec >= 0 && i.startSec < endSec && i.endSec <= endSec))
+    })
+  }
+  // Neither 80 nor 118 cuts through a reported crossing in this piece.
+  step('窗边午后 · clip the harp transition at 14 seconds', () => {
+    const result = analyze(score,{range:{startSec:0,endSec:14}})
+    const crossing = issuesOf(result,'long-note-harmony-change')
+    assert.ok(crossing.some(i => i.startSec === 12.5 && i.endSec === 14))
+    assert.ok(result.issues.every(i => i.endSec <= 14))
   })
 }
 

@@ -752,7 +752,9 @@ async function runUpdate(workspaceRoot, args) {
 
   // The save comes first. A rejected write leaves every material on disk, and a
   // saved arrangement no longer points at what is about to go.
-  await saveProject(workspaceRoot, project, { by: 'agent', note: args.note || entries.map(noteFor).join('；') })
+  const description = entries.map(noteFor).join('；')
+  const generated = description.length <= 500 ? description : `批量修改 ${entries.length} 项，含删除素材 ${deletes.length} 项`
+  await saveProject(workspaceRoot, project, { by: 'agent', note: args.note || generated })
 
   const applied = []
   const failed = []

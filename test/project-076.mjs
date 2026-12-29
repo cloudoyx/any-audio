@@ -25,7 +25,14 @@ assert.deepEqual(edited.music.tracks[0].notes,[[4,.75,60],[4.75,.5,62],{ p:61,t:
 assert.equal(edited.item.envelopes.pan.at(-1).timeSec,8)
 assert.throws(() => windows(project,{ operation:'move',section:'桥',toBar:3 }))
 assert.equal(editClip(entry,{ ...args,trackIds:['other'] },time),null)
-console.log('6/8, offset, sustained notes, envelopes and section boundaries passed')
+const fractional = windows({ musicGrid:{ ...DEFAULT_GRID,bpm:72 } },{ operation:'copy',bar:13,bars:2,toBar:21 })
+const flute = { ...entry,item:{ startSec:0,inSec:0,outSec:161.8,
+  envelopes:{ gainDb:[39,62,67,104].map((timeSec,i)=>({timeSec,value:i+1})) } } }
+const copied = editClip(flute,{operation:'copy'},fractional.time)
+const times = copied.item.envelopes.gainDb.map(p => p.timeSec)
+assert.ok(times.includes(73.333333))
+assert.ok(times.every((t,i)=>!i || times[i-1]<t))
+console.log('6/8, offset, 72 BPM copy, sustained notes, envelopes and section boundaries passed')
 
 const root = await mkdtemp(join(tmpdir(),'anyaudio-076-'))
 try {

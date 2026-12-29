@@ -423,6 +423,16 @@ await test('a batch removes no material when one listed delete is still used', a
   assert.equal(existsSync(idleFile), true, 'refused before the first delete ran')
 })
 
+await test('large mix batches keep all edits and a bounded history note', async () => {
+  const { projectId } = await call({ mode:'create', name:'多轨混音记录' })
+  const changes = Array.from({length:48},(_,i) => ({ target:'project',field:'masterFaderDb',value:i-40 }))
+  const result = await call({ mode:'update',projectId,changes })
+  assert.equal(result.applied.length,48)
+  const saved = await readProject(workspaceRoot,projectId)
+  assert.equal(saved.masterFaderDb,7)
+  assert.match(saved.history.at(-1).note,/48/)
+})
+
 await test('a rejected save leaves every material on disk', async () => {
   const made = await call({ mode: 'create', name: '保存失败保护' })
   const batchId = made.projectId

@@ -33,15 +33,21 @@ export function windows(project,args) {
     default: throw new Error('未知小节操作')
   }
   const sec = bar => bar === 0 ? 0 : bar === tail ? tail : atBar(project.musicGrid,{ bar })
-  return { bars, time:bars.map(x => ({ from:sec(x.from),to:sec(x.to),at:sec(x.at),extra:x.extra })) }
+  // Derive both edges from bar coordinates. Adding rounded seconds can put
+  // a copied endpoint one microsecond beyond the start of the next window.
+  return { bars, time:bars.map(x => ({
+    from:sec(x.from),to:sec(x.to),at:sec(x.at),until:sec(x.at+x.to-x.from),extra:x.extra
+  })) }
 }
 
 export function cut(start,end,list) {
   const spans = []
-  for (const { from,to,at,extra } of list) {
+  for (const { from,to,at,until,extra } of list) {
     const left = Math.max(start,from), right = Math.min(end,to)
     if (left >= right) continue
-    spans.push({ left,right,start:seconds(at + left-from),end:seconds(at + right-from),extra })
+    const mappedEnd = right === to && until !== undefined ? until : seconds(at + right-from)
+    const mappedStart = seconds(at + left-from)
+    if (mappedEnd > mappedStart) spans.push({ left,right,start:mappedStart,end:mappedEnd,extra })
   }
   return spans
 }
@@ -93,7 +99,8 @@ function curve(points,spans,origin,offset) {
   const result = new Map()
   for (const s of spans) {
     for (const p of sliceEnvelope(points,s.left-offset,s.right-s.left)) {
-      const t = seconds(s.start-origin+p.timeSec)
+      const atEnd = seconds(p.timeSec) === seconds(s.right-s.left)
+      const t = seconds((atEnd ? s.end : Math.min(s.end,s.start+p.timeSec))-origin)
       result.set(t,{ ...p,timeSec:t })
     }
   }
