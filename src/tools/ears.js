@@ -568,7 +568,7 @@ export const earsToolDefinition = finalizeTool({
           + 'perform checks input against score (a .score.json) with optional scoreTracks. '
           + 'coord compares sources [{path,label}] (2+; input optional) for timing and held clashes; to reuse a separated job\'s stems pass original input, its outDir and separate+coord. Use same outDir + range to query a finished job. '
           + 'history is standalone (tasks:["history"] only): projectId or input (or neither for recent jobs); refresh is ignored for history, and refresh:true on analysis forces recalculation. '
-          + 'Explicit tasks are independent: missing-model tasks go to skipped, others still run. checkup measures levels only and does not replace tempo and harmony, perform or coord checks. Before delivering finished original music or a rearrangement, run music on actual audio for tempo and harmony, perform against score (mix vs whole score, real stems vs own part) and coord between real stems; resolve doubts and re-check (if a model is missing, name the skipped or degraded check and keep the others). Do not blame doubts on overtones without evidence; correct a misattributed analysis or report before re-checking and leave what cannot be verified unresolved. After changes re-run affected checks.',
+          + 'Explicit tasks are independent: missing-model tasks go to skipped, others still run. checkup measures levels only and does not replace tempo and harmony, perform or coord checks. Choose music for tempo and harmony, perform for score comparison and coord for aligned stems. If a model is missing, name the skipped or degraded analysis. Do not blame doubts on overtones without evidence; correct a misattributed analysis or report before re-checking and leave what cannot be verified unresolved. After changes re-run affected checks.',
       },
       score: {
         type: 'string',
@@ -592,12 +592,11 @@ export const earsToolDefinition = finalizeTool({
         type: 'array',
         items: {
           type: 'object',
-          properties: { path: { type: 'string' }, label: { type: 'string' } },
-          required: ['path'],
+          properties: { path: { type: 'string' }, materialId: { type:'string' }, label: { type: 'string' } },
           additionalProperties: false,
         },
         description:
-          'coord only: 2+ {path,label} parts to compare; first is reference unless lead is set, and input is then optional for coord alone. If input is also given, coord compares these sources rather than job stems. Other tasks refuse sources.',
+          'coord only: 2+ {path,label} or {materialId,label} with projectId from project read (raw audio, no clip timing or FX; use aligned stems) parts to compare; first is reference unless lead is set, and input is then optional for coord alone. If input is also given, coord compares these sources rather than job stems. Other tasks refuse sources.',
       },
       lead: {
         type: 'number',
@@ -1071,8 +1070,23 @@ export const earsToolDefinition = finalizeTool({
     if (sortedTasks.includes('perform') && !scorePath) {
       throw new Error('perform（演奏核查）需要 score：传一个 AnyAudio .score.json 的路径（音乐工具返回的 earScore.path，或工程里的 .score.json），并用 input 指定被核查的音频。')
     }
-    const sourceList = Array.isArray(args.sources) && args.sources.length
-      ? args.sources.map((entry, index) => {
+    let sources = args.sources
+    if (Array.isArray(sources) && sources.some(s => s?.materialId)) {
+      if (!explicitProject) throw new Error('按素材比较需要 projectId 和 sources 中的 materialId')
+      const { readMaterialIndex } = await import('../project/store.js')
+      const { projectDir, resolveInside } = await import('../project/paths.js')
+      const pid = explicitProject.projectId
+      const { materials } = await readMaterialIndex(workspaceRoot,pid)
+      sources = sources.map(s => {
+        if (!s?.materialId) return s
+        if (s.path) throw new Error('path 和 materialId 只能选一个')
+        const m = materials.find(m => m.id === s.materialId)
+        if (!m) throw new Error('工程内找不到素材 ' + s.materialId)
+        return { path:resolveInside(projectDir(workspaceRoot,pid),m.file),label:s.label || m.label || m.id }
+      })
+    }
+    const sourceList = Array.isArray(sources) && sources.length
+      ? sources.map((entry, index) => {
         const raw = typeof entry === 'string' ? entry : entry?.path
         if (typeof raw !== 'string' || !raw.trim()) throw new Error(`sources[${index}] 缺少 path`)
         const absolute = isAbsolute(raw) ? raw : resolve(workspaceRoot, raw)

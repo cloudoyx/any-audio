@@ -176,13 +176,18 @@ async function renderMaterials(args, projectId, items, { workspaceRoot, config, 
     const project = await readProject(workspaceRoot, projectId)
     if (trackFamily(project, trackName).length === 0) return
     if (args.replace === true) {
+      if (trackFamily(project,trackName).some(t => t.name !== trackName))
+        throw new Error('另有同名编号轨道，已停止整轨替换。请用 replace_material 指定片段。')
+      const { versions } = await import('../project/versions.js')
+      const { saved } = await versions(workspaceRoot,projectId,{mode:'snapshot',name:'替换音效前'})
+      layoutNotes.push('替换前快照 ' + saved.id)
       const removed = removeTrackFamily(project, trackName)
       await saveProject(workspaceRoot, project, { by: 'agent', note: `替换音效：移除旧轨道 ${removed.join('、')}` })
       layoutNotes.push(`replace: removed the previous ${removed.join('、')} before adding this batch.`)
     } else {
       layoutNotes.push(
         `this project already had ${trackName}; this call APPENDED to it rather than replacing. `
-        + 'If the batch was meant to replace the old one, pass replace:true next time, or remove the old clips with anyaudio_project mode:"update" field:"delete".',
+        + 'To change one sound while keeping clip settings use project replace_material.',
       )
     }
   }
@@ -651,7 +656,7 @@ export const sfxToolDefinition = finalizeTool({
       limit: { type: 'number', description: 'For action:"search": how many names to return, default 30.' },
       remote: { type: 'boolean', description: 'For action:"search": also look online (Freesound CC0) when the local library has no match. On by default; pass false to keep the search local.' },
       type: { type: 'string', description: 'For action:"search": only return sounds of this kind (foley, ambience, dsn).' },
-      replace: { type: 'boolean', description: 'Replace instead of append. When this is a second pass over effects the project already holds (you changed levels or swapped presets and are generating again), pass true: the track family these effects land in is cleared first, so the project keeps one set rather than gaining a second. Without it a re-run appends, which is how "音效 · 动效" and "音效 · 动效 2" end up side by side.' },
+      replace: { type:'boolean', description:'Destructive whole-track replacement after snapshot. Clears all clips and mix on matching tracks; numbered siblings block replacement. Use project replace_material for one effect.' },
     },
     required: [],
   },

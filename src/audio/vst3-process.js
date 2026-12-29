@@ -503,7 +503,14 @@ class Vst3Process {
         const killer = spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], {
           windowsHide: true, stdio: 'ignore',
         })
-        killer.on('error', () => { try { child.kill('SIGKILL') } catch {} })
+        const fallback = () => {
+          if (child.exitCode === null) {
+            child.stdin?.end()
+            try { child.kill('SIGKILL') } catch {}
+          }
+        }
+        killer.on('error',fallback)
+        killer.on('exit',code => { if (code !== 0) fallback() })
         return
       } catch {
         // fall through

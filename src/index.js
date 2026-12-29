@@ -40,7 +40,7 @@ For a new production create an editable project first. Keep every line of one vo
 Use mode:"read" before editing. Change only the range requested. There is no undo for agent edits. Never overwrite or delete a material to fix a mix.
 Change the balance with clip gain, not by rendering the material again. Avoid re-generating a whole score for a level change.
 Use project render for final audio or video, no direct ffmpeg assembly. Do not re-normalise after the first export.
-For original music or a rearrangement, generate and export, then before delivering the finished result to the user, check the actual audio: analyse it for tempo and harmony with anyaudio_ears music, run perform against earScore (a mix against the whole score, each real stem against its own part if stems were kept) and coord between real stems (only when separate stems exist; say so when they do not), resolve doubts and re-check after changes. Do not blame flagged pitches or clashes on overtones without evidence; verify, correct misattributed analysis, and re-check. checkup measures levels only and does not replace those checks. If a model is missing or music is degraded to fixed-window harmony, say which check did not run or lacked beats and keep the others. Follow the anyaudio skill for the full pre-delivery workflow.
+Choose checks for the question: score_coord for notation, music for recorded tempo and harmony, perform for score vs recording, coord for aligned stems, checkup for levels. Report actual evidence and gaps.
 When creating video, plan sound unless silence was requested or finished audio is already supplied. Preserve the source video.`
 
 /**

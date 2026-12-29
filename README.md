@@ -85,6 +85,8 @@ Every instrument track can also be exported as a MIDI file, one per track, ready
 
 Ask the agent for a score summary, to shorten a bridge or to repeat a chorus without drums. Bar edits use the saved grid and available scores. Unscored audio stays in place unless explicitly included. Video stays fixed. Optional section labels and creative notes travel with the project.
 
+Ask the agent to revise single pitches, velocities or sung lyrics, or swap one clip's material while keeping its placement and mix. Note revisions require a linked score and its renderer. Whole-track replacement saves a snapshot first.
+
 Save pending changes and open **Versions** in the editor to name a snapshot, compare it with the current project or another snapshot, or restore it. Restore first saves your current work. Versions retain the actual audio and scores and share identical files. Back up the entire project folder.
 
 ## Install

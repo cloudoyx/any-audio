@@ -107,6 +107,28 @@ export function compare(a,b) {
     for (const [key,title] of Object.entries(fields)) {
       if (same(x[key],y[key])) continue
       const values = [x[key],y[key]]
+      if (key === 'fx' || key === 'masterFx' || key === 'envelopes') {
+        const details = []
+        let count = 0
+        function explain(path,l,r) {
+          if (same(l,r)) return
+          if (l && r && typeof l === 'object' && typeof r === 'object') {
+            for (const k of new Set([...Object.keys(l),...Object.keys(r)])) {
+              const suffix = Array.isArray(l) ? '#' + (Number(k)+1) + (r[k]?.type || l[k]?.type || '') : '.' + k
+              explain(path+suffix,l[k],r[k])
+            }
+          } else {
+            count++
+            const show = v => typeof v === 'object' && v ? v.type || (Array.isArray(v) ? v.length+'点' : JSON.stringify(v).slice(0,70)) : v ?? '无'
+            if (details.length < 5) details.push(path+' '+show(l)+' → '+show(r))
+          }
+        }
+        explain('',values[0] ?? (key === 'envelopes' ? {} : []),values[1] ?? (key === 'envelopes' ? {} : []))
+        if (count) {
+          changes.push(label+' · '+title+' '+details.join('，')+(count>5 ? '（共'+count+'项）' : ''))
+          continue
+        }
+      }
       const display = v => {
         if (key === 'fx' || key === 'masterFx') return v?.map(f => f.type).join(' / ') || '无'
         if (key === 'envelopes') return Object.entries(v ?? {}).map(([k,p]) => (k === 'pan' ? '声像' : '音量') + p.length + '点').join(' ') || '无'
@@ -159,7 +181,7 @@ export function compare(a,b) {
       } else if (score(a,p) !== score(b,q)) changes.push(label + ' 谱面变化')
     })
   })
-  return { count: changes.length, changes: changes.slice(0,100) }
+  return { count: changes.length, changes: changes.slice(0,100), ...(changes.length > 100 ? { truncated:true } : {}) }
 }
 export function versions(root, id, args) {
   return exclusive(root, id, async dir => {

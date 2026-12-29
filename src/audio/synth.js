@@ -102,6 +102,9 @@ export async function renderCompiled(compiled, options) {
   const synth = new SpessaSynthProcessor(sampleRate, { eventsEnabled: false, voiceCap: 512 })
   for (const entry of bankList) synth.soundBankManager.addSoundBank(entry.bank, entry.id ?? 'main', entry.offset ?? 0)
   await synth.processorInitialized
+  for (const track of tracks) {
+    if (track.drums && track.channel !== 9) synth.midiChannels[track.channel].setDrums(true)
+  }
   synth.setSystemParameter('reverbGain', compiled.effects.reverb)
   synth.setSystemParameter('chorusGain', compiled.effects.chorus)
   synth.setSystemParameter('delayGain', compiled.effects.delay)

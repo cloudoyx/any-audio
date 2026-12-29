@@ -175,6 +175,14 @@ try {
       sources: [{ path: pianoPath, label: '钢琴原声' }, { path: guitarPath, label: '吉他伴奏' }],
     }, exec)
     assert.equal(c1.projectId, p.id)
+    const byId = await earsToolDefinition.execute({
+      tasks:['coord'],projectId:p.id,sources:[{materialId:'mat_piano'},{materialId:'mat_guitar'}],
+    },exec)
+    assert.equal(byId.projectId,p.id)
+    assert.ok(byId.coord)
+    await assert.rejects(earsToolDefinition.execute({
+      tasks:['coord'],projectId:p.id,sources:[{materialId:'missing'},{materialId:'mat_guitar'}],
+    },exec),/找不到素材/)
     assert.match(c1.outDir.replace(/\\/g, '/'), /\.anyaudio\/ears\/projects\/同工程协调-[0-9a-f]+\/coord\//, `same-project sources coord belongs to project: ${c1.outDir}`)
     const h = await earsToolDefinition.execute({ tasks: ['history'], projectId: p.id }, exec)
     assert.ok(h.entries.some((e) => e.outDir === c1.outDir), 'coord found in project history')

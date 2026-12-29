@@ -3,7 +3,7 @@
  *
  * Modes:
  *   create        make a project skeleton in this workspace, return its id
- *   add_material  move a generated file into the project, register it, and place
+ *   add_material  copy a generated file into the project, register it, and place
  *                 it on a track (creating the track when needed)
  *   read          the whole project as JSON, so the Agent can see the arrangement
  *   update        change fields on tracks and clips by stable id
@@ -34,7 +34,7 @@ import { versions } from '../project/versions.js'
 import { composition } from '../project/composition.js'
 import { editArrangement } from '../project/edit-arrangement.js'
 const VERSION_MODES = ['snapshot', 'snapshots', 'compare_versions', 'restore_snapshot']
-const MUSIC_MODES = ['summary','structure','edit_bars']
+const MUSIC_MODES = ['summary','structure','edit_bars','edit_notes','replace_material']
 const MODES = ['create', 'add_material', 'read', 'update', 'render', ...VERSION_MODES, ...MUSIC_MODES]
 
 /**
@@ -831,7 +831,7 @@ async function runRender(workspaceRoot, args, exec) {
 export const projectToolDefinition = finalizeTool({
   name: 'anyaudio_project',
   description:
-    'For existing scores use summary (compact or detail), structure (optional intent and section labels), edit_bars (cross-track edits with automatic performance). For any project use snapshot, snapshots, compare_versions and restore_snapshot. ' +
+    'For existing scores use summary (compact or detail), structure (optional intent and section labels), edit_bars (cross-track edits with automatic performance), edit_notes (read or revise source notes of one clip by clipId), replace_material (swap one clip to another material while keeping mix). For any project use snapshot, snapshots, compare_versions and restore_snapshot. ' +
     'Manage a multitrack project. "create" returns projectId. "add_material" imports an external file and places its clip. Generated clips already in the project need no second import. "read" returns the arrangement, material levels, clip envelopes and stable identifiers; pass mixDetail:true for every clip\'s mix settings as the renderer hears them plus the bus and each track\'s audible state. "update" edits by identifier. Tracks group clips, while gain, pan, fades, envelopes and effects belong to clips. Clip envelopes have the optional shape {gainDb:[{timeSec,value}],pan:[{timeSec,value}]}: timeSec is seconds measured from the start of the clip on the timeline (0 to outSec-inSec, strictly increasing); gainDb value is dB relative to static gainDb (-60..24), pan value is relative to static pan (-2..2, final pan clamped to [-1,1]); linear interpolation, endpoint hold outside the points, an empty or omitted array has no effect. Set both at once with field:"envelopes" (value null clears all) or one channel with field:"envelopeGainDb"/"envelopePan" (value [] or null clears only that channel). Changing inSec/outSec re-cuts the curves against the final window of that batch (interpolated at both cut edges, endpoint-held outside), no matter in which order the changes are listed — moving both ends in one update is safe, and an explicit envelope set in the same update replaces that channel (validated against the final window) instead of being trimmed. "render" exports WAV or MP3, or MP4 when video is attached. ' +
     'Effect chains: "fx" on a clip or "masterFx" on the project is an ordered array of at most ' + MAX_FX_PER_CHAIN + ' effects. The array order is the processing order (each effect hears the output of the one before it), and setting the field replaces the whole chain rather than appending ([] or null clears it). Every field below is optional and takes the default shown unless marked required; a value outside its range is rejected, never clamped. ' +
     'eq: bands 1–' + MAX_EQ_BANDS + ' applied in series, 0 dB bands skipped; each {type peaking|lowshelf|highshelf (default peaking), freqHz 20–20000 Hz (default 1000), gainDb -24–24 dB (default 0), q 0.1–18 (default 1)}. ' +
@@ -862,7 +862,13 @@ export const projectToolDefinition = finalizeTool({
       times:{ type:'integer',description:'Additional repeats, default 1, max 100.' },
       scope:{ type:'string',enum:['selected','all'],description:'Defaults to selected for trackIds/partNames, otherwise all. all shifts whole score and section labels. Use excludeTracks to leave inserted repeats empty on omitted parts.' },
       audioTracks:{ type:'array',items:{type:'string'},description:'Explicitly apply timeline cuts to unscored audio on these track IDs. Default keeps unscored audio fixed. Video always fixed.' },
-      previewOnly:{ type:'boolean',description:'edit_bars: show affected tracks without saving or performing.' },
+      clipId:{ type:'string',description:'edit_notes or replace_material: one existing clip ID from read.' },
+      materialId:{ type:'string',description:'replace_material: new material from this project. Keeps clip mix, position and trim unless inSec/outSec supplied. Original stays available.' },
+      expectedMaterialId:{ type:'string',description:'edit_notes: previousMaterial from the read-only query, required to apply edits.' },
+      partIndex:{ type:'integer',description:'edit_notes: original partIndex returned by query. Defaults to first available part.' },
+      noteEdits:{ type:'array',description:'edit_notes: omit for paged source notes (offset/limit). Supply edits by original index to reperform this clip. MIDI pitch 0–127 for single notes, velocity 1–127 for instruments, lyric for singing. Times in source seconds plus projectOffsetSec.',
+        items:{ type:'object',required:['index'],additionalProperties:false,properties:{ index:{type:'integer'},pitch:{type:'integer'},velocity:{type:'integer'},lyric:{type:'string'} } } },
+      previewOnly:{ type:'boolean',description:'edit_bars/edit_notes/replace_material: plan without saving or performing.' },
       trackIds:{ type:'array',items:{ type:'string' }, description:'Limit to project track IDs.' },
       partNames:{ type:'array',items:{ type:'string' },description:'Limit to original score part names from summary.' },
       excludeTracks:{ type:'array',items:{ type:'string' },description:'Project track IDs to omit.' },
@@ -878,7 +884,7 @@ export const projectToolDefinition = finalizeTool({
       name: { type: 'string', description: 'Project name for create or version name for snapshot.' },
       sampleRate: { type: 'number', description: 'create: internal sample rate, default 48000.' },
       note: { type: 'string', description: 'A short human sentence recorded in the project history.' },
-      sourcePath: { type: 'string', description: 'add_material: the file to move into the project, relative to the workspace or absolute.' },
+      sourcePath: { type: 'string', description: 'add_material: file to COPY into the project (original stays in place), relative to the workspace or absolute.' },
       kind: {
         type: 'string',
         enum: MATERIAL_KINDS,
@@ -972,7 +978,7 @@ export const projectToolDefinition = finalizeTool({
           `Rendered ${Number(value.durationSec).toFixed(2)}s of ${value.trackCount} tracks (${value.clipCount} clips) → ${value.relative || value.file}`,
           `peak ${Number(value.peakDb).toFixed(1)} dBFS, RMS ${Number(value.rmsDb).toFixed(1)} dBFS`,
           value.clipping ? `⚠ ${value.warning}` : null,
-          'The clip bay shows this project as it is on disk. For original music or a rearrangement, an export is not the end of the check: before delivering the finished file, run the check sequence in the anyaudio skill on the actual audio (anyaudio_ears music for tempo and harmony, perform against earScore, coord between real stems only), resolve doubts and re-check; checkup alone does not replace these checks. If a model is missing or music is degraded, say which check did not run and keep the others. For a tight deadline, reuse existing rendered clips for unchanged sections where their position or level can serve the existing plan (move, trim, gain, pan or fades without re-rendering); write new material only where another simultaneous or separate sounding occurrence or a changed phrase needs it. Follow the requested duration, tempo and ending, and do not replace checks or sounding audio with silence, placeholders or a shortened piece. To reuse an unchanged rendered part, move, trim or adjust its existing clip in the project rather than rendering the same score again; copy only for a genuine new occurrence in another place.',
+          'The clip bay shows saved edits. Use edit_notes for local changes, replace_material to keep clip mixing, or edit_bars for scored sections. Select checks suited to the change.',
         ].filter(Boolean).join('\n')
       }
       if (value.mode === 'create') {
@@ -1007,7 +1013,7 @@ export const projectToolDefinition = finalizeTool({
         // MP4 looked like a separate ffmpeg run, so an agent took that route and
         // left the project describing an arrangement nobody could watch (I-05).
         const pictureNote = value.video?.path
-          ? `The project now has a picture (${value.tracks.length} tracks, ${Number(value.durationSec).toFixed(2)}s). For original music or a rearrangement, before anyaudio_project mode:"render" format:"mp4", run anyaudio_ears music on the actual audio for tempo and harmony, perform against the score, and coord between stems; resolve doubts and re-check. checkup measures levels only and does not replace these checks; if a model is missing, name the skipped check and keep the others.`
+          ? `The project now has a picture (${value.tracks.length} tracks, ${Number(value.durationSec).toFixed(2)}s). Check sync when exporting video.`
           : null
         if (value.silent) {
           return [
@@ -1120,7 +1126,7 @@ export const projectToolDefinition = finalizeTool({
     const mode = args?.mode
     if (!MODES.includes(mode)) throw new Error(`unknown mode "${mode}"; use one of ${MODES.join(', ')}`)
     const workspaceRoot = await requireWorkspace(exec)
-    if (mode === 'edit_bars') return { ok:true,mode,...await editArrangement(workspaceRoot,args.projectId,args,exec) }
+    if (['edit_bars','edit_notes','replace_material'].includes(mode)) return { ok:true,mode,...await editArrangement(workspaceRoot,args.projectId,args,exec) }
     if (MUSIC_MODES.includes(mode)) return { ok:true, mode, ...await composition(workspaceRoot,args.projectId,args) }
     if (VERSION_MODES.includes(mode)) return { ok: true, mode, ...await versions(workspaceRoot,args.projectId,args) }
     switch (mode) {

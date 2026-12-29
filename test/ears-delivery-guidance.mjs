@@ -29,24 +29,21 @@ await check('the skill and both host packages carry the same post-render ear che
     assert.match(text, /tempo and harmony|速度与和声/)
     assert.match(text, /perform/)
     assert.match(text, /coord/)
-    assert.match(text, /checkup[^.]{0,130}(does not replace|never replaces|不能替代|不替代)/i)
-    assert.match(text, /if a model is missing|模型缺失|某个模型缺失|missing one is named/i)
+    assert.match(text, /checkup/)
   }
   assert.match(toolTexts[1], /earCalls with ready-to-use perform\/coord arguments/)
   assert.match(music.musicToolDefinition.output.schema.properties.earCalls.description, /An empty coord array means no part-to-part coordination check/)
-  assert.match(music.musicToolDefinition.description, /when no coord call is returned, say there are no separate stems to compare/)
   assert.match(toolTexts[0], /fixed-window/)
-  assert.match(guide, /原创与重编曲的导出前流程/)
-  assert.match(guide, /它不能替代这些检查，也不能作为原创或重编曲导出前的唯一检查/)
+  assert.match(guide, /根据任务选检查，没有固定顺序/)
+  assert.match(guide, /它不能替代这些检查/)
   assert.match(guide, /固定时间窗/)
-  assert.match(guide, /修正后重跑受影响的项目/)
+  assert.match(guide, /模型缺失或结果降级/)
   assert.match(guide, /原创曲、配乐、游戏循环 \|.*再按实际音频核查/)
   for (const host of ['codex', 'workbuddy']) {
     const template = await readFile(join(root, host, 'plugin', 'skills', 'anyaudio', 'SKILL.md'), 'utf8')
     assert.match(template, /音乐分析 `music`、谱面演奏核查 `perform`、声部协调 `coord`/)
-    assert.match(template, /普通原创或重编曲在交付最终成品前/)
-    assert.match(template, /只有存在两条以上真实分轨时才用 `coord`/)
-    assert.match(template, /`checkup` 只量电平，不能替代这些检查/)
+    assert.match(template, /按目标选择 music、perform.*coord 或 checkup/)
+    assert.match(template, /无固定检查顺序/)
     const packer = await readFile(join(root, host, 'scripts', 'build-package.mjs'), 'utf8')
     assert.match(packer, /hostGuide\.trimEnd\(\) \+ '\\n\\n' \+ productionGuide/)
     assert.match(packer, /skill sync failed: packed guide differs from src\/skills\/anyaudio\.md/)
@@ -98,7 +95,7 @@ await check('a real non-stem render says when no coord call exists instead of fa
     const text = music.musicToolDefinition.output.render({}, rendered).map((block) => block.text).join('\n')
     assert.match(text, /no call was prepared/)
     assert.match(text, /single mix cannot be checked as separate parts/)
-    assert.match(text, /not yet the final deliverable/i)
+    assert.match(text, /Choose checks for the task/)
     assert.doesNotMatch(text, /coord call ready/)
     assert.doesNotMatch(text, /then render the project for the finished file/i)
   } finally {
@@ -112,11 +109,9 @@ await check('project export and narration prompts keep the final-delivery checks
   const projectSource = await readFile(join(root, 'src', 'tools', 'project.js'), 'utf8')
   const ttsSource = await readFile(join(root, 'src', 'tools', 'tts.js'), 'utf8')
   assert.doesNotMatch(projectSource, /no further step is needed/)
-  assert.match(projectSource, /an export is not the end of the check/)
-  assert.match(projectSource, /checkup alone does not replace these checks/)
-  assert.match(ttsSource, /Before delivering finished original music or a rearrangement/)
-  assert.match(ttsSource, /resolve doubts and re-check after changes/)
-  assert.match(ttsSource, /checkup measures levels only and does not replace these checks/)
+  assert.match(projectSource, /Select checks suited to the change/)
+  assert.doesNotMatch(ttsSource, /Before delivering finished original music/)
+  assert.match(ttsSource, /Check timing and speech/)
   assert.ok(existsSync(join(root, 'src', 'audio', 'ears-music.js')))
   assert.ok(projectToolDefinition.description.length > 0)
 })
@@ -127,25 +122,19 @@ await check('timed arrangement guidance names real shorthand and preserves inten
   const project = await readFile(join(root, 'src', 'tools', 'project.js'), 'utf8')
   for (const host of ['codex', 'workbuddy']) {
     const skill = await readFile(join(root, host, 'plugin', 'skills', 'anyaudio', 'SKILL.md'), 'utf8')
-    assert.match(skill, /限时编配可用简洁的分解或和弦/)
-    assert.match(skill, /别把表情曲线当省事件的手段/)
-    assert.match(skill, /保留约定的时长、速度、结尾与检查/)
+    assert.match(skill, /按任务检查环境/)
+    assert.match(skill, /edit_notes.*replace_material/)
+    assert.match(skill, /无固定检查顺序/)
     assert.doesNotMatch(skill, /\bperfom\b/)
     assert.match(skill, /`perform`/)
   }
-  assert.match(guide, /长音只写一次/)
+  assert.match(guide, /延音用时值/)
   assert.match(guide, /50 毫秒展开/)
-  assert.match(guide, /不把每个音填成重复事件/)
-  assert.match(guide, /只能.*|不能.*复制/)
-  assert.match(guide, /不支持和弦名、自动分解（琶音）或重复指令/)
-  assert.match(guide, /不静音凑长、不截短作品，也不省略交付前的音乐分析、演奏核查与声部协调/)
-  assert.match(guide, /先核实再判断/)
+  assert.match(guide, /不支持通用和弦名自动编配/)
+  assert.match(guide, /尊重约定的时长、速度与结尾/)
   assert.match(music, /There are no chord-name, automatic arpeggio or repeat directives/)
   assert.match(music, /one control change per 50 ms/)
-  assert.match(music, /not hundreds of repeated notes/)
-  assert.match(music, /Follow the requested duration, tempo and start\/ending/)
-  assert.match(project, /clip edits can move, trim, or adjust gain\/pan\/fades|move, trim, gain, pan or fades without re-rendering/)
-  assert.match(project, /do not replace checks or sounding audio with silence, placeholders or a shortened piece/)
+  assert.match(project, /replace_material to keep clip mixing/)
 })
 
 await check('re-arrangement guidance aligns reference and new audio, guards confidence and gives the melody room', async () => {
@@ -202,25 +191,10 @@ await check('re-arrangement guidance aligns reference and new audio, guards conf
   assert.match(section, /仍无法确认的保留为待确认/)
   assert.match(section, /不把自查责任交给用户/)
 
-  assert.ok(guide.includes('重编曲还须在修改前后完成第 4 章的参考与新版对照'))
+  assert.match(guide, /以下重编曲示例按目标选用/)
   assert.match(guide, /重编曲按第 4 章对照参考与新版的低音变化、换和弦、局部强拍和段落能量/)
 
-  const hostTails = []
-  for (const host of ['codex', 'workbuddy']) {
-    const template = await readFile(join(root, host, 'plugin', 'skills', 'anyaudio', 'SKILL.md'), 'utf8')
-    const tailStart = template.indexOf('重编曲还要把参考伴奏和新版实际音频')
-    assert.ok(tailStart >= 0, `${host} template must carry the re-arrangement workflow`)
-    const tail = template.slice(tailStart).split(/\r?\n/, 1)[0]
-    hostTails.push(tail)
-    assert.match(tail, /按对应乐句或小节分别跑 `music`/)
-    assert.match(tail, /对照低音移动、换和弦、局部强拍与段落能量/)
-    assert.match(tail, /不用 `coord` 互比/)
-    assert.match(tail, /低置信不照搬复杂和弦，也不因全曲速度相近就断言合拍/)
-    assert.match(tail, /给旋律空间，伴奏过密先减层、留空、延音或让出旋律音区/)
-    assert.match(tail, /异常回查证据、按需修正并重跑受影响检查/)
-  }
-  assert.equal(hostTails[0], hostTails[1], 'both host summaries must say the same thing')
-  for (const text of [guide, ...hostTails]) {
+  for (const text of [guide]) {
     assert.doesNotMatch(text, /青花瓷|prj_yuvbgebz|46\.6|64\.4/, 'recipe must be generic, not tied to one song, project or timestamp')
   }
 
@@ -286,7 +260,7 @@ await check('range guidance is bar-aligned and timed creation puts editable arra
     /参考人声只用来对齐进唱、句界或目标落点.*不必全文听写或取谱/s,
     /限时创作优先目标区间与必须交付的乐句/,
     /不先扫全曲、无关开头或尾段/,
-    /先完成目标范围的可编辑编配.*再对它们做 `music`、`perform`、`coord` 核查和回改/s,
+    /根据任务选检查，没有固定顺序/,
     /参考人声仅用于对齐进唱、句界或落点时不必全文听写取谱/,
     /不用分析代替编配，也不把没核查的初稿说成成品/,
     /保留已完成的可编辑编配，并如实说明已核查和待核查范围，不能伪造检查结论/,
@@ -320,7 +294,7 @@ await check('score coordination guidance separates fact from judgement and cover
   const guide = await readFile(join(root, 'src', 'skills', 'anyaudio.md'), 'utf8')
   const start = guide.indexOf('### 核对谱面关系、实际演奏与声部分轨')
   assert.ok(start >= 0, 'the shared guide needs a section for score, performance and audio coordination')
-  const end = guide.indexOf('原创与重编曲的导出前流程', start)
+  const end = guide.indexOf('根据任务选检查', start)
   const section = guide.slice(start, end)
 
   assert.match(section, /`score_coord`/)
@@ -339,7 +313,7 @@ await check('score coordination guidance separates fact from judgement and cover
   assert.match(section, /工具只列事实，是否属于编配意图、要不要改由你判断/)
   assert.match(section, /不是好坏的判决，也不代表已经听过声音/)
 
-  assert.match(section, /原创或编曲的多轨有谱时，必须直接复用已保存工程/)
+  assert.match(section, /原创或编曲的多轨有谱时，优先直接复用已保存工程/)
   assert.match(section, /先传 `project`，由 `score_coord` 读取工程已有的配乐谱快照/)
   assert.match(section, /不重复录入整份大谱/)
   assert.match(section, /工程不可用或没有对应快照时.*`scoreData`.*`score`/)
@@ -378,24 +352,10 @@ await check('score coordination guidance separates fact from judgement and cover
     const template = await readFile(join(root, host, 'plugin', 'skills', 'anyaudio', 'SKILL.md'), 'utf8')
     const toolLine = template.split(/\r?\n/).find((line) => line.startsWith('- 听：'))
     assert.match(toolLine, /谱面协调核查 `score_coord`/)
-    const rule = template.split(/\r?\n/).find((line) => line.startsWith('8. 普通原创或重编曲'))
-    assert.ok(rule, `${host} guide is missing the pre-delivery rule`)
-    const scorePart = rule.slice(rule.indexOf('原创多轨有谱时'))
-    for (const pattern of [
-      /先用 `anyaudio_ears` 的 `score_coord` 看谱内跨轨关系，不重复录入大谱/,
-      /`score_coord` 只作单项任务，传 `tasks:\["score_coord"\]`，只读谱，无需音频、耳朵运行环境或模型/,
-      /也不改变原有 `score` 取谱、`perform`、`coord`/,
-      /从 `score`（谱面路径）、`scoreData`（已有原谱对象）、`project`（已保存工程 id）只选一种/,
-      /可用 `scoreTracks` 和秒区间 `range` 聚焦/,
-      /`scoreCoord` 只列事实和范围，由你结合编配意图判断/,
-      /整条声部固定的八度叠奏或整体移八度，与个别音的局部偏差分开判断/,
-      /谱面协调、`perform` 演奏一致性与真实分轨的 `coord` 各查一层，事实不能互相冒充/,
-      /`score_coord` 的首次执行与改谱复查按第 7 步必须做，其余音频检查才按需选择，不要求每件作品机械全跑/,
-      /改谱后重跑受影响的 `score_coord`，重新渲染后才重跑 `perform`、`coord` 并对照旧问题/,
-      /未验证的八度、无法判断或未覆盖的声部与区间照实保留/,
-    ]) assert.match(scorePart, pattern, `${host} summary misses ${pattern}`)
-    assert.doesNotMatch(scorePart, /日落海岸线|霓虹湾畔|落日公路|青花瓷|Ample Bass|Gmaj9|prj_[a-z0-9]+/, `${host} summary must stay generic`)
-    hostParts.push(scorePart)
+    const rule = template.split(/\r?\n/).find(line => line.startsWith('7. 多轨有谱'))
+    assert.match(rule, /单独调用 score_coord/)
+    assert.match(rule, /无固定检查顺序/)
+    hostParts.push(rule)
     const effective = template.trimEnd() + '\n\n' + guide
     assert.ok(effective.includes(section), `${host} packaged instructions must carry the shared score coordination rules`)
   }
@@ -413,7 +373,7 @@ await check('multi-track guidance reuses saved project scores, groups roles and 
   }
   const score = paragraph('谱面内部的协调检查用 `score_coord`')
   for (const pattern of [
-    /多轨有谱时，必须直接复用已保存工程/,
+    /多轨有谱时，优先直接复用已保存工程/,
     /先传 `project`，由 `score_coord` 读取工程已有的配乐谱快照/,
     /应用轨道与片段的静音、独奏、片段起点和入出点裁剪/,
     /不另建、不另存、不重抄、不重复录入整份大谱/,
@@ -499,141 +459,21 @@ await check('check guidance covers omissions, repeated short friction, uncertain
   }
 })
 
-await check('host summaries carry the compact grouping and pre-delivery review without song recipes', async () => {
-  const guide = await readFile(join(root, 'src', 'skills', 'anyaudio.md'), 'utf8')
-  const finalStart = guide.indexOf('交付前再简短审视整体：')
-  assert.ok(finalStart >= 0, 'the shared guide needs a brief final arrangement review')
-  const finalReview = guide.slice(finalStart).split(/\r?\n/, 1)[0]
-  for (const pattern of [
-    /主次是否清楚/,
-    /有无足够留白与换气/,
-    /段落变化是否符合目标/,
-    /原创是否形成可辨识的特点、重编或改编是否保留应保留的原曲特点/,
-    /哪些伴奏层、重复起音或装饰可以作减法而不伤目标/,
-    /这些是编配与听感判断，零告警不能替代/,
-    /回到对应位置调整并复查受影响项，不把简要审视当作重写整曲的理由/,
-  ]) assert.match(finalReview, pattern)
-
-  const summaries = []
-  for (const host of ['codex', 'workbuddy']) {
-    const template = await readFile(join(root, host, 'plugin', 'skills', 'anyaudio', 'SKILL.md'), 'utf8')
-    const rule = template.split(/\r?\n/).find((line) => line.startsWith('8. 普通原创或重编曲'))
-    assert.ok(rule, `${host} guide is missing the pre-delivery rule`)
-    const summary = rule.slice(rule.indexOf('原创多轨有谱时'))
-    for (const pattern of [
-      /多轨有谱必须用已保存工程的 `project` 跑 `score_coord`，不重抄另建/,
-      /按伴奏内部、主奏与和声、纯器乐间奏、人声分组聚焦，避免逐对穷举或全排列/,
-      /查 `coverage` 的已覆盖、遗漏与截断（含未映射项）/,
-      /反复短摩擦不是整段长冲突/,
-      /低把握调性只作候选，谱面线索不等于实奏/,
-      /`coord` 多于两条时只核参照声部与其余各轨，伴奏内部等其他组合另按需设 `lead`/,
-      /只按证据修正受影响处并复查，不把局部问题扩大为整轨、全曲或转调结论，未复查不说已改善/,
-      /交付前简短审视主次、留白、段落变化、原曲特点与减法/,
-    ]) assert.match(summary, pattern, `${host} summary misses ${pattern}`)
-    assert.doesNotMatch(summary, /青花瓷|日落海岸线|霓虹湾畔|落日公路|Ample Bass|Gmaj9|prj_[a-z0-9]+/, `${host} summary must stay generic`)
-    summaries.push(summary)
+await check('host entry points and tools allow goal-specific checks without losing score or audio provenance', async () => {
+  const guide = await readFile(join(root,'src','skills','anyaudio.md'),'utf8')
+  for (const host of ['codex','workbuddy']) {
+    const template = await readFile(join(root,host,'plugin','skills','anyaudio','SKILL.md'),'utf8')
+    const full = template + guide
+    assert.doesNotMatch(full, /任何音频检查之前|第一步永远是看环境|首次执行与改谱复查是必须项/)
+    assert.match(template, /比较历史.*可直接操作/)
+    assert.match(full, /score_coord.*只作为单独任务调用/)
+    assert.match(full, /edit_notes.*expectedMaterialId/s)
+    assert.match(full, /replace_material.*混音/)
+    assert.match(full, /coord.*materialId.*不含剪辑/)
+    assert.match(full, /不要求每件作品机械跑完所有项目/)
+    assert.match(full, /不把一组的结果扩展到其他组/)
+    assert.match(full, /证实的问题才说已修正/)
   }
-  assert.equal(summaries[0], summaries[1], 'Codex and WorkBuddy must carry identical grouping and delivery summaries')
-})
-
-await check('creation guidance requires a real standalone project score_coord after first scoring and before audio checks', async () => {
-  const guide = await readFile(join(root, 'src', 'skills', 'anyaudio.md'), 'utf8')
-  const chapterStart = guide.indexOf('## 4　音乐创作与编曲')
-  assert.ok(chapterStart >= 0, 'the shared guide needs the music creation chapter')
-  const planningStart = guide.indexOf('### 先画出听觉上的段落', chapterStart)
-  assert.ok(planningStart > chapterStart, 'the mandatory scoring gate must come before creative planning')
-  const early = guide.slice(chapterStart, planningStart)
-  for (const pattern of [
-    /多轨有谱先过谱面关/,
-    /编配有两条以上可核对谱面声部时，首次完成编配后、任何音频检查之前/,
-    /必须实际单独调用一次 `anyaudio_ears\(\{"tasks":\["score_coord"\],"project":"prj_xxx"\}\)`/,
-    /工程 id 换成实际值/,
-    /不能用还没跑的 `music`、`perform`、`coord` 或体检代替/,
-    /也不能只计划或口头声明/,
-    /先保存工程；只改音量未动音符不重复/,
-    /改音符、时值、音高或声部后保存并复查受影响的 `score_coord`/,
-    /不足两条、没有可用谱面快照或工具不可用时，交代未执行的原因和已查范围/,
-  ]) assert.match(early, pattern)
-
-  const flow = guide.split(/\r?\n/).find((line) => line.startsWith('原创与重编曲的导出前流程：'))
-  assert.ok(flow, 'the shared guide needs the pre-export flow')
-  for (const pattern of [
-    /编配完成后先保存工程；有两条以上可核对谱面声部时，必须在任何音频检查之前实际单独调用一次 `anyaudio_ears\(\{"tasks":\["score_coord"\],"project":"prj_xxx"\}\)`/,
-    /按谱面事实核实和处理疑点，不能以 `music`、`perform`、`coord`、体检或听感满意代替/,
-    /改音符后保存并复查受影响的 `score_coord`，仅调音量未改音符时不重复/,
-    /重新渲染后再跑受影响的 `perform`、`music` 与 `coord`/,
-    /无两条可核对谱面声部、无可用谱面快照或工具不可用时，交代未执行原因、实际已查范围及仍适用的检查/,
-  ]) assert.match(flow, pattern)
-  const multiTrack = guide.split(/\r?\n/).find((line) => line.startsWith('乐器谱交给 `anyaudio_music`'))
-  assert.ok(multiTrack, 'the shared guide needs the multi-track generation step')
-  for (const pattern of [
-    /原创、配乐或重编曲的多轨生成后，先保存工程并核对可用的配乐谱面声部/,
-    /有两条以上时，即使听感上已满意，也必须在首次完成编配后的任何音频检查之前，实际单独调用 `anyaudio_ears\(\{"tasks":\["score_coord"\],"project":"prj_xxx"\}\)`/,
-    /不能跳过或并入其他检查/,
-    /按谱面线索改音符后复查，只改音量未动音符不重复/,
-    /不足两条或读不到谱面时交代范围/,
-    /再按下面导出前流程核查实际音频/,
-  ]) assert.match(multiTrack, pattern)
-  assert.ok(multiTrack.indexOf('anyaudio_ears({"tasks":["score_coord"]') < multiTrack.indexOf('核查实际音频'))
-
-  const timed = guide.split(/\r?\n/).find((line) => line.startsWith('**限时编配：'))
-  assert.ok(timed, 'the shared guide needs the time-boxed arrangement rule')
-  assert.match(timed, /有两条以上可核对谱面声部时，先保存工程并实际单独跑一次 `anyaudio_ears\(\{"tasks":\["score_coord"\],"project":"prj_xxx"\}\)`/)
-  assert.match(timed, /再对它们做 `music`、`perform`、`coord` 核查和回改，改音符后复查 `score_coord`，只改音量未动音符不重复/)
-  assert.ok(timed.indexOf('score_coord') < timed.indexOf('再对它们做 `music`'), 'timed checks must run project score_coord before the audio checks on the same arrangement')
-
-  assert.match(guide, /其余音频检查按目标与风险选择，不要求每件作品机械跑完所有项目/)
-  assert.match(guide, /`score_coord` 的首次执行与改谱复查是必须项，不能以“按需”或“听感已满意”跳过/)
-  assert.doesNotMatch(guide, /。检查按目标与风险选择，不要求每件作品/)
-  assert.doesNotMatch(guide, /多轨有谱时，优先复用已保存工程/)
-  assert.doesNotMatch(guide, /原创多轨已有完整谱面或工程时/)
-
-  for (const text of [early, flow, multiTrack, timed]) {
-    const withoutPlaceholder = text.replaceAll('prj_xxx', '')
-    assert.doesNotMatch(withoutPlaceholder, /青花瓷|日落海岸线|霓虹湾畔|落日公路|Ample Bass|Gmaj9|prj_[a-z0-9]+/, 'mandatory scoring guidance must stay generic')
-  }
-})
-
-await check('both host opening orders make the standalone project score_coord a mandatory pre-audio gate', async () => {
-  const rulesByHost = []
-  for (const host of ['codex', 'workbuddy']) {
-    const template = await readFile(join(root, host, 'plugin', 'skills', 'anyaudio', 'SKILL.md'), 'utf8')
-    const lines = template.split(/\r?\n/)
-    const gate = lines.find((line) => line.startsWith('7. **多轨有谱先核谱。**'))
-    const audio = lines.find((line) => line.startsWith('8. 普通原创或重编曲'))
-    const analysis = lines.find((line) => line.startsWith('9. 音乐分析先问目标区间'))
-    const address = lines.find((line) => line.includes('改完把地址给用户'))
-    assert.ok(gate && audio && analysis && address, `${host} guide must keep its numbered creation order`)
-    assert.ok(template.indexOf(gate) < template.indexOf(audio), `${host}: scoring gate must precede post-render audio checks`)
-    assert.ok(template.indexOf(audio) < template.indexOf(analysis), `${host}: audio checks precede the range rule`)
-    assert.match(address, /^10\. /, `${host}: address step moves after the new gate`)
-
-    for (const pattern of [
-      /原创、配乐或重编曲有两条以上可核对谱面声部时，首次完成编配后、任何音频检查之前/,
-      /必须实际单独调用一次 `anyaudio_ears\(\{"tasks":\["score_coord"\],"project":"prj_xxx"\}\)`/,
-      /`prj_xxx` 换成实际已保存工程 id/,
-      /不能只读说明、只写计划、口头声明或并入其他任务/,
-      /也不因听感满意、限时或稍后要跑音频检查而跳过/,
-      /先保存工程；只改音量未动音符不重复/,
-      /改音符、时值、音高或声部后保存并复查受影响的 `score_coord`/,
-      /不足两条、读不到可用工程谱面快照或工具不可用时，明确交代未执行原因、实际检查的声部和区间，不假称已查/,
-    ]) assert.match(gate, pattern, `${host} mandatory gate misses ${pattern}`)
-
-    assert.match(audio, /原创多轨有谱时，必须按第 7 步先用 `anyaudio_ears` 的 `score_coord` 看谱内跨轨关系/)
-    assert.match(audio, /`score_coord` 的首次执行与改谱复查按第 7 步必须做，其余音频检查才按需选择，不要求每件作品机械全跑/)
-    assert.match(audio, /多轨有谱必须用已保存工程的 `project` 跑 `score_coord`，不重抄另建/)
-    assert.match(analysis, /有两条以上可核对谱面声部时，按第 7 步先保存工程并实际单独完成 `score_coord`，再做 `music`、`perform`、`coord` 核查和回改/)
-
-    assert.doesNotMatch(template, /原创多轨已有完整谱面或工程时/)
-    assert.doesNotMatch(template, /各查一层，按需选择，不要求每件作品机械全跑/)
-    assert.doesNotMatch(template, /多轨有谱优先用已保存工程/)
-    assert.doesNotMatch(template, /谱面协调、`perform`[^\n]*各查一层，按需选择/)
-    const allowedIds = gate.match(/prj_[a-z0-9]+/g) ?? []
-    assert.ok(allowedIds.length > 0 && allowedIds.every((id) => id === 'prj_xxx'), `${host}: only the generic placeholder may appear`)
-    assert.doesNotMatch(gate.replaceAll('prj_xxx', ''), /青花瓷|日落海岸线|霓虹湾畔|落日公路|Ample Bass|Gmaj9|prj_[a-z0-9]+/, `${host} gate must stay generic`)
-    rulesByHost.push([gate, audio, analysis])
-  }
-  assert.deepEqual(rulesByHost[0], rulesByHost[1], 'both hosts must carry the same mandatory gate and adjusted steps')
 })
 
 console.log(`\n${passed} passed, ${failed} failed`)

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { atBar } from './music-grid.js'
 import { range, sectionOf, selected } from './composition.js'
-import { seconds } from './parts.js'
+import { seconds, performanceScore } from './parts.js'
 import { sliceEnvelope } from './envelopes.js'
 
 // Each window reads the original once. The destination always uses pre-edit coordinates.
@@ -145,9 +145,9 @@ export function editClip(entry,args,time) {
     }
     return { item:next,sing:{ notes:result,voicebank:score.voicebank,device:score.device } }
   }
-  const tracks = parts.map((part,i) => {
-    const track = score.tracks[part.index]
-    return { ...track,name:part.name,notes:retime(track.notes,item,byPart[i],origin) }
+  const performance = performanceScore(score,parts)
+  const tracks = performance.tracks.map((track,i) => {
+    return { ...track,notes:retime(track.notes,item,byPart[i],origin) }
   })
   if (!tracks.some(t => t.notes.length)) return { remove:true }
   const automation = (score.automation ?? []).flatMap(a => {
@@ -156,5 +156,5 @@ export function editClip(entry,args,time) {
     const points = a.points.map(p => ({ timeSec:Number(p.t ?? p[0]),value:Number(p.v ?? p.value ?? p[1]) }))
     return [{ ...a,points:curve(points,spans[i],origin,item.startSec-item.inSec).map(p => [p.timeSec,p.value]) }]
   })
-  return { item:next,music:{ ...score,durationSec,tracks,automation } }
+  return { item:next,music:{ ...performance,durationSec,tracks,automation } }
 }

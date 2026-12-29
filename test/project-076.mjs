@@ -56,6 +56,14 @@ try {
   await saveProject(root,draft)
   const diff = await execute('compare_versions',{ versionId })
   for (const name of ['位置','音量','声像','效果器','包络']) assert.ok(diff.changes.join().includes(name),name)
+  const mixVersion = await execute('snapshot',{ name:'混音前' })
+  const clip = draft.tracks[0].items[0]
+  clip.fx[0].ratio = 4
+  clip.envelopes.gainDb[0].value = -3
+  await saveProject(root,draft)
+  const changed = await execute('compare_versions',{versionId:mixVersion.saved.id})
+  assert.match(changed.changes.join(),/ratio 3 → 4/)
+  assert.match(changed.changes.join(),/value -1 → -3/)
   await execute('restore_snapshot',{ versionId })
   assert.equal((await execute('compare_versions',{ versionId })).count,0)
   const structure = await execute('structure',{ sections:[{ name:'段落',bar:1,bars:2 }] })
@@ -78,11 +86,31 @@ try {
     const { cp } = await import('node:fs/promises')
     const { listProjects } = await import('../src/project/store.js')
     const origin = legacy.slice('--legacy='.length)
-    for (const { id:projectId } of await listProjects(origin)) {
+    const wanted = process.argv.find(v => v.startsWith('--name='))?.slice(7)
+    const projects = (await listProjects(origin)).filter(p => !wanted || p.name === wanted)
+    if (wanted) assert.ok(projects.length,'未找到指定旧工程')
+    for (const { id:projectId } of projects) {
       await cp(projectDir(origin,projectId),projectDir(root,projectId),{ recursive:true,errorOnExist:true,force:false })
       const original = await execute('summary',{ projectId })
       const saved = await execute('snapshot',{ projectId,name:'旧工程' })
       const versionId = saved.saved.id
+      if (wanted && process.argv.includes('--notes')) {
+        const state = await readProject(root,projectId)
+        const { arrangement } = await import('../src/project/parts.js')
+        const scored = await arrangement(root,state,await readMaterialIndex(root,projectId))
+        const entry = scored.find(e => e.parts && !e.singing && e.parts[0].name.includes('钢琴'))
+        assert.ok(entry)
+        const clipId = entry.item.id
+        const q = await execute('edit_notes',{ projectId,clipId })
+        const n = q.notes.find(row => Number.isInteger(row.note[2]))
+        assert.ok(n)
+        const pitch = n.note[2]+1
+        const r = await execute('edit_notes',{ projectId,clipId,expectedMaterialId:q.previousMaterial,noteEdits:[{index:n.index,pitch}] })
+        assert.equal((await execute('edit_notes',{ projectId,clipId })).notes[n.index].note[2],pitch)
+        entry.item.material = r.materialId
+        assert.deepEqual((await readProject(root,projectId)).tracks,state.tracks)
+        console.log('Real piano revision and complete mix preservation passed')
+      }
       await execute('structure',{ projectId,intent:'重开验证' })
       await execute('restore_snapshot',{ projectId,versionId })
       assert.deepEqual(await execute('summary',{ projectId }),original)

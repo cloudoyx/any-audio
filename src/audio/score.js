@@ -403,6 +403,13 @@ export function checkVst3Notes(trackName, entry, notes) {
  * Notes use seconds so the musical timeline and the video timeline share one
  * clock; no tempo map is needed.
  */
+export function scoreGainCeiling(score) {
+  return score.tracks.reduce((max, raw) => {
+    const value = Number(raw?.gainDb)
+    return Number.isFinite(value) ? Math.max(max, value) : max
+  }, Number.isFinite(score.stemCeilingDb) ? Math.max(0,score.stemCeilingDb) : 0)
+}
+
 export function compileScore(score, { sampleRate = 48000 } = {}) {
   if (!score || typeof score !== 'object') throw new ScoreError('score must be a JSON object')
   if (!Array.isArray(score.tracks) || score.tracks.length === 0) throw new ScoreError('score.tracks must be a non-empty array')
@@ -419,15 +426,12 @@ export function compileScore(score, { sampleRate = 48000 } = {}) {
   // keeps the authored balance, makes positive gains reachable (the loudest
   // track sits at CC7 127) and keeps the master normalisation in charge of the
   // absolute level. See test/verify.mjs "per-track gainDb matches the request".
-  const gainCeiling = score.tracks.reduce((max, raw) => {
-    const value = Number(raw?.gainDb)
-    return Number.isFinite(value) ? Math.max(max, value) : max
-  }, 0)
+  const gainCeiling = scoreGainCeiling(score)
   const tracks = score.tracks.map((raw, index) => {
     const track = raw ?? {}
     const name = String(track.name ?? `track-${index + 1}`)
     const drums = track.drums === true || track.kit === true
-    let channel = Number.isInteger(track.channel) ? track.channel : drums ? 9 : undefined
+    let channel = Number.isInteger(track.channel) ? track.channel : drums && !usedChannels.has(9) ? 9 : undefined
     if (channel === undefined) {
       channel = [...Array(16).keys()].find((candidate) => !usedChannels.has(candidate) && candidate !== 9)
     }

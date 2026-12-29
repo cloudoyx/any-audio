@@ -1,5 +1,5 @@
 import { readFile } from 'node:fs/promises'
-import { compileScore } from '../audio/score.js'
+import { compileScore, scoreGainCeiling } from '../audio/score.js'
 import { projectDir, resolveInside } from './paths.js'
 import { resolveMaterialScore } from './score.js'
 
@@ -29,6 +29,19 @@ export async function sourceParts(dir, material) {
     if (parts.length !== 1) throw new Error('无法唯一确定原谱声部')
   }
   return { singing, score: raw, parts }
+}
+
+// Isolated stems move to index zero. Keep the original random sequence and CC7 reference.
+export function performanceScore(score,parts) {
+  const tracks = parts.map((part,i) => {
+    const track = { ...score.tracks[part.index],name:part.name }
+    if (track.humanize && i !== part.index) {
+      const seed = (Number(track.humanize.seed) || 0) + (part.index-i)*7919
+      track.humanize = { ...track.humanize,seed }
+    }
+    return track
+  })
+  return { ...score,tracks,stemCeilingDb:scoreGainCeiling(score) }
 }
 
 export const seconds = n => +n.toFixed(6)

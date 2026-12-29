@@ -359,7 +359,7 @@ export const musicToolDefinition = finalizeTool({
     'For fixed tempo, include musicGrid in the score: {bpm: quarter-note BPM, meter: "4/4" or another signature, offsetSec: first downbeat in source seconds}. This initializes the project grid on first music placement without changing audio. Omit when tempo varies. Score: {title, musicGrid, tracks:[{name,source,instrument,preset,gainDb,pan,reverb,drums,humanize:{timingMs,velocity},notes}], automation:[{track,controller,points:[[sec,value]]}]}. Up to 16 tracks. Notes: [startSec,durSec,pitch,velocity,art?] in seconds. Pitch accepts MIDI numbers, names like F#4, or arrays for chords. Velocity 1–127 defaults to 88. ' +
     'VST3 articulations sus, pm, ls and hp require matching instrument support. Chord strum-down and strum-up work on either source with successive notes 18 ms apart. Object notes may set expr (CC11, 0–127). It starts at 127, reaches each value at note end, and affects the whole channel. Simultaneous marks use the lower value. ' +
     'Each track\'s gainDb sets the level its stem is rendered at. Levels are measured as part of rendering. A gap over 12 dB below the loudest part triggers a warning. Subsequent playback gain lives on the project clip. ' +
-    'Keep scores concise: a chord array is one simultaneous chord; strum-down/strum-up expands it as staggered attacks. Write only the attacks you need; for sustained parts hold the note with duration, velocity and accents instead of retriggering every beat. Do not add expression curves just to save note count: CC automation and expr curves can expand to one control change per 50 ms, so use them sparingly only where shaping is essential. For quick folk arrangements use a sparse arpeggio skeleton or longer chord durations, not hundreds of repeated notes. For long scores, write the score JSON to a file in sections using your file editing tool, not the shell, and pass its path. For an unchanged passage already rendered, reuse its clip in the project (move, trim, or adjust clip gain/pan/fades) rather than re-rendering; there is no clip-copy operation, so write only genuinely new or changed short sections when another occurrence needs independent placement. There are no chord-name, automatic arpeggio or repeat directives; unsupported fields are ignored. Follow the requested duration, tempo and start/ending, including the needed tail; do not shorten the piece, use silent/empty tracks to pad it, or skip checks. The reply includes earScore (a compiled audit score usable by anyaudio_ears perform), stemFiles (track/material/clip/audio mapping), and earCalls with ready-to-use perform/coord arguments. For original music or a rearrangement, this render is not the final delivery by itself: before rendering the final file, run anyaudio_ears music on the actual audio for tempo and harmony, perform against earScore (use earCalls.perform; a mix checks the whole score, each real stem checks only its own part), and, only where stems:true produced at least two real stems, coord with earCalls.coord; when no coord call is returned, say there are no separate stems to compare rather than inventing one. After changes, resolve doubts and re-check whenever an issue is fixed or a checked part was changed, comparing the issue list. checkup measures levels only and does not replace these checks; if a model is missing or music is degraded to fixed-window harmony, name which check was skipped or lacks beats and keep the others. Do not claim a check ran unless its call actually returned.',
+    'Notes as objects: {t:0,d:1,p:60,v:90,expr:80}. For curves use automation with track name, controller (expression, sustain, volume, pan, modulation, breath, brightness, resonance, reverb-send, chorus-send or numeric CC), points [[seconds,0..127]], linear. Do not combine expr and expression on one track. Track pan -1..1, reverb 0..1; humanize timingMs and velocity are +/- spreads, seed is optional. Multiple drums:true tracks get separate channels automatically; SoundFont drums share the default kit. Long scores accept a JSON file path. Use edit_bars for sections and edit_notes for local revisions. Control curves expand at one control change per 50 ms. There are no chord-name, automatic arpeggio or repeat directives. Use earCalls with ready-to-use perform/coord arguments to check score performance or aligned parts. Use music for tempo and harmony, checkup for levels; report only checks actually run.',
   parameters: {
     type: 'object',
     properties: {
@@ -375,7 +375,7 @@ export const musicToolDefinition = finalizeTool({
       peakDb: { type: 'number', description: 'Normalisation peak in dBFS, default -3. Pass null to keep the raw level.' },
       stems: { type: 'boolean', description: 'Also write one WAV per track next to the mix, when stems:true each track gets its own file and trackName is ignored. Stems keep the master\'s relative levels (they are not peak-normalised), so they can be inspected or re-balanced later.' },
       analyze: { type: 'boolean', description: 'Include more per-track detail in the reply (the balance warning and the silence check). Per-track levels are measured on every call and no longer depend on this flag; use it only when you want the detail listed. Measuring costs one extra synthesis per track — measured on a 12-track 64 s score at 48 kHz: mixed render 2.7 s, the twelve per-track passes 13.4 s, so the call takes about 16 s instead of 3 s. That price is paid on every call, so do not call this tool again just to see the balance.' },
-      replace: { type: 'boolean', description: 'Replace instead of append. When this music is a second pass at a score the project already holds (you rebalanced the parts and are rendering again), pass true: the track family named after this score is cleared first, so the project keeps one set of stems rather than gaining a second. Without it a re-render appends, which is how a project ends up with "钟琴旋律" and "钟琴旋律 2" side by side.' },
+      replace: { type:'boolean', description:'Destructive whole-track replacement: snapshot then clear ALL clips and mix on matching named tracks. Numbered siblings outside the request block replacement. For local changes use project edit_notes or replace_material.' },
     },
     required: ['score', 'projectId'],
   },
@@ -438,7 +438,7 @@ export const musicToolDefinition = finalizeTool({
       // that does not know the levels are already here calls the tool again to
       // find out, which is the whole "render four times" loop.
       lines.push('Per-track levels above were measured during this render and are recorded in the material index — no second call is needed to see the balance. To change the balance, adjust the clip gain in the project (anyaudio_project, target:"clip", field:"gainDb"); do not render the score again.')
-      lines.push(`This render is not yet the final deliverable. For original music or a rearrangement, check the actual audio with anyaudio_ears music for tempo and harmony, perform against earScore using earCalls.perform (a mix checks the whole score, each stem only its own part), and coord only when real stems were prepared; the earCalls above are inputs to call, not results. Before rendering the finished file, resolve doubts and re-check after every issue fixed or checked part changed, comparing the issue list. checkup measures levels only and does not replace these checks. If a model is missing or music is degraded to fixed-window harmony, name the skipped or degraded check and keep the others.`)
+      lines.push(`Choose checks for the task: music for tempo and harmony, perform against earScore, coord between aligned stems, checkup for levels. Calls above are suggestions only.`)
       return lines.join('\n')
     }),
   },
@@ -507,6 +507,12 @@ export const musicToolDefinition = finalizeTool({
       const project = await readProject(workspaceRoot, projectId)
       const occupied = wantedNames.filter((name) => trackFamily(project, name).length > 0)
       if (occupied.length > 0 && args.replace === true) {
+        const { versions } = await import('../project/versions.js')
+        const targets = occupied.flatMap(name => trackFamily(project,name))
+        if (targets.some(t => !wantedNames.includes(t.name)))
+          throw new Error('同名编号轨道也会被删除，已停止。请用 replace_material 指定片段，或先重命名要保留的轨道。')
+        const { saved } = await versions(workspaceRoot,projectId,{mode:'snapshot',name:'替换配乐前'})
+        layoutNotes.push('替换前快照 ' + saved.id)
         const removed = []
         for (const name of occupied) removed.push(...removeTrackFamily(project, name))
         await saveProject(workspaceRoot, project, { by: 'agent', note: `替换配乐：移除旧轨道 ${removed.join('、')}` })
@@ -515,7 +521,7 @@ export const musicToolDefinition = finalizeTool({
         layoutNotes.push(
           `this project already had ${occupied.join('、')}; this call APPENDED a second copy, so the timeline now holds both. `
           + 'If this render was meant to replace the old one, remove the old tracks (anyaudio_project mode:"update", target:"track", field:"delete") '
-          + 'or pass replace:true next time.',
+          + 'or use project replace_material to preserve an existing clip mix.',
         )
       }
     }

@@ -30,5 +30,12 @@ try {
   assert.equal((await readMaterialIndex(root,id)).materials.length,2)
   await tool('restore_snapshot',{ versionId:saved.id })
   assert.deepEqual((await tool('summary',{ detail:true })).notes,initial.notes)
+  const clipId = (await readProject(root,id)).tracks[0].items[0].id
+  const { previousMaterial } = await tool('edit_notes',{ clipId })
+  await tool('edit_notes',{ clipId,expectedMaterialId:previousMaterial,noteEdits:[{ index:0,pitch:61,lyric:'哦' }] })
+  const changed = await tool('summary',{ detail:true })
+  assert.equal(changed.notes[0].midi,61)
+  assert.equal(changed.notes[0].lyric,'哦')
+  assert.deepEqual(changed.notes.slice(1).map(n=>n.start),initial.notes.slice(1).map(n=>n.start))
   console.log('Real singer and lyrics restored', (await readProject(root,id)).durationSec)
 } finally { await rm(root,{ recursive:true,force:true }) }
