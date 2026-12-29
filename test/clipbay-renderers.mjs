@@ -317,10 +317,14 @@ await test('sfx levels reach the material index, not just the reply', async () =
     assert.equal(entry.peakDb, material.peakDb, 'and its peak')
     levels.push(entry.rmsDb)
   }
-  // The three were rendered 6 dB apart: identical numbers would mean the level
-  // was recorded but not measured.
-  assert.ok(levels[0] > levels[1] + 4 && levels[1] > levels[2] + 4,
-    `each -6 dB step must show up in the recorded level: ${levels.map((db) => db.toFixed(1)).join(' / ')}`)
+  // 0.7.6 moved the gain onto the clip: the same effect placed at three gains is
+  // still one measured material, so the files keep the same level and each clip
+  // carries its own gain. Identical gain values would mean the request was
+  // dropped; a level that follows the gain would mean the material was re-rendered.
+  assert.deepEqual(value.materials.map((material) => material.gainDb), [0, -6, -12],
+    'each item keeps its own clip gain')
+  assert.ok(Math.max(...levels) - Math.min(...levels) < 3,
+    `gain belongs to the clip, so the material level must not follow it: ${levels.map((db) => db.toFixed(1)).join(' / ')}`)
 })
 
 await test('sfx timeline mode renders', async () => {
