@@ -142,6 +142,14 @@ async function renderPresetItem(item, { sampleRate, durationSec, paths, bankCach
   return { entry, channels: rendered.channels, holdSec, note, velocity }
 }
 
+function recordingEnd(item) {
+  const start = Number(item.inSec ?? 0)
+  const duration = Number(item.durationSec ?? item.duration ?? Infinity)
+  const end = Math.min(Number(item.outSec ?? Infinity),start+duration)
+  if (!Number.isFinite(start) || start < 0 || !(end > start)) throw new Error('音效剪裁需要有效的 inSec 和晚于它的 outSec 或正时长 durationSec')
+  return end === Infinity ? undefined : end
+}
+
 async function renderMaterials(args, projectId, items, { workspaceRoot, config, paths }) {
   const sampleRate = Math.round(clampSeconds(args.sampleRate ?? config.sfx.sampleRate, config.sfx.sampleRate)) || config.sfx.sampleRate
   // Scratch, not `out/`: every file here is copied into the project before the
@@ -228,7 +236,7 @@ async function renderMaterials(args, projectId, items, { workspaceRoot, config, 
           startSec: Number.isFinite(wantedStart) ? Number(wantedStart) : undefined,
           autoStart: !Number.isFinite(wantedStart),
           inSec: Number.isFinite(Number(item.inSec)) ? Number(item.inSec) : undefined,
-          outSec: Number.isFinite(Number(item.outSec ?? item.durationSec)) ? Number(item.outSec ?? item.durationSec) : undefined,
+          outSec: recordingEnd(item),
           gainDb,
           pan: Number.isFinite(Number(item.pan)) ? Number(item.pan) : 0,
           fadeInSec: Number.isFinite(Number(item.fadeInSec)) ? Number(item.fadeInSec) : 0,
@@ -263,7 +271,7 @@ async function renderMaterials(args, projectId, items, { workspaceRoot, config, 
       // to a different length would both lose the original and turn one sound
       // into several materials. Trimming is what `outSec` is for, so the two are
       // the same thing here and the shorter of them wins.
-      const wantedLength = Number(item.outSec ?? item.durationSec ?? item.duration)
+      const wantedLength = recordingEnd(item)
       const attached = await attachMaterialFile(workspaceRoot, projectId, null, {
         library: { sound, packDir: pack.dir },
         trackName: wantedTrackName,
@@ -283,7 +291,7 @@ async function renderMaterials(args, projectId, items, { workspaceRoot, config, 
       })
       if (Number.isFinite(wantedLength) && wantedLength > sound.durationSec + 1e-6) {
         layoutNotes.push(
-          `"${sound.name}" lasts ${sound.durationSec.toFixed(2)}s; the clip uses the whole sound instead of padding it with silence`,
+          `"${sound.name}" lasts ${sound.durationSec.toFixed(2)}s; the clip ends at the end of the recording instead of padding it with silence`,
         )
       }
       const projectCopy = join(projectDir(workspaceRoot, projectId), attached.file)
@@ -329,7 +337,7 @@ async function renderMaterials(args, projectId, items, { workspaceRoot, config, 
       const wanted = Number(item.durationSec ?? item.duration ?? fallbackLength)
       if (!Number.isFinite(wanted) || wanted <= 0) throw new Error(`sfx item #${index} has an invalid durationSec`)
       const seed = Number.isFinite(Number(item.seed)) ? Number(item.seed) : index * 104729 + 17
-      channels = renderSfxMaterial({ type, durationSec: wanted, sampleRate, params: item.params ?? {}, seed, gainDb })
+      channels = renderSfxMaterial({ type, durationSec: wanted, sampleRate, params: item.params ?? {}, seed })
       lengthSec = channels[0].length / sampleRate
     }
 
@@ -367,6 +375,10 @@ async function renderMaterials(args, projectId, items, { workspaceRoot, config, 
       label,
       startSec: Number.isFinite(wantedStart) ? Number(wantedStart) : undefined,
       autoStart: !Number.isFinite(wantedStart),
+      gainDb,
+      pan: Number(item.pan ?? 0),
+      fadeInSec: Number(item.fadeInSec ?? 0),
+      fadeOutSec: Number(item.fadeOutSec ?? 0),
       peakDb,
       rmsDb,
     })
@@ -533,9 +545,17 @@ async function inspectSounds(names, { exec, withImages }) {
   return { sounds, warnings, pictures }
 }
 
+function synthesisSettings(entry) {
+  if (!entry.params || !entry.type) return ''
+  const p = entry.params
+  const rate = entry.type === 'footsteps' ? Math.max(30,Math.min(300,p.rate ?? 104)) : null
+  const timing = rate === null ? '' : ' · ' + rate + ' 步/分钟，间隔 ' + (60/rate).toFixed(3) + 's'
+  return ' · type=' + entry.type + ' params=' + JSON.stringify(p) + timing
+}
+
 function renderText(args, value) {
       if (value.action === 'catalog') {
-        const lines = []
+        const lines = ['程序合成 type（需要 durationSec）：' + SFX_TYPES.join(', ')]
         // The library comes first: it is the source the agent is expected to use,
         // and the presets below it are the fallback.
         for (const pack of value.library ?? []) {
@@ -558,6 +578,7 @@ function renderText(args, value) {
           lines.push('还没有安装任何音效包。让用户到「设置 → AnyAudio → 音效」装一个（推荐的基础音效包 BaseSFX 在那里有下载地址）。')
           lines.push('')
         }
+        lines.push('程序合成参数见 items，单独调音量、声像和淡入淡出请用片段设置。')
         for (const warning of value.libraryWarnings ?? []) lines.push(`! ${warning}`)
         if ((value.libraryWarnings ?? []).length > 0) lines.push('')
 
@@ -594,8 +615,8 @@ function renderText(args, value) {
           if (value.packCount === 0) lines.push('还没有安装任何音效包。让用户到「设置 → AnyAudio → 音效」装一个（推荐的基础音效包 BaseSFX 在那里有下载地址）。')
         } else {
           lines.push(...value.results.map((entry) => {
-            const mark = entry.priority ? '（优先）' : ''
-            return `${entry.name}${mark} | ${LIBRARY_TYPE_LABEL[entry.type] ?? entry.type} | ${entry.durationSec.toFixed(2)}s | ${entry.packId}`
+            const mark = entry.priority ? ' 优先 |' : ''
+            return `${entry.name} |${mark} ${LIBRARY_TYPE_LABEL[entry.type] ?? entry.type} | ${entry.durationSec.toFixed(2)}s | ${entry.packId}`
           }))
           if (value.truncated) lines.push(`共 ${value.total} 条，显示前 ${value.shown} 条；换更具体的词可以缩小范围`)
         }
@@ -614,7 +635,7 @@ function renderText(args, value) {
         const lines = [
           `Wrote ${value.materials.length} sound material(s) into project ${value.projectId}${value.deliveredDirectory ? `; a delivered copy is in ${value.deliveredDirectory}` : ''}`,
           'Materials (each starts at t=0):',
-          ...value.materials.map((entry) => `- ${entry.file} · ${entry.category} · ${entry.durationSec.toFixed(2)}s · peak ${entry.peakDb.toFixed(1)} dBFS${entry.attached ? ` → track "${entry.attached.trackName}" @ ${Number(entry.attached.startSec).toFixed(2)}s` : ''}`),
+          ...value.materials.map((entry) => `- ${entry.file} · ${entry.category}${synthesisSettings(entry)} · ${entry.durationSec.toFixed(2)}s · peak ${entry.peakDb.toFixed(1)} dBFS${entry.attached ? ` → track "${entry.attached.trackName}" clip ${entry.attached.clipId} material ${entry.attached.materialId} @ ${Number(entry.attached.startSec).toFixed(3)}s, plays ${Number(entry.attached.clipDurationSec).toFixed(3)}s` : ''}`),
           `In project ${value.projectId}: each effect is its own clip, so one can be moved or dropped without re-rendering the others.`,
           ...(value.warnings ?? []).map((warning) => `! ${warning}`),
         ]
@@ -626,7 +647,7 @@ function renderText(args, value) {
 export const sfxToolDefinition = finalizeTool({
   name: 'anyaudio_sfx',
   description:
-    'Find, inspect or place sound effects. "catalog" lists priority sound names and synthesis options. "search" looks up local names and can fall back to Freesound CC0 using English queries. "inspect" returns sound details including peak position. Use the exact sound name, or freesound/<id> with its previewUrl. SoundFont effects use preset and procedural generators use type. ' +
+    'Find, inspect or place sound effects. "catalog" lists priority sound names and synthesis options. "search" looks up local names and can fall back to Freesound CC0 using English queries. "inspect" returns sound details including peak position. Use the exact sound name, or freesound/<id> with its previewUrl. SoundFont effects use preset and procedural generators use type. Available types (no catalog needed): ' + SFX_TYPES.join(', ') + '. ' +
     'Omit action to place items in projectId. Each item becomes one editable clip. One name is one recording and can contain multiple hits. The tool never splits a recording on its own. Trim it with inSec/outSec, set gainDb, pan and fades, or place several clips offset using startSec. Without startSec each follows the previous clip on its track. Files are copied into the project.',
   parameters: {
     type: 'object',
@@ -636,7 +657,7 @@ export const sfxToolDefinition = finalizeTool({
       trackName: { type: 'string', description: 'Track name, default 音效 · <类别>. Effects that never overlap in time share one track; overlapping ones move to the next free track automatically. Everything in one call lands on its own category track.' },
       startSec: { type: 'number', description: 'Where an effect sits on the project timeline. Omitted, each effect starts right after the previous one on the same track, so a batch laid down in order plays back to back instead of stacking at 0s. An item may set its own startSec.' },
       mode: { type: 'string', enum: ['materials'], description: 'Kept for compatibility; "materials" is the only mode, and it is the default. Each effect becomes its own clip, which is what makes it adjustable.' },
-      items: { oneOf: [{ type: 'array', items: { type: 'object', additionalProperties: true } }, { type: 'string' }], description: 'SFX events. Each item names one source: {sound:"library name"} or {preset:"rain"} or {type:"wind"}. Optional per item: startSec, gainDb, pan, fadeInSec, fadeOutSec, and for a library sound inSec/outSec to use only part of the recording. A library sound needs no durationSec (it has its own length); a procedural type does. A path to a .json file holding the array is also accepted.' },
+      items: { oneOf: [{ type: 'array', items: { type: 'object', additionalProperties: true } }, { type: 'string' }], description: 'SFX events. Each item names one source: {sound:"library name"} or {preset:"rain"} or {type:"wind"}. Optional per item: startSec, gainDb, pan, fadeInSec, fadeOutSec, trackName, and for a recording inSec/outSec (absolute source seconds) or durationSec (length from inSec); earlier end wins. Pan -1 left to 1 right. Use seed for repeatability. In params: rate = steps/min for footsteps (30–300, default 104), beats/min for heartbeat, calls/sec for birds, relative density for stones; pitch in Hz for bell/gong/drum/riser. Intensity for wind/rain/water/fire/birds/footsteps/stones/whoosh, brightness for wind/whoosh, weight for impact/thunder (lowercase keys, 0..1). A library sound needs no durationSec (it has its own length); a procedural type does. A path to a .json file holding the array is also accepted.' },
       output: { type: 'string', description: "Optional extra copy of the delivered files: the folder that receives one file per item plus manifest.json. Relative paths resolve against the user's project. The project's own copies are always written under the project folder." },
       durationSec: { type: 'number', description: 'Fallback length for an item that names none. A preset with its own natural tail does not need it; a procedural generator does. A library sound never needs it.' },
       sampleRate: { type: 'number', description: 'Sample rate, default 48000.' },
@@ -687,6 +708,7 @@ export const sfxToolDefinition = finalizeTool({
         presets: { type: 'array', items: { type: 'object', additionalProperties: true } },
         calibration: { type: 'array', items: { type: 'object', additionalProperties: true } },
         library: { type: 'array', items: { type: 'object', additionalProperties: true } },
+        generators: { type:'array',items:{ type:'string' } },
         libraryWarnings: { type: 'array' },
         sounds: { type: 'array', items: { type: 'object', additionalProperties: true } },
         query: { type: 'string' },
@@ -741,6 +763,7 @@ export const sfxToolDefinition = finalizeTool({
         ok: true,
         action: 'catalog',
         library: library.packs,
+        generators: SFX_TYPES,
         libraryWarnings: library.warnings,
         groups: Object.entries(SFX_GROUPS).map(([id, label]) => ({ id, label })),
         presets: presets.map((entry) => ({ ...entry, note: entry.note, installed: paths.has(entry.font) })),
@@ -796,6 +819,15 @@ export const sfxToolDefinition = finalizeTool({
     const items = Array.isArray(args.items) ? args.items : await readJsonParam(args.items, 'items', { workspaceRoot })
     if (!Array.isArray(items) || items.length === 0) throw new Error('items must be a non-empty array (or use action:"catalog", "search" or "inspect")')
     const projectId = requireProjectId(args, 'anyaudio_sfx')
+    for (const [i,item] of items.entries()) {
+      if (item?.sound) recordingEnd(item)
+      for (const key of ['pan','gainDb','fadeInSec','fadeOutSec','startSec']) {
+        if (item?.[key] == null) continue
+        const n = Number(item[key])
+        if (!Number.isFinite(n) || (key === 'pan' && Math.abs(n)>1) ||
+            (key.endsWith('Sec') && n < 0)) throw new Error('音效第 '+(i+1)+' 项 '+key+' 无效，声像范围为 -1 到 1，时间不能为负')
+      }
+    }
     // "timeline" mode used to bake every effect into one full-length clip, so
     // nothing on it could be moved, faded or rebalanced — the exact thing a clip
     // bay exists to prevent. It is gone; say where the alternative is instead of

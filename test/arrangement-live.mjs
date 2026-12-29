@@ -125,6 +125,9 @@ try {
   const drum = (await readProject(root,id)).tracks[1].id
   const preview = await edit('repeat',{ section:'桥',excludeTracks:[drum],previewOnly:true })
   assert.equal(preview.performances,2)
+  assert.equal(preview.hasVideo,false)
+  assert.equal(preview.videoUnchanged,true)
+  assert.deepEqual(preview.excludedTracks.map(t=>[t.trackId,t.copied,t.timeline]),[[drum,false,'make_space']])
   assert.deepEqual(await view(),initial)
   await edit('repeat',{ section:'桥',excludeTracks:[drum] })
   const { parseWav,rmsOf } = await import('../src/audio/wav.js')

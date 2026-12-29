@@ -194,6 +194,8 @@ try {
 
     const historyA = await earsToolDefinition.execute({ tasks: ['history'], projectId: pA.id }, exec)
     const historyB = await earsToolDefinition.execute({ tasks: ['history'], projectId: pB.id }, exec)
+    assert.equal(historyA.input,null)
+    assert.ok(earsToolDefinition.output.schema.properties.input.oneOf.some(t=>t.type==='null'))
     assert.ok(historyA.entries.length >= 1 && historyB.entries.length >= 1)
     assert.ok(historyA.links.some((l) => l.projectId === pA.id) && historyB.links.some((l) => l.projectId === pB.id), 'many-to-many source links')
   })

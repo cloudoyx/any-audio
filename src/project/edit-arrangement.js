@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { projectDir, resolveInside, newItemId } from './paths.js'
 import { createProject, readMaterialIndex, writeMaterialIndex, saveProject } from './store.js'
 import { exclusive, committed } from './versions.js'
-import { windows, editClip, updateSections, cut } from './bar-edit.js'
+import { windows, editClip, updateSections, cut, globalEdit } from './bar-edit.js'
 import { range, selected } from './composition.js'
 import { arrangement, seconds, performanceScore } from './parts.js'
 import { sliceEnvelopes } from './envelopes.js'
@@ -97,7 +97,12 @@ export function editArrangement(root,id,args,exec) {
     project.arrangementRevision = randomUUID()
     updateSections(project,args,bars)
     validateProject(project)
-    const report = { changed:[...changed],performances:jobs.length,unchangedAudio:[...unchangedAudio],videoUnchanged:!!project.video }
+    const report = { changed:[...changed],performances:jobs.length,unchangedAudio:[...unchangedAudio],hasVideo:!!project.video,videoUnchanged:true }
+    if (['copy','repeat'].includes(args.operation)) {
+      report.excludedTracks = project.tracks.filter(t => args.excludeTracks?.includes(t.id)).map(t => ({
+        trackId:t.id,name:t.name,copied:false,timeline:globalEdit(args) ? 'make_space' : 'unchanged'
+      }))
+    }
     if (args.previewOnly) return { ...report,previewOnly:true }
     return commitPerformance(root,id,before,project,jobs,exec,report,'小节编辑 ' + args.operation)
   })

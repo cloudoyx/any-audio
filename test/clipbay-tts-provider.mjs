@@ -19,7 +19,7 @@ process.env.ANYAUDIO_CONFIG = `${root}/.anyaudio/test-tmp-tts/config.json`
 process.env.ANYAUDIO_STATE = `${root}/.anyaudio/test-tmp-tts/state.json`
 process.env.ANYAUDIO_FONT_DIR = `${root}/.anyaudio/test-tmp-tts/fonts`
 
-const { resolveProviders, resolveItems, ttsToolDefinition } = await import(new URL('../src/tools/tts.js', import.meta.url).href)
+const { resolveProviders, resolveItems, lineStart, ttsToolDefinition } = await import(new URL('../src/tools/tts.js', import.meta.url).href)
 const { providerForVoice, resolveVoice, MIMO_VOICES } = await import(new URL('../src/audio/tts-providers.js', import.meta.url).href)
 const GUIDE = readFileSync(join(root, 'src', 'skills', 'anyaudio.md'), 'utf8')
 
@@ -37,6 +37,14 @@ function test(name, run) {
     console.log(`     ${error.message}`)
   }
 }
+
+test('a batch start belongs to the first voice only, explicit overlaps survive', () => {
+  const rows = resolveItems({startSec:4,items:[{text:'a'},{text:'b',trackName:'B'},{text:'c',startSec:0}]})
+  assert.deepEqual(rows.map(r=>r.startSec),[4,undefined,0])
+  assert.equal(lineStart(rows[0]),4)
+  assert.equal(lineStart(rows[1],{startSec:4,durationSec:1.25}),5.25)
+  assert.equal(lineStart(rows[2],{startSec:5.25,durationSec:.7}),0)
+})
 
 test('the top-level provider fills in an item that names none', () => {
   const { items } = resolveProviders([{ text: 'a' }, { text: 'b' }], 'mimo')

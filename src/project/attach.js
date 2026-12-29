@@ -202,7 +202,7 @@ export async function attachClip(workspaceRoot, projectId, material, {
   const project = await readProject(workspaceRoot, projectId)
   const seedGrid = scoreGrid && !project.musicGrid &&
     !project.tracks.some(t => t.category === 'music' && t.items.length)
-  const length = (outSec === undefined ? material.durationSec : Number(outSec)) - (inSec === undefined ? 0 : Number(inSec))
+  const length = Math.min(material.durationSec, Number(outSec ?? material.durationSec)) - (inSec === undefined ? 0 : Number(inSec))
   if (!(length > 0)) {
     throw new AttachError(`${material.id}: the clip range ${inSec ?? 0}–${outSec ?? material.durationSec}s is empty`)
   }
@@ -338,5 +338,6 @@ export async function attachMaterialFile(workspaceRoot, projectId, sourcePath, {
     trackName: placed.track.name,
     clipId: placed.clip.id,
     startSec: placed.clip.startSec,
+    clipDurationSec: placed.clip.outSec - placed.clip.inSec,
   }
 }

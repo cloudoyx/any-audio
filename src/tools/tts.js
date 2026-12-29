@@ -103,6 +103,10 @@ async function rollbackAttached(workspaceRoot, projectId, attachedFiles) {
  *
  * Exported so the merge can be asserted without synthesising anything.
  */
+export function lineStart(item,previous) {
+  return item.startSec ?? (previous ? previous.startSec + previous.durationSec : undefined)
+}
+
 export function resolveItems(args) {
   if (Array.isArray(args.items) && args.items.length > 0) {
     return args.items.map((item, index) => ({
@@ -116,7 +120,7 @@ export function resolveItems(args) {
       volume: item?.volume ?? args.volume,
       style: item?.style ?? args.style,
       proxy: item?.proxy ?? args.proxy,
-      startSec: item?.startSec ?? args.startSec,
+      startSec: item?.startSec ?? (index === 0 ? args.startSec : undefined),
       trackName: item?.trackName ?? args.trackName,
       text: String(item?.text ?? '').trim(),
       output: item?.output,
@@ -211,7 +215,7 @@ export const ttsToolDefinition = finalizeTool({
       },
       projectId: { type: 'string', description: 'The clip bay project this narration belongs to. Required: run anyaudio_project mode:"create" first when the task has no project yet. Each line is added as material and placed on a track.' },
       trackName: { type: 'string', description: 'Optional role/character name. Lines are grouped by voice, so every line of one voice lands on one track even when two overlap; naming a speaker adds it to the label ("旁白 · 晓晓") and starts a separate family, which is what you want for a real role split. An item may override it with its own trackName.' },
-      startSec: { type: 'number', description: 'Where the first line starts on the project timeline. Later lines follow the previous one; an item may set its own startSec.' },
+      startSec: { type: 'number', description: 'Where the first line starts on the project timeline. Within a batch later lines follow the preceding line across roles. Set item.startSec explicitly for pauses or overlap.' },
       provider: { type: 'string', enum: ['edge', 'mimo', 'deepseek'], description: 'TTS engine. Defaults to the provider the user configured in Settings → AnyAudio. Pass "provider" to override it. Applies to every item; an item may also override it.' },
       voice: { type: 'string', description: 'Voice name, applied to every item (an item may override it). Each name belongs to one engine — pick one from the list for the engine you are using. Defaults to Settings → AnyAudio.' },
       rate: { type: 'string', description: 'Edge speaking rate, e.g. "-12%". Edge only: MiMo folds it into a style instruction, and DeepSeek ignores it (reported in warnings). Applies to every item.' },
@@ -291,6 +295,7 @@ export const ttsToolDefinition = finalizeTool({
 
     const stamp = nowStamp()
     const files = []
+    let previousLine
     for (let index = 0; index < items.length; index++) {
       const item = items[index]
       const label = items.length > 1 ? `item #${index + 1}` : 'text'
@@ -414,10 +419,11 @@ export const ttsToolDefinition = finalizeTool({
         snapshotKind: 'tts',
         tool: 'anyaudio_tts',
         label: item.text.slice(0, 24),
-        startSec: item.startSec !== undefined ? item.startSec : args.startSec,
+        startSec: lineStart(item,previousLine),
         autoStart: true,
         allowOverlap: true,
       })
+      previousLine = attached
       const delivered = await deliverCopy(target, deliveryPath({
         workspaceRoot,
         outputDir: config.output.dir,

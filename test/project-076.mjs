@@ -91,6 +91,23 @@ try {
     if (wanted) assert.ok(projects.length,'未找到指定旧工程')
     for (const { id:projectId } of projects) {
       await cp(projectDir(origin,projectId),projectDir(root,projectId),{ recursive:true,errorOnExist:true,force:false })
+      if (process.argv.includes('--clip-pair')) {
+        const savedProject = await readProject(root,projectId)
+        const [first,second] = savedProject.tracks.flatMap(t=>t.items)
+        const ears = args => tools.get('anyaudio_ears').execute(args,{agent:{workspaceRoot:root}})
+        const request = {tasks:['checkup'],project:projectId,clips:[first.id],
+          compareWith:{project:projectId,clips:[second.id]}}
+        const { checkup } = await ears(request)
+        const comparison = checkup.comparison
+        assert.equal(comparison.window.main.fromSec,first.startSec)
+        assert.equal(comparison.window.other.fromSec,second.startSec)
+        assert.ok(checkup.peaks.samplePeakDb > -70 && comparison.otherMetrics.samplePeakDb > -70)
+        const again = await ears(request)
+        assert.deepEqual(again.checkup.comparison.window,comparison.window)
+        const history = await ears({tasks:['history'],projectId})
+        assert.ok(history.entries.length)
+        console.log('Aligned clip peaks',checkup.peaks.samplePeakDb,comparison.otherMetrics.samplePeakDb,comparison.window)
+      }
       const original = await execute('summary',{ projectId })
       const saved = await execute('snapshot',{ projectId,name:'旧工程' })
       const versionId = saved.saved.id

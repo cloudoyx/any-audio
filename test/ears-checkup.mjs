@@ -271,6 +271,11 @@ await step('selecting one clip keeps that clip only; an unknown id is refused', 
   })
   const loaded = await readProject(workspaceRoot, project.id)
   const selection = selectProjectParts(loaded, { clips: ['itm_b'] })
+  const pair = await runCheckup({workspaceRoot,project:project.id,clips:['itm_a'],
+    compareWith:{project:project.id,clips:['itm_b']},ffmpeg,jobDir:join(workspaceRoot,'clip-pair')})
+  assert.deepEqual(pair.comparison.window.main,{fromSec:0,toSec:1})
+  assert.deepEqual(pair.comparison.window.other,{fromSec:2,toSec:3})
+  assert.match(pair.comparison.alignment.note,/各自窗口/)
   assert.deepEqual(selection.clipIds, ['itm_b'])
   assert.equal(selection.tracks[0].items.length, 1)
   await assert.rejects(

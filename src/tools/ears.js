@@ -240,6 +240,7 @@ export function summarizeCheckup(result) {
     comparison: result.comparison
       ? {
         otherLabel: result.comparison.otherLabel,
+        otherMetrics: result.comparison.other?.metrics ?? null,
         comparable: result.comparison.comparable,
         reason: result.comparison.reason ?? null,
         window: result.comparison.window ?? null,
@@ -537,7 +538,7 @@ export const earsToolDefinition = finalizeTool({
       compareWith: {
         type: 'object',
         description:
-          'A second version to compare against the input/project: another file, another saved project, or one of its materials, with its own optional range. '
+          'A second version to compare against the input/project: another file, another saved project, or one of its materials, with its own optional range. If both sides select one clip and omit ranges, align their starts and compare the shorter duration. '
           + 'Both sides are measured over the same window length, starting at each side\'s own window start; when the two time origins differ (project seconds vs material seconds) '
           + 'the report says they are aligned by window start, not the same instant.',
         properties: {
@@ -646,7 +647,7 @@ export const earsToolDefinition = finalizeTool({
       additionalProperties: true,
       properties: {
         ok: { type: 'boolean' },
-        input: { type: 'string' },
+        input: { oneOf:[{type:'string'},{type:'null'}] },
         outDir: { type: 'string' },
         tasks: { type: 'array', items: { type: 'string' } },
         durationSec: { oneOf: [{ type: 'number' }, { type: 'null' }] },

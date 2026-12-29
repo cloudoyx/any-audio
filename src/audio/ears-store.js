@@ -12,7 +12,7 @@ import { mkdir, readdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { projectDir, projectFile, safeName } from '../project/paths.js'
 import { readMaterialIndex, readProject } from '../project/store.js'
-import { CHECKUP_VERSION, describeSource, fingerprintOf, requestKeyOf, validateRangeEarly } from './ears-checkup.js'
+import { CHECKUP_VERSION, describeSource, fingerprintOf, requestKeyOf, checkupRanges } from './ears-checkup.js'
 import { buildProjectScore } from './ears-score-coord-project.js'
 import { MUSIC_SCHEMA, readMusicDetail } from './ears-music.js'
 import { PERFORM_SCHEMA, readPerformDetail } from './ears-perform.js'
@@ -786,8 +786,7 @@ export async function computeCheckupKey({ workspaceRoot, input = null, project =
     selection: side.project?.selection ?? null,
   })
   const fingerprint = fingerprintOf([main, ...(other ? [other] : [])])
-  const mainRange = validateRangeEarly(range, main.totalDurationSec)
-  const otherRange = other ? validateRangeEarly(compareArg?.range ?? null, other.totalDurationSec) : null
+  const {mainRange,otherRange} = checkupRanges(main,other,range,compareArg?.range)
   const requestKey = requestKeyOf({
     fingerprint,
     mainRange,

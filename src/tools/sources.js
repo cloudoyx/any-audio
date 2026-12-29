@@ -195,7 +195,7 @@ export const sourcesToolDefinition = finalizeTool({
       }
       if (value.action === 'presets') {
         if (value.kind === 'vst3') {
-          return [`Timbres in ${value.source} (${value.timbres.length}):`, ...value.timbres.map((timbre) => `- ${timbre.name}${timbre.category ? ` (${timbre.category})` : ''} → ${timbre.write}`)].join('\n')
+          return [`Timbres in ${value.source} (${value.timbres.length}):`, '奏法 art: ' + (value.articulationIds?.join(', ') || '未登记专用奏法'), ...value.timbres.map((timbre) => `- ${timbre.name}${timbre.category ? ` (${timbre.category})` : ''} → ${timbre.write}`)].join('\n')
         }
         return [`Presets in ${value.font} (${value.presets.length} shown):`, ...value.presets.map((preset) => `- ${preset.name} — program ${preset.program}, bank ${preset.bank}${preset.drums ? ' (drum kit)' : ''} → ${preset.write}`)].join('\n')
       }
@@ -219,7 +219,8 @@ export const sourcesToolDefinition = finalizeTool({
           const range = entry.range ? `，实测音域 MIDI ${entry.range.low}-${entry.range.high}` : '，音域未实测'
           lines.push(`- [VST3] ${entry.id} — ${entry.name}${vendor}${range}`)
           lines.push(`  评分: ${formatScores(entry.scores)}`)
-          lines.push(`  写法: ${formatWriteHint(entry, 'vst3')}`)
+          lines.push('  写法: ' + formatWriteHint(entry,'vst3'))
+          lines.push('  奏法 art: ' + (entry.articulationIds?.join(', ') || '未登记专用奏法'))
           lines.push(`  音色: ${formatTimbres(entry, 'vst3')}`)
         }
         lines.push(`Families（评分用的乐器族名，写谱不用管）: ${Object.keys(CATEGORY_LABELS).join(', ')}`)
@@ -285,6 +286,7 @@ export const sourcesToolDefinition = finalizeTool({
           action,
           source: vst3.id,
           kind: 'vst3',
+          articulationIds: (vst3.articulations ?? []).map(a => a.id),
           timbres: timbres.map((timbre) => ({
             name: timbre.name,
             category: timbre.category,
@@ -372,6 +374,7 @@ export const sourcesToolDefinition = finalizeTool({
         scores: entry.families ?? null,
         range: entry.range ?? null,
         articulations: entry.articulations?.length ?? 0,
+        articulationIds: (entry.articulations ?? []).map(a => a.id),
         notes: entry.notes ?? '',
         timbres: timbres.slice(0, TIMBRE_PREVIEW),
         timbreCount: timbres.length,

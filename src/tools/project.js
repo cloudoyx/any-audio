@@ -871,7 +871,7 @@ export const projectToolDefinition = finalizeTool({
       previewOnly:{ type:'boolean',description:'edit_bars/edit_notes/replace_material: plan without saving or performing.' },
       trackIds:{ type:'array',items:{ type:'string' }, description:'Limit to project track IDs.' },
       partNames:{ type:'array',items:{ type:'string' },description:'Limit to original score part names from summary.' },
-      excludeTracks:{ type:'array',items:{ type:'string' },description:'Project track IDs to omit.' },
+      excludeTracks:{ type:'array',items:{ type:'string' },description:'Project track IDs to omit. For repeat/copy, changed includes tracks shifted to leave space. Check excludedTracks for copied:false.' },
       detail:{ type:'boolean',description:'summary: include clipped note events in project seconds, MIDI pitch and lyrics.' },
       offset:{ type:'integer',description:'summary: resume at nextOffset.' },
       limit:{ type:'integer',description:'summary: max note events, 1–200, default 60.' },

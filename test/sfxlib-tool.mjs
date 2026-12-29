@@ -271,8 +271,10 @@ await test('{type:"wind"} without a length still needs durationSec', async () =>
 
 await test('{preset:"rain"} still goes through the SoundFont branch', async () => {
   const projectId = await freshProject()
-  const result = await sfx.execute({ projectId, items: [{ preset: 'rain', durationSec: 1 }] }, exec)
+  const result = await sfx.execute({ projectId, items: [{ preset: 'rain', durationSec: 1, gainDb:-7, pan:-.4, fadeOutSec:.15 }] }, exec)
   assert(result.materials.length === 1, `expected 1 material, got ${result.materials.length}`)
+  const clip = (await readProject(root,projectId)).tracks[0].items[0]
+  assert(clip.gainDb === -7 && clip.pan === -.4 && clip.fadeOutSec === .15,'preset mix lost')
   assert(result.materials[0].preset === 'rain', `preset was ${result.materials[0].preset}`)
   assert(result.materials[0].sound === undefined, 'a preset must not be reported as a library sound')
 })
@@ -306,6 +308,31 @@ await test('durationSec on a library sound is the clip length, not a rewrite', a
   const project = await readProject(root, projectId)
   const clip = project.tracks.flatMap((track) => track.items)[0]
   assert(Math.abs(clip.outSec - 0.5) < 1e-6, `the clip should be 0.5s, got ${clip.outSec}s`)
+})
+
+await test('duration starts at the trim point and explicit end caps it', async () => {
+  const projectId = await freshProject()
+  const sound = '门-木门-敲门-三下-中等'
+  await sfx.execute({ projectId,items:[{sound,inSec:1,durationSec:.4},{sound,inSec:1,durationSec:.4,outSec:1.25}] },exec)
+  const items = (await readProject(root,projectId)).tracks[0].items
+  const before = JSON.stringify(items)
+  let rejected = false
+  try { await sfx.execute({projectId,items:[{sound},{sound,inSec:1,outSec:.4}]},exec) } catch { rejected = true }
+  assert(rejected && JSON.stringify((await readProject(root,projectId)).tracks[0].items) === before,'invalid trim left partial batch')
+  assert(items[0].outSec === 1.4 && items[1].outSec === 1.25,'incorrect trim')
+})
+
+await test('procedural effects keep mix controls editable and expose generators', async () => {
+  const projectId = await freshProject()
+  const catalog = await sfx.execute({action:'catalog'},exec)
+  assert(catalog.generators.includes('footsteps'),'missing generator')
+  assert(catalog.generators.every(t => sfx.description.includes(t)),'missing direct synth types')
+  const result = await sfx.execute({projectId,items:[{type:'footsteps',params:{rate:120},durationSec:1,gainDb:-6,pan:.5,fadeInSec:.1,fadeOutSec:.2}]},exec)
+  const reply = sfx.output.render({},result).map(b=>b.text).join(' ')
+  assert(reply.includes('120 步/分钟') && reply.includes('0.500s'),'missing step rate')
+  assert(reply.includes(result.materials[0].attached.clipId),'missing clip ID')
+  const clip = (await readProject(root,projectId)).tracks[0].items[0]
+  assert(clip.gainDb === -6 && clip.pan === .5 && clip.fadeInSec === .1 && clip.fadeOutSec === .2,'lost mix')
 })
 
 await test('fades and pan land on the clip', async () => {

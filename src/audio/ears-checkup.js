@@ -1136,6 +1136,21 @@ function displayPathOf(workspaceRoot, path) {
  * reusing a report across a different range would hand back peaks, silence and
  * comparisons that belong to a different stretch of audio.
  */
+export function checkupRanges(main,other,range,compareRange) {
+  const a = main.project?.selection
+  const b = other?.project?.selection
+  if (!range && !compareRange && a?.explicitClips && b?.explicitClips &&
+      a.clipIds.length === 1 && b.clipIds.length === 1) {
+    const span = s => ({ startSec:s.clipStartSec,endSec:s.clipEndSec })
+    range = span(a)
+    compareRange = span(b)
+  }
+  return {
+    mainRange:validateRangeEarly(range,main.totalDurationSec),
+    otherRange:other ? validateRangeEarly(compareRange,other.totalDurationSec) : null,
+  }
+}
+
 export async function runCheckup({
   workspaceRoot,
   input,
@@ -1154,9 +1169,7 @@ export async function runCheckup({
   const mainDescribed = await describeSource({ workspaceRoot, input, project, tracks, clips, materials, role: 'main', ffmpeg })
   // The range is checked before any reuse or render: an impossible range must
   // fail, not fall back to an older answer.
-  const mainRange = validateRangeEarly(range, mainDescribed.totalDurationSec)
   let otherDescribed = null
-  let otherRange = null
   if (compareWith && (compareWith.input || compareWith.project)) {
     otherDescribed = await describeSource({
       workspaceRoot,
@@ -1170,8 +1183,8 @@ export async function runCheckup({
     // A caller that knows what the second version is called (a material, a
     // take) says so; otherwise the source names itself.
     if (compareWith.label) otherDescribed.label = String(compareWith.label).slice(0, 120)
-    otherRange = validateRangeEarly(compareWith.range ?? null, otherDescribed.totalDurationSec)
   }
+  const {mainRange,otherRange} = checkupRanges(mainDescribed,otherDescribed,range,compareWith?.range)
 
   const fingerprint = fingerprintOf([mainDescribed, ...(otherDescribed ? [otherDescribed] : [])])
   const requestKey = requestKeyOf({
@@ -1380,7 +1393,9 @@ export function compareOverSameWindow({ main, other }) {
   const alignment = {
     mode: 'start-aligned',
     sameOrigin: sameOriginKind,
-    note: sameOriginKind
+    note: sameOriginKind && mainFrom !== otherFrom
+      ? '按各自窗口起点对齐：主版本从 ' + mainFrom + ' 秒起，对照从 ' + otherFrom + ' 秒起，比较 ' + windowSec + ' 秒。'
+      : sameOriginKind
       ? `两边按同一时间原点取同一段（${main.described.timeOrigin === 'project' ? '工程' : '文件'} ${mainWindow.fromSec}–${mainWindow.toSec} 秒）。`
       : `两边时间原点不同：主版本从「${main.described.timeOrigin === 'project' ? '工程' : '文件'} ${mainWindow.fromSec} 秒」起，`
         + `对照版本从「${other.described.timeOrigin === 'project' ? '工程' : '文件'} ${otherWindow.fromSec} 秒」起，按各自窗口起点对齐取 ${windowSec} 秒；`
