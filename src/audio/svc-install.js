@@ -203,8 +203,10 @@ export async function manageSvc(body, ctx = {}) {
   if (body.action === 'remove' && /^[a-f0-9]{64}$/.test(body.id)) {
     return rm(join(voicesDir(), body.id), { recursive:true, force:true })
   }
+  if (!existsSync(active())) throw Error('尚未安装歌声转换环境，请先安装')
   const info = await readJson(active())
   if (body.action === 'device' && deviceNames.includes(body.device)) {
+    if (body.device === 'cuda' && info.accelerator !== 'cuda') throw Error('请先安装显卡版换声环境')
     return atomicWriteJson(active(), { ...info, device: body.device })
   }
   if (body.action === 'uninstall' && /^runtime-[a-f0-9-]+$/.test(info.dir)) {

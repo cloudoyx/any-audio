@@ -50,7 +50,7 @@ export function SvcSettings() {
       button(state.installed ? '重装 CPU 版' : '安装 CPU 版',{action:'install',accelerator:'cpu'}),
       button(state.installed ? '重装显卡版' : '安装显卡版',{action:'install',accelerator:'cuda'}),
       state.installed && button('卸载环境',{action:'uninstall'},'卸载换声环境和安装包？保留已装声线及工程成品。')),
-    h('div',{style:S.desc}, 'Windows 64 位 · CPU 可用，NVIDIA 更快。预计下载约 1–5 GB，建议预留 20 GB。可将原版安装包放入下载目录后重试。'),
+    h('div',{style:S.desc}, 'Windows 64 位 · CPU 可用，NVIDIA 更快。预计下载约 1–5 GB，建议预留 20 GB。显卡版支持复用匹配的计算组件安装包，CPU 版计算组件需联网安装。'),
     state && h('div',{style:{...S.desc,overflowWrap:'anywhere'}}, state.downloads),
     busy && h('div',{role:'status'}, job?.message || '准备中…', job?.total ? ' · ' + bytes(job.received) + ' / ' + bytes(job.total) : ''),
     job?.status === 'done' && h('span',{style:{color:C.good}},'已完成'),

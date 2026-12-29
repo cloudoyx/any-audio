@@ -47,6 +47,7 @@ export function SvcEditor({context,onClose}) {
   const [busy,setBusy] = useState(false)
   const [source,setSource] = useState(!old)
   const [loop,setLoop] = useState(false)
+  const [contextAudio,setContextAudio] = useState(false)
   const [mix,setMix] = useState(false)
   const [selection,setSelection] = useState(null)
   const [edits,setEdits] = useState([])
@@ -83,6 +84,8 @@ export function SvcEditor({context,onClose}) {
   }
   const left = item.inSec, right = item.outSec
   const from = selection?.fromSec ?? left, to = selection?.toSec ?? right
+  const listenFrom = contextAudio ? Math.max(left,from-1) : from
+  const listenTo = contextAudio ? Math.min(right,to+1) : to
   const at = Math.round(from*rate)
   const local = selection && regions.find(r => r.start <= at && at < r.end)
   const selected = {...global,...local?.settings}
@@ -120,10 +123,10 @@ export function SvcEditor({context,onClose}) {
     player.pause()
     if (Number.isFinite(a) && Number.isFinite(b) && a>=left && b<=right && b-a>=0.001) {
       setSelection({fromSec:a,toSec:b})
-      player.seek(timeline(a))
+      player.seek(timeline(contextAudio ? Math.max(left,a-1) : a))
     }
   }
-  function play(start=from, raw=source, backing=mix) {
+  function play(start=listenFrom, raw=source, backing=mix) {
     const id = raw ? original : preview ? 'svc:'+preview.token : material.id
     const tracks = project.tracks.map(track => {
       const target = track.items.some(i => i.id===item.id)
@@ -131,7 +134,7 @@ export function SvcEditor({context,onClose}) {
         items:track.items.flatMap(i => i.id===item.id ? [{...i,material:id,muted:false}] : backing ? [i] : [])}
     })
     player.setProject({...project,tracks})
-    void player.play(timeline(start),{until:timeline(to),onEnd:()=>repeat.current?.()})
+    void player.play(timeline(start),{until:timeline(listenTo),onEnd:()=>repeat.current?.()})
   }
   repeat.current = () => { if (loop && alive.current) play() }
   async function render() {
@@ -142,7 +145,7 @@ export function SvcEditor({context,onClose}) {
       if (!alive.current) { forget(data.token); return }
       forget(token.current)
       token.current=data.token
-      setPreview(data); setSource(false); player.seek(timeline(from))
+      setPreview(data); setSource(false); player.seek(timeline(listenFrom))
     } catch (e) { setError(e.message) }
     finally { setBusy(false) }
   }
@@ -193,8 +196,12 @@ export function SvcEditor({context,onClose}) {
       selection && h('div',{style:{position:'absolute',insetBlock:0,left:pct(from),right:100*(right-to)/(right-left)+'%',background:'#458aff25',borderInline:'1px solid '+C.accent}}),
       h('div',{style:{position:'absolute',insetBlock:0,left:pct(current),width:2,background:C.warn}})),
     h('div',{style:row},
-      h(Btn,{onClick:()=>player.playing||player.preparing?player.pause():play(current>=from && current<to ? current : from)},player.playing||player.preparing?'暂停':'播放'),
-      h(Btn,{onClick:()=>play(from)},'从头听'),
+      h(Btn,{onClick:()=>player.playing||player.preparing?player.pause():play(current>=listenFrom && current<listenTo ? current : listenFrom)},player.playing||player.preparing?'暂停':'播放'),
+      h(Btn,{onClick:()=>play()},'从头听'),
+      selection && h(Switch,{label:'连听前后各 1 秒',checked:contextAudio,onChange:v=>{
+        player.pause();setContextAudio(v);player.seek(timeline(v ? Math.max(left,from-1) : from))
+      }}),
+      selection && contextAudio && h('span',{style:S.desc},'试听 '+seconds(listenFrom)+'–'+seconds(listenTo)+' 秒，调整范围不变'),
       h(Btn,{disabled:!preview&&!old,onClick:()=>{setSource(!source);if(player.playing)play(current,!source)}},source?'正听原声 · 切换转换':'正听转换 · 切换原声'),
       h(Switch,{label:'循环',checked:loop,onChange:setLoop}),
       h(Switch,{label:'带伴奏',checked:mix,onChange:v=>{setMix(v);if(player.playing)play(current,source,v)}})),
@@ -203,6 +210,8 @@ export function SvcEditor({context,onClose}) {
       h('div',{style:row},'目标声线',
         h(Select,{title:'目标声线',value:voice?.id ?? '',options:[...(!voice?[{value:'',label:'请选择可用声线'}]:[]),...voices.map(v=>({value:v.id,label:v.name}))],
           onChange:id=>adjust({voice:id})}),
+        !old && voice && !edits.some(e=>e.settings?.voice) && h('span',{style:S.desc},'预选声线，可切换'),
+        voice?.preset && h('span',{style:S.desc},info.recommended?.find(v=>v.id===voice.preset)?.terms),
         h(Btn,{disabled:busy || !voice,onClick:()=>selection?adjust(null):change({reset:true,settings:{voice:voice.id}})},selection?'恢复跟随整段':'恢复推荐值并清除局部调整')),
       ...controls.map(([key,label,min,max,step,hint])=>h('div',{key},
         h('div',{style:row},h('span',{style:{width:88}},label),

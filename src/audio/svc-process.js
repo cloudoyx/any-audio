@@ -31,7 +31,7 @@ export function convertVocal({ runtime, device, voice, settings, input, out }) {
     if (!current || current.python !== python || current.device !== device) {
       await current?.worker.stop()
       const worker = createSingingProcess({ command: python, args: ['-I', svcWorker, 'serve', device],
-        cwd, env: svcEnv(cwd), conversion: true, device })
+        cwd, env: svcEnv(cwd), conversion: true, device, singTimeoutMs: 30 * 60 * 1000 })
       current = { python, device, worker }
     }
     // FAISS on Windows does not reliably accept non-ASCII absolute paths.

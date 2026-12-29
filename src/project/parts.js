@@ -5,6 +5,7 @@ import { resolveMaterialScore } from './score.js'
 
 export async function sourceParts(dir, material) {
   const { source, kind } = material
+  if (source?.svc) return null
   const singing = Boolean(source?.score || kind === 'sing')
   if (singing) {
     const { score, reason } = await resolveMaterialScore(dir,material)

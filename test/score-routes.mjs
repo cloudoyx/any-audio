@@ -166,6 +166,23 @@ await test('GET score returns the notes saved with the material', async () => {
   assert.equal(response.data.method, 'direct', 'a direct take is not marked as ear-sourced')
 })
 
+await test('converted vocal is editable by conversion only, even with score recovery installed', async () => {
+  const svc = { original:materialId, settings:{voice:'v'}, regions:[] }
+  const {material} = await importGeneratedMaterial(repoRoot,projectId,{
+    sourcePath:join(scratch,'base.wav'), kind:'sing', snapshotKind:'svc',
+    snapshot:svc, svc, tool:'anyaudio_sing', label:'换声',
+  })
+  const {data} = await call('/clipbay/score',{query:{id:material.id}})
+  assert.equal(data.reasonCode,'svc')
+  assert.equal(data.capabilities.recognize,false)
+  assert.equal(data.capabilities.importScore,false)
+  for (const action of ['recognize','import']) {
+    const result = await call('/clipbay/score/'+action,{method:'POST',body:{id:material.id}})
+    assert.equal(result.status,400)
+    assert.match(JSON.stringify(result.data),/换声素材/)
+  }
+})
+
 await test('a legacy material reports what it has and refuses to invent notes', async () => {
   const legacyId = 'mat_legacyroute'
   const dir = projectDir(repoRoot, projectId)

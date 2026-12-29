@@ -1,22 +1,47 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile, readFile } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import { setStorageRoot } from '../src/storage.js'
+import { manageSvc } from '../src/audio/svc-install.js'
+import { singToolDefinition } from '../src/tools/sing.js'
+import { composition } from '../src/project/composition.js'
+import { resolveMaterialScore } from '../src/project/score.js'
+import { freeTrack, placeClip } from '../src/project/attach.js'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { encodeWav } from '../src/audio/wav.js'
-import { createProject, readMaterialIndex } from '../src/project/store.js'
+import { encodeWav, parseWav } from '../src/audio/wav.js'
+import { createProject, readMaterialIndex, readProject, saveProject } from '../src/project/store.js'
 import { importGeneratedMaterial } from '../src/project/import.js'
-import { deleteMaterial } from '../src/project/materials.js'
+import { deleteMaterial, materialPath } from '../src/project/materials.js'
 import { previewSvc, previewFor, applySvc, discardSvc } from '../src/project/svc.js'
 
 const root = await mkdtemp(join(tmpdir(),'换声 验收-'))
 const wav = encodeWav({sampleRate:48000,channels:[new Float32Array(48000), new Float32Array(48000)]})
+setStorageRoot(root)
+const mono = encodeWav({sampleRate:48000,channels:[new Float32Array(48000)]})
 const voices = [{id:'v',name:'甲',available:true,index:'i'},{id:'b',name:'乙',available:true}]
 const mock = {
   status:async()=>({device:'cpu',voices}),
-  convert:async({out})=>{await writeFile(out,wav);return {device:'cpu'}},
+  convert:async({out})=>{await writeFile(out,mono);return {device:'cpu'}},
 }
 try {
   const {id} = await createProject(root,{name:'测试'})
+  const call = args=>singToolDefinition.execute({projectId:id,...args},{agent:{workspaceRoot:root}})
+  assert.equal((await call({mode:'voices'})).installed,false)
+  await assert.rejects(manageSvc({action:'device',device:'cpu'}),/尚未安装/)
+  await assert.rejects(manageSvc({action:'uninstall'}),/尚未安装/)
+  const custom = {action:'voice',voice:'custom',name:'测试',trusted:true,file:join(root,'G_1000.pth')}
+  await assert.rejects(manageSvc({...custom,trusted:false}),/可信/)
+  await assert.rejects(manageSvc(custom),/训练中间/)
+  custom.file = join(root,'test.pth')
+  await writeFile(custom.file,Buffer.alloc(0))
+  await assert.rejects(manageSvc(custom),/大小异常/)
+  await writeFile(custom.file,Buffer.alloc(128))
+  await assert.rejects(manageSvc(custom),/请先安装/)
+  const duplicate = createHash('sha256').update(await readFile(custom.file)).digest('hex')
+  await mkdir(join(root,'svc','voices',duplicate),{recursive:true})
+  await assert.rejects(manageSvc(custom),/相同声线/)
+  assert.equal((await readFile(custom.file)).length,128)
   const sourcePath = join(root,'原声.wav')
   await writeFile(sourcePath,wav)
   const {material} = await importGeneratedMaterial(root,id,{sourcePath,kind:'sing',tool:'anyaudio_sing',label:'原声',snapshotKind:'sing',snapshot:{text:'测试'}})
@@ -31,6 +56,21 @@ try {
   await assert.rejects(applySvc(root,id,token,'other'),/改变/)
   const saved = await applySvc(root,id,token,material.id)
   assert.equal(saved.source.svc.original,material.id)
+  const disk = parseWav(await readFile(await materialPath(root,id,saved.id)))
+  assert.equal(disk.channels.length,2)
+  assert.equal(saved.channels,disk.channels.length)
+  const project = await readProject(root,id)
+  const track = freeTrack(project,{name:'主唱',category:'tts',startSec:0,endSec:1})
+  const clip = placeClip(track,saved,{startSec:0})
+  await saveProject(root,project)
+  const before = await readProject(root,id)
+  const summary = await composition(root,id,{mode:'summary'})
+  assert.deepEqual(summary.unavailable,[])
+  assert.equal(summary.voices[0].source,'svc')
+  assert.equal((await resolveMaterialScore(root,saved)).reasonCode,'svc')
+  assert.equal((await call({mode:'inspect',materialId:saved.id,itemId:clip.id})).svc.original,material.id)
+  await assert.rejects(call({mode:'convert',materialId:saved.id,itemId:clip.id,edits:[{settings:{voice:'missing'}}]}),/缺失/)
+  assert.deepEqual(await readProject(root,id),before)
   assert.equal(saved.source.svc.regions[0].settings.voice,'b')
   assert.throws(()=>previewFor(root,id,token),/失效/)
   await assert.rejects(deleteMaterial(root,id,material.id),/依赖/)

@@ -42,6 +42,18 @@ function describe(project,entries,args) {
   for (const entry of entries) {
     const { track, item, parts, error } = entry
     if (item.startSec >= end || item.startSec + item.outSec - item.inSec <= start) continue
+    const svc = entry.material?.source?.svc
+    if (svc) {
+      const part = { name:entry.material.source.label || '换声' }
+      if (selected(entry,part,args)) {
+        const stop = item.startSec + item.outSec - item.inSec
+        voices.push({ track:track.name,trackId:track.id,clip:item.id,material:item.material,
+          part:part.name,source:'svc',original:svc.original,count:0,muted:track.muted || item.muted,
+          solo:track.solo,start:Math.max(start,item.startSec),end:Math.min(end,stop) })
+        for (const s of spans) if (s.bounds && item.startSec < s.bounds.end && stop > s.bounds.start) s.parts.add(part.name)
+      }
+      continue
+    }
     if (!parts && selected(entry,{},args)) unavailable.push({ track:track.name, clip:item.id, reason:error || '无谱面' })
     for (const part of parts ?? []) {
       if (!selected(entry,part,args)) continue

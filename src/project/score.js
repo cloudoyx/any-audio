@@ -727,6 +727,7 @@ export async function resolveMaterialScore(projectDirPath, material) {
     reasonCode: 'none',
     reason: '',
   }
+  if (source.svc) return { ...base, reasonCode:'svc', reason:'换声素材请使用歌声转换窗口调整' }
   const scoreRel = typeof source.score === 'string' ? source.score : null
   if (scoreRel) {
     try {

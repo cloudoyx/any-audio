@@ -308,7 +308,7 @@ function publicScoreStatus(status, { recognize = false, recognizeHint = '' } = {
     createdAt: status.score?.createdAt ?? null,
     legacy: status.legacy,
     capabilities: {
-      importScore: true,
+      importScore: status.reasonCode !== 'svc',
       recognize,
       recognizeHint: recognize
         ? '从人声恢复成估算谱；只有你点击才会写入，原音频不改动。'
@@ -568,9 +568,9 @@ async function handle(req, res, { url, method, path, ctx }) {
     await requireProject(root, projectId)
     const material = await materialFor(root, projectId, projectIdOf(url))
     const status = await resolveMaterialScore(projectDir(root, projectId), material)
-    const eligible = material.kind === 'sing' && !status.editable
+    const eligible = material.kind === 'sing' && !material.source?.svc && !status.editable
     const recognize = eligible && earsRecoveryAvailable(await earsReady())
-    return json(res, 200, publicScoreStatus(status, { recognize }))
+    return json(res, 200, publicScoreStatus(status, { recognize, recognizeHint: material.source?.svc ? status.reason : '' }))
   }
 
   if (path === '/clipbay/score/import') {
@@ -583,6 +583,7 @@ async function handle(req, res, { url, method, path, ctx }) {
     if (!materialId) throw new RouteError(400, 'material id is required')
     const material = await materialFor(root, projectId, materialId)
     const dir = projectDir(root, projectId)
+    if (material.source?.svc) throw new RouteError(400, '换声素材请使用歌声转换窗口调整')
     const current = await resolveMaterialScore(dir, material)
     if (current.editable && body?.replace !== true) {
       throw new RouteError(409, '这个素材已经有谱；要替换请明确传 replace:true')
@@ -678,6 +679,7 @@ async function handle(req, res, { url, method, path, ctx }) {
     const materialId = String(body?.id ?? '').trim()
     if (!materialId) throw new RouteError(400, 'material id is required')
     const material = await materialFor(root, projectId, materialId)
+    if (material.source?.svc) throw new RouteError(400, '换声素材没有可恢复的演唱谱面')
     if (material.kind !== 'sing') {
       throw new RouteError(400, '只有演唱素材可以恢复谱；普通音频不在这里识谱')
     }
