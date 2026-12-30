@@ -133,6 +133,7 @@ async function installVoice(body, ctx, scratch) {
   await atomicWriteJson(join(dir, 'voice.json'), { id, name, index: hash, preset: preset?.id,
     defaults: preset?.defaults ?? { retrieval: hash ? 0.3 : 0, dynamics: 1 } })
   await mkdir(voicesDir(), { recursive: true })
+  ctx.signal?.throwIfAborted()
   await rename(dir, target)
 }
 
@@ -183,6 +184,7 @@ async function installRuntime({ accelerator = 'cpu' }, ctx) {
     note('检查转换引擎')
     await run([svcWorker, 'check', accelerator])
     const old = existsSync(active()) ? await readJson(active()) : null
+    ctx.signal?.throwIfAborted()
     await atomicWriteJson(active(), { dir, accelerator, device: 'auto' })
     if (old && /^runtime-[a-f0-9-]+$/.test(old.dir)) await rm(join(svcRoot(), old.dir), { recursive:true, force:true }).catch(() => {})
   } catch (e) {
@@ -204,12 +206,14 @@ export async function setupSvc(body, ctx = {}, { status = svcStatus, manage = ma
     await manage({ action:'install', accelerator:body.accelerator }, ctx)
   }
   if (preset && !local) {
+    ctx.signal?.throwIfAborted()
     ctx.onProgress?.({ message:'安装声线 · ' + preset.name, received:0, total:0 })
     await manage({ action:'voice', voice:preset.id }, ctx)
   }
 }
 
 export async function manageSvc(body, ctx = {}) {
+  ctx.signal?.throwIfAborted()
   if (body.action === 'setup') return setupSvc(body, ctx)
   const root = svcRoot()
   await mkdir(join(root,'downloads'), { recursive:true })

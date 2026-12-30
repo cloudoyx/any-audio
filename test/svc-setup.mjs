@@ -1,6 +1,16 @@
 // No network, no runtime. Exercise the real host-side sequencing with fake installers.
 import assert from 'node:assert/strict'
 import { setupSvc } from '../src/audio/svc-install.js'
+import { runProcess } from '../src/audio/singing-install.js'
+
+const cancelled = new AbortController()
+const phases = []
+await assert.rejects(setupSvc({voice:'sweet',accelerator:'cpu'}, {signal:cancelled.signal}, {
+  status:async()=>({installed:false,voices:[]}),
+  manage:async body=>{phases.push(body.action);cancelled.abort()},
+}),{name:'AbortError'})
+assert.deepEqual(phases,['install'])
+await assert.rejects(runProcess(process.execPath,['--version'],{signal:cancelled.signal}),{name:'AbortError'})
 
 const state = {installed:false, voices:[]}
 const calls = []

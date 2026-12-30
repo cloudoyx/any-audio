@@ -248,6 +248,7 @@ async function downloadArtifact(spec, dest, ctx) {
  * the voicebank step, so its staging file is the only idempotency marker.
  */
 export async function ensureStagedArtifact(spec, dest, ctx) {
+  ctx.signal?.throwIfAborted()
   if (existsSync(dest)) {
     try {
       if (await sha256File(dest) === spec.sha256) {
@@ -271,6 +272,7 @@ function urlLabel(url) {
 }
 
 export async function runProcess(command, args, { signal, onLine, cwd, env } = {}) {
+  signal?.throwIfAborted()
   // DSH's sandbox forbids capturing a child's output through pipes (EPERM), and
   // a bare spawn failure used to surface as only "exited with code 1". Redirect
   // stdout/stderr to temp files instead: no pipe, and the full output survives
@@ -282,6 +284,8 @@ export async function runProcess(command, args, { signal, onLine, cwd, env } = {
   const err = await open(errPath, 'w')
   try {
     await new Promise((resolvePromise, rejectPromise) => {
+      // An abort during the async setup above won't reach a new listener.
+      signal?.throwIfAborted()
       const child = spawn(command, args, { windowsHide: true, cwd, env, stdio: ['ignore', out.fd, err.fd] })
       const onAbort = () => child.kill()
       signal?.addEventListener?.('abort', onAbort, { once: true })

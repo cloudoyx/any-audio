@@ -622,7 +622,8 @@ await step('问题4：后端 EARS_STATUS_SCHEMA 为 3，前端设置页与引导
   const bundle = readFileSync(join(repoRoot, 'lib', 'client.js'), 'utf8')
   assert.equal(EARS_STATUS_SCHEMA, 3)
   assert.match(settingsSrc, /const EARS_STATUS_SCHEMA = 3/)
-  assert.match(onboardingSrc, /Number\(status\.schema \?\? 0\) < 3/)
+  assert.match(settingsSrc, /Number\(status\.schema \?\? 0\) < EARS_STATUS_SCHEMA/)
+  assert.match(onboardingSrc, /earsStatusStale\(status\)/)
   assert.doesNotMatch(bundle, /const EARS_STATUS_SCHEMA = 2\b/)
 })
 
@@ -820,17 +821,23 @@ await step('问题4引导页（EarsStep 真实渲染）：schema 1 / 2 旧后台
     return renderText(node.props?.children)
   }
   const propsFor = (schema) => ({
-    status: { ok: true, schema, base: { installed: true }, ready: { separate: true, transcribe: true, score: true } },
+    status: { ok: true, schema, base: { installed: true }, components: [
+      {id:'separate',installed:true}, {id:'score',installed:true}, {id:'music',installed:false},
+    ] },
     job: null, note: '', busy: '', onInstall: () => {}, onClose: () => {}, onNext: () => {},
   })
   for (const schema of [1, 2]) {
     const tree = mod.EarsStep(propsFor(schema))
     const txt = renderText(tree)
     assert.ok(txt.includes('重启一次 DSH'), `EarsStep schema ${schema} prompts reload, got: ${txt}`)
-    assert.ok(!txt.includes('安装耳朵'), `EarsStep schema ${schema} hides install button`)
+    assert.ok(!txt.includes('安装所选'), `EarsStep schema ${schema} hides install button`)
   }
   const okTxt = renderText(mod.EarsStep(propsFor(3)))
-  assert.ok(!okTxt.includes('重新加载一次'), 'schema 3 EarsStep does not ask for reload')
+  assert.ok(!okTxt.includes('重启一次 DSH'), 'schema 3 EarsStep does not ask for reload')
+  assert.ok(okTxt.includes('安装所选'), 'schema 3 shows the selective install button')
+  const incomplete = propsFor(3)
+  incomplete.status.components = []
+  assert.ok(renderText(mod.EarsStep(incomplete)).includes('重启一次 DSH'))
 })
 
 console.log(`\n${passed} passed, ${failed} failed`)
