@@ -4,22 +4,40 @@ AnyAudio itself is MIT licensed (see `LICENSE`). This file lists every external
 component that the plugin uses, downloads, or was designed after.
 
 ## Runtime dependencies
+### Optional singing voice conversion (SVC)
 
-**Optional singing voice conversion.** Applio 3.7.2 is installed separately
-from <https://github.com/IAHispano/Applio/releases/tag/3.7.2>. Review the
-upstream MIT license and terms of use. ContentVec and RMVPE files are
-downloaded from the Applio model repository. Their respective upstream
-terms apply. No voice weights or recordings are bundled in AnyAudio.
+AnyAudio does not bundle the conversion engine, model weights, retrieval
+indexes or training recordings in the plugin. Installing a component does
+not extend AnyAudio's MIT license to that component or to a song or recording.
 
-- 大肥鱼·清甜 — 大肥鱼 RVC 演唱版 v1 by YinZilu / 尹紫鹭幻想社.
-  Unmodified weights and index, CC BY-NC 4.0, attribution and noncommercial
-  use required. <https://github.com/HermitST/dafeiyu-rvc> and
-  <https://creativecommons.org/licenses/by-nc/4.0/>. Artwork and example
-  recordings have separate rights.
-- 大肥鱼·软萌 — FeiyuVoice-RVC v2 by Esmerubphire, v1 retrieval index,
-  source audio credited to 星落落_oi. The publisher grants no blanket
-  open-source or commercial license. Consult the publisher for other uses.
-  <https://huggingface.co/Esmerubphire/FeiyuVoice-RVC> (NOTICE and COPYRIGHT).
+- **Engine** — [Applio 3.7.2](https://github.com/IAHispano/Applio/releases/tag/3.7.2)
+  is installed separately. See its [MIT license](https://github.com/IAHispano/Applio/blob/3.7.2/LICENSE)
+  and [Terms of Use](https://github.com/IAHispano/Applio/blob/3.7.2/TERMS_OF_USE.md),
+  including permission to process the input material and respect for privacy.
+  The CPU or GPU runtime and its dependencies retain their own licenses.
+- **Base models** — [Applio resources](https://huggingface.co/IAHispano/Applio/tree/main/Resources)
+  supply ContentVec (content features) and RMVPE (pitch detection).
+  Check the respective model terms separately from the engine code.
+- **大肥鱼·清甜** — [大肥鱼 RVC v1, singing edition](https://github.com/HermitST/dafeiyu-rvc)
+  by YinZilu / 尹紫鹭幻想社. The installer extracts the unmodified singing
+  weights and matching index from the v1.0.0 release. Both are licensed
+  under [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/).
+  Noncommercial use only under this license. When sharing, credit the author,
+  link the source and license and indicate changes. Artwork and demonstration
+  recordings are separate. See the [author's notice](https://github.com/HermitST/dafeiyu-rvc/blob/main/NOTICE.md).
+- **大肥鱼·软萌** — [FeiyuVoice-RVC](https://huggingface.co/Esmerubphire/FeiyuVoice-RVC)
+  by Esmerubphire, also available on [ModelScope](https://www.modelscope.cn/models/Esmerubphire/FeiyuVoice-RVC).
+  The installer pairs the v2 weights with the v1 index. The author credits
+  星落落_oi for source audio authorized for training. Do not assume this
+  authorizes commercial use or redistribution. Check [COPYRIGHT](https://huggingface.co/Esmerubphire/FeiyuVoice-RVC/blob/main/COPYRIGHT.md)
+  and [NOTICE](https://huggingface.co/Esmerubphire/FeiyuVoice-RVC/blob/main/NOTICE.md)
+  and obtain permission for uses not covered.
+
+For custom voices, check the terms for both the weights and any index.
+Before publishing a conversion, separately verify rights to the voice,
+composition, lyrics, backing track and source performance.
+
+### Other runtime dependencies
 
 **spessasynth_core** — version 4.3.22, Apache License 2.0.
 Pure TypeScript SoundFont / MIDI synthesizer used to render notes to audio.
