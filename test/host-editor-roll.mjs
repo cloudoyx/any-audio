@@ -138,7 +138,7 @@ try {
       dataDir: join(scratch, `${host.dir}-data`), roots: [workspace], portBase: 0, portSpan: 1, writeAddress: false,
     })
     const info = await bridge.start()
-    if (liveSvc) setStorageRoot(join(root,'output','换声 验收'))
+    setStorageRoot(liveSvc ? join(root,'output','换声 验收') : join(scratch,host.dir+'-data'))
     const page = await browser.newPage({ viewport: { width: 1400, height: 800 } })
     page.setDefaultTimeout(6000)
     const errors = []
@@ -189,7 +189,10 @@ try {
           return [r.left + r.width * 0.45, r.top + r.height * 0.65]
         })
         await page.mouse.click(...point)
-        await page.getByRole('button',{name:'换声',exact:true}).click()
+        const head = page.getByText('主唱',{exact:true}).first().locator('../..')
+        assert.equal(await page.getByRole('button',{name:'换声',exact:true}).count(),1)
+        assert.equal(await head.getByRole('button',{name:'改谱',exact:true}).count(),1)
+        await head.getByRole('button',{name:'换声',exact:true}).click()
         const svc = page.getByRole('dialog',{name:'歌声转换'})
         const wave = await svc.locator('canvas').first().boundingBox()
         await page.mouse.move(wave.x+wave.width*0.3,wave.y+20)

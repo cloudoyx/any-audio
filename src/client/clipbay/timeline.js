@@ -260,8 +260,14 @@ function Clip({ item, track, peaks, scale, height, color, selected, preview, aud
   )
 }
 
-function TrackHead({ track, active, audible = true, height, headWidth = HEAD_WIDTH, levelDb = null, surface = '#ffffff', style = null, compact = false, showScoreEntry = false, onSelect, onEdit, onOpenScore }) {
+function TrackHead({ track, active, audible = true, height, headWidth = HEAD_WIDTH, levelDb = null, surface = '#ffffff', style = null, compact = false, showScoreEntry = false, onSelect, onEdit, onOpenSvc, onOpenScore }) {
   const [name, setName] = useState(track.name)
+  const svcEntry = onOpenSvc && h(Btn, {
+    onClick: event => { event.stopPropagation(); onOpenSvc() },
+    title: tr('歌声转换', 'Convert vocal'),
+    style: { padding: '0 4px', fontSize: 9, lineHeight: 1.5, flex: '0 0 auto',
+      color: '#a5d6ff', borderColor: '#4c6e99', background: '#213953' },
+  }, tr('换声', 'Voice'))
   const [editing, setEditing] = useState(false)
 
   useEffect(() => { setName(track.name) }, [track.name])
@@ -321,6 +327,7 @@ function TrackHead({ track, active, audible = true, height, headWidth = HEAD_WID
           title: t('双击改名'),
           style: { fontSize: 11, fontWeight: 600, flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
         }, track.name),
+      !showScoreEntry && svcEntry,
       // 改谱 lives on the head because the entry is per singing track (方案 §4).
       // It is drawn only when a 卷帘窗 is registered *and* this track has a sing
       // material — a build without the editor shows no button at all, rather than
@@ -370,17 +377,18 @@ function TrackHead({ track, active, audible = true, height, headWidth = HEAD_WID
         : null,
       h('span', { style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } },
         levelDb === null ? t('电平未知') : `${levelDb.toFixed(1)} dBFS ${t('素材')}`),
+      showScoreEntry && svcEntry,
     ),
   )
 }
 
-function TrackRow({ track, peaksById, scale, active, headWidth, rowHeight, style, compact, showScoreEntry = false, audible = true, levelDb = null, surface, onSelect, onEdit, onOpenScore, drag, selection, onClipPointerDown, onClipSelect, onClipOpen, onOpenEnvelope, range, onRangeStart }) {
+function TrackRow({ track, peaksById, scale, active, headWidth, rowHeight, style, compact, showScoreEntry = false, audible = true, levelDb = null, surface, onSelect, onEdit, onOpenSvc, onOpenScore, drag, selection, onClipPointerDown, onClipSelect, onClipOpen, onOpenEnvelope, range, onRangeStart }) {
   const height = rowHeight
   const band = range && range.trackId === track.id && range.toSec > range.fromSec
   return h('div', {
     style: { display: 'flex', borderBottom: `1px solid ${C.border}` },
   },
-    h(TrackHead, { track, active, audible, height, headWidth, levelDb, surface, style, compact, showScoreEntry, onSelect, onEdit, onOpenScore }),
+    h(TrackHead, { track, active, audible, height, headWidth, levelDb, surface, style, compact, showScoreEntry, onSelect, onEdit, onOpenSvc, onOpenScore }),
     // 空白的轨道区域就是框选/定位面：事件挂在轨道体本身，因为它在无片段处
     // 才是真正被点到的元素；片段自己会 stopPropagation，不会误触发。
     h('div', {
@@ -425,7 +433,7 @@ function TrackRow({ track, peaksById, scale, active, headWidth, rowHeight, style
   )
 }
 
-export function Timeline({ root, projectId, project, materials, transport, onEdit, selection, onSelect, onClipOpen, onOpenEnvelope, onOpenScore, onMentionPayload, refreshMaterials, onUndo, onRedo, range, onRange, onClearSelection, scale = 60, onScale, fitToken = 0, rowHeight = TRACK_HEIGHT, onVisibleSpan, keyboardSuspended = false }) {
+export function Timeline({ root, projectId, project, materials, transport, onEdit, selection, onSelect, onClipOpen, onOpenEnvelope, onOpenSvc, onOpenScore, onMentionPayload, refreshMaterials, onUndo, onRedo, range, onRange, onClearSelection, scale = 60, onScale, fitToken = 0, rowHeight = TRACK_HEIGHT, onVisibleSpan, keyboardSuspended = false }) {
   const [activeTrackId, setActiveTrackId] = useState(project.tracks[0]?.id ?? null)
   const [headWidth, setHeadWidth] = useState(HEAD_WIDTH)
   const peaksById = usePeaks(root, projectId, materials)
@@ -828,6 +836,13 @@ export function Timeline({ root, projectId, project, materials, transport, onEdi
               : canEditScore(track, materialById)),
             // The context is built here, where the arrangement and the transport
             // already are; the panel decides what to do with it.
+            onOpenSvc: onOpenSvc && track.items.some(i => {
+              const m = materialById.get(i.material)
+              return m && (m.kind === 'sing' || track.category === 'tts' || selection?.itemId === i.id)
+            }) ? () => {
+              const item = track.items.length === 1 ? track.items[0] : track.items.find(i => i.id === selection?.itemId)
+              onOpenSvc(track, item, materialById.get(item?.material))
+            } : undefined,
             onOpenScore: () => onOpenScore?.({
               root,
               projectId,

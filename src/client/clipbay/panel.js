@@ -1266,17 +1266,6 @@ export function ProjectShell({ root, projectId, onBack, inputActions, useInput, 
       h('span', { style: { width: 1, height: 18, background: C.border, margin: '0 2px' } }),
       h(ZoomControls, { setScale, fitAll }),
       h(GridControls, { grid, onChange: setGrid, settings: musicSettings, root, project, materials, selectedId: selectedItem?.id, pause: transport.pause, position: transport.positionSec ?? 0 }),
-      selectedItem && selectedMaterial ? h(Btn, {title:'歌声转换', onClick:() => {
-        transport.pause()
-        setRollState({roll:{Render:SvcEditor},context:{root,projectId,project,item:selectedItem,material:selectedMaterial,update,refreshMaterials}})
-      }},'换声') : null,
-      selectedItem ? h('button', {
-        type: 'button',
-        onClick: () => openEnvelopeEditor(selectedTrack?.id, selectedItem.id, envelopeTarget?.itemId === selectedItem.id ? envelopeTarget.kind : 'gainDb'),
-        title: tr('打开所选片段的音量 / 声像包络曲线编辑器', 'Open volume / pan envelopes for the selected clip'),
-        style: { ...S.btn(envelopeTarget?.itemId === selectedItem.id ? 'primary' : 'normal'), ...TOOL_BTN, padding: '4px 8px' },
-        'data-open-envelope-button': true,
-      }, tr('∿ 包络', '∿ Envelopes')) : null,
       h('span', { style: { flex: 1 } }),
       h(Btn, {
         onClick: () => setDensity(density === 'compact' ? 'standard' : 'compact'),
@@ -1335,6 +1324,14 @@ export function ProjectShell({ root, projectId, onBack, inputActions, useInput, 
           onSelect: selectClip,
           onClipOpen: () => { setDockOpen(true); setDockView('clip') },
           onOpenEnvelope: openEnvelopeEditor,
+          onOpenSvc: (track, item, material) => {
+            if (!item) return setEditError(tr('请先在这条轨道上选择要换声的片段。', 'Select a clip on this track first.'))
+            if (!material) return setEditError(tr('找不到该片段的素材。', 'Clip material is missing.'))
+            setEditError('')
+            selectClip(track.id, item.id)
+            transport.pause()
+            setRollState({ roll: { Render: SvcEditor }, context: { root, projectId, project, item, material, update, refreshMaterials } })
+          },
           onOpenScore: openScore,
           onMentionPayload: setRollMention,
           refreshMaterials,

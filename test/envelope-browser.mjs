@@ -258,7 +258,7 @@ try {
   await page.mouse.click(clipPoint.x, clipPoint.y)
   await page.locator('[data-envelope-property-entry="itm_a"]').waitFor()
 
-  await test('入口可发现：属性面板、时间线片段按钮和工具栏按钮都能打开编辑器', async () => {
+  await test('属性面板和片段入口保留，显示工具栏不再重复包络按钮', async () => {
     assert.equal(await page.locator('[data-envelope-property-entry="itm_a"]').count(), 1)
     assert.equal(await page.locator('[data-envelope-entry="itm_a"]').count(), 1)
     await page.locator('[data-envelope-property-entry="itm_a"] button').first().click()
@@ -266,13 +266,14 @@ try {
     assert.equal(await page.locator('[data-envelope-editor]').getAttribute('data-kind'), 'gainDb')
     assert.equal(await page.locator('[data-envelope-empty]').count(), 1)
     assert.match(await page.locator('[data-envelope-hint]').innerText(), /双击加点/)
-    // Close via X and reopen through the timeline clip button, then close and use toolbar.
+    // Close via X and reopen through the timeline clip button.
     await page.locator('[data-env-close]').click()
     assert.equal(await page.locator('[data-envelope-editor]').count(), 0)
     await page.locator('[data-envelope-entry="itm_a"]').click()
     await page.locator('[data-envelope-editor]').waitFor()
     await page.locator('[data-env-close]').click()
-    await page.locator('[data-open-envelope-button]').click()
+    assert.equal(await page.locator('[data-open-envelope-button]').count(), 0)
+    await page.locator('[data-envelope-property-entry="itm_a"] button').first().click()
     await page.locator('[data-envelope-editor]').waitFor()
   })
 
