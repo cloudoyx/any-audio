@@ -325,6 +325,7 @@ await step('local third-party zip installs WITHOUT any SHA check, nested folder�
   // listSingingVoices 能扫到，下拉框可见
   const voices = await listSingingVoices({ root: zipRoot })
   assert(voices.voices.some((v) => v.name === 'Lianhua_DiffSinger_v2.1.50_beta'), 'voicebank not discoverable')
+  assert(voices.voices.find(v => v.name === 'Lianhua_DiffSinger_v2.1.50_beta').vocoderInstalled === true, 'bundled vocoder is present')
   assert(existsSync(join(zipRoot, '.voicebank-stage')) === false, 'staging dir should be cleaned')
 })
 
@@ -342,6 +343,7 @@ await step('local zip WITHOUT dsvocoder still installs (only dsconfig.yaml requi
   assert(existsSync(join(novoc, 'voicebank', 'MyCustomBank', 'dsconfig.yaml')), 'dsconfig missing')
   // No staged package in this root, so no vocoder is conjured out of thin air.
   assert(existsSync(join(novoc, 'voicebank', 'MyCustomBank', 'dsvocoder', 'vocoder.yaml')) === false, 'should not have vocoder')
+  assert((await listSingingVoices({ root: novoc })).voices.find(v => v.name === 'MyCustomBank').vocoderInstalled === false, 'missing vocoder must not show ready')
 })
 
 await step('staged vocoder is extracted into a bank that ships none (vocoder.yaml present)', async () => {

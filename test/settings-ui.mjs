@@ -155,7 +155,8 @@ const fontsTree = FontsTab({ state: { fonts: fontState }, reload: () => {}, noti
 const fontsText = text(fontsTree)
 
 step('the sound-source page has the five sections in order', () => {
-  assert.deepEqual(titles(fontsTree), ['音源介绍', '推荐音源', '已安装', '安装自定义音源', '音源目录'])
+  assert.equal(fontsTree.children[0].props['aria-label'], '音源介绍')
+  assert.deepEqual(titles(fontsTree), ['推荐音源', '已安装', '安装自定义音源', 'VST3 运行环境', '音源目录'])
 })
 
 step('the sound-source page no longer offers a URL install', () => {
@@ -410,7 +411,7 @@ step('the sound-pack page recommends BaseSFX with a download button', () => {
 })
 
 step('the sound-pack page has the four sections in order', () => {
-  assert.deepEqual(titles(fxTree), ['推荐音效包', '已安装', '安装音效包', '音效包目录'])
+  assert.deepEqual(titles(fxTree), ['推荐音效包', '已安装', '安装自定义音效包', '音效包目录'])
 })
 
 step('the sound-pack folder comes from the host, not from a literal', () => {
@@ -769,7 +770,10 @@ step('a failed font download still offers the button again', () => {
 step('the diagnostics tab is gone and its actions live under Advanced', () => {
   assert.ok(!source.includes('诊断'), 'the diagnostics tab must be gone')
   assert.ok(source.includes('重新播放引导'), 'replay must still be reachable')
-  assert.ok(source.includes('音源搜索目录'), 'the font folders must still be reachable')
+  assert.ok(titles(fontsTree).includes('音源目录'), 'the font folders must still be reachable')
+  const advanced = AdvancedTab({ state: { config: {}, fonts: { directories: [] } }, reload: () => {}, notify: () => {} })
+  assert.ok(!titles(advanced).includes('音源搜索目录'), 'do not duplicate font folders under Advanced')
+  assert.ok(advanced.children.some(node => node.type?.name === 'MixTab'))
 })
 
 step('the advanced tab shows six tool switches that save on their own, and project has none', () => {
@@ -931,8 +935,9 @@ const singingTree = SingingTab({ state: singingState, reload: () => {}, notify: 
 const singingText = text(singingTree)
 
 step('the singing tab separates conversion from the three-step SVS setup', () => {
-  assert.equal(singingTree.children[0].type.name,'SvcSettings')
-  assert.deepEqual(titles(singingTree), ['按谱演唱 · SVS', '第一步：安装唱歌环境', '第二步：下载声库包', '第三步：安装声库包', '选声库', '选设备'])
+  assert.ok(singingText.includes('原创路线 · SVS') && singingText.includes('翻唱路线 · SVC'))
+  assert.ok(singingTree.children.some(panel => panel?.children?.some(child => child?.type?.name === 'SvcSettings')))
+  assert.deepEqual(titles(singingTree), ['第一步：安装唱歌环境', '第二步：下载声库包', '第三步：安装声库包', '默认声库', '使用设备', '环境管理', '翻唱需要安装哪些功能？'])
 })
 
 step('the environment button follows the runtime, not the whole singing readiness', () => {
@@ -1024,7 +1029,8 @@ step('every dropdown goes through the shared Select', () => {
 })
 
 step('the singing tab shows the GPU component status and CPU hint', () => {
-  const card = singingTree.children.find((element) => element?.props?.title === '选设备')
+  let card
+  walk(singingTree, el => { if (el?.props?.title === '使用设备') card = el })
   assert.ok(card, 'the device card is missing')
   const body = text(card)
   assert.ok(body.includes('显卡组件'), 'the GPU component status is missing')

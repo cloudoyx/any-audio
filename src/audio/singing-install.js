@@ -395,7 +395,8 @@ export async function listSingingVoices(options = {}) {
       if (!entry.isDirectory()) continue
       const dir = join(base, entry.name)
       if (existsSync(join(dir, 'dsconfig.yaml'))) {
-        voices.push({ name: entry.name, path: dir, installed: true })
+        voices.push({ name: entry.name, path: dir, installed: true,
+          vocoderInstalled: existsSync(join(dir, 'dsvocoder', 'vocoder.yaml')) })
       }
     }
   }

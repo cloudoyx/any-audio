@@ -6,7 +6,7 @@
  * one machine-wide config file — DSH's settings service is profile-scoped, so it
  * cannot be the source of truth.
  */
-import { h, Fragment, useState, useEffect, useCallback, useMemo, useRef, useSurface, C, S, bytes, Btn, Field, TextInput, NumberInput, Select, Switch, Notice, Card, HelpTip } from './ui.js'
+import { h, Fragment, useState, useEffect, useCallback, useRef, useSurface, C, S, bytes, Btn, Field, TextInput, NumberInput, Select, Switch, Notice, Card, HelpTip } from './ui.js'
 import { t, jobFailure, detectLanguage, setLanguage, setLanguagePreference, language } from './i18n.js'
 import { api, API } from './api.js'
 import { SvcSettings } from './svc-settings.js'
@@ -119,6 +119,15 @@ function fontLinks(font) {
 const VST3_NOTES = {
   'ample-bass-p-lite': '低音区音色有限',
   'ample-guitar-m-lite': '低音 E 弦不发声；效果音需按演奏法触发',
+}
+
+// Native disclosures keep the original inputs, selection and task listeners mounted.
+function Fold({ title, desc, children }) {
+  return h('details', { style: { ...S.card, display: 'block' } },
+    h('summary', { style: { ...S.cardTitle, cursor: 'pointer' } }, title),
+    h('div', { style: { ...S.list, marginTop: 10 } },
+      desc && h('p', { style: S.desc }, desc), children),
+  )
 }
 
 function FontsTab({ state, reload, notify }) {
@@ -562,7 +571,7 @@ function FontsTab({ state, reload, notify }) {
   }
 
   return h(Fragment, null,
-    h(Card, { inline: true, title: t('音源介绍'), desc: t('音源分两类，按需选择，也可以都装。') },
+    h('div', { 'aria-label': t('音源介绍') },
       h('div', { style: S.grid2 },
         h('div', { style: S.item },
           h('div', { style: S.itemHead },
@@ -583,8 +592,10 @@ function FontsTab({ state, reload, notify }) {
     h(Card, {
       inline: true,
       title: t('推荐音源'),
-      desc: t('作者精选。既有通用音源，也有专攻一种乐器的特色音源。'),
-      right: h(Btn, { onClick: reload }, t('刷新')),
+      right: h('div', { style: S.row },
+        !allRecommendedInstalled || showRecommended
+          ? h(Btn, { onClick: () => setShowRecommended(!showRecommended) }, showRecommended ? t('收起') : t('查看全部')) : null,
+        h(Btn, { onClick: reload }, t('刷新'))),
     },
       job ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4 } },
         h('div', { style: { ...S.row, justifyContent: 'space-between' } },
@@ -626,9 +637,9 @@ function FontsTab({ state, reload, notify }) {
         ? h('p', { style: S.desc }, t('还没有安装任何音源。从上面的推荐里挑一套，或在下面按文件安装。'))
         : h('div', { style: S.list }, [...fonts.rows.map(renderFontRow), ...installedVst3.map(renderVst3Row)]),
     ),
-    h(Card, { inline: true, title: t('安装自定义音源'), desc: t('装 SF2 或 VST3 音源，按下面的方式操作。') },
+    h(Fold, { title: t('安装自定义音源'), desc: t('导入音色文件，或扫描本机的虚拟乐器。') },
       h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6 } },
-        h('span', { style: S.label }, t('① 安装 SF2 音源')),
+        h('span', { style: S.cardTitle }, 'SF2 / SF3 / DLS'),
         h('div', { style: S.row },
           h('div', { style: { flex: '1 1 240px', minWidth: 0 } },
             h(TextInput, { value: customPath, onChange: setCustomPath, placeholder: t('粘贴 .sf2 / .sf3 / .dls 文件路径') }),
@@ -637,7 +648,7 @@ function FontsTab({ state, reload, notify }) {
         ),
       ),
       h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6 } },
-        h('span', { style: S.label }, t('② 安装 VST3 音源')),
+        h('span', { style: S.cardTitle }, t('VST3 插件')),
         h('div', { style: S.row },
           h('div', { style: { flex: '1 1 240px', minWidth: 0 } },
             h(TextInput, { value: vst3Path, onChange: setVst3Path, placeholder: t('粘贴 .vst3 插件路径') }),
@@ -680,8 +691,9 @@ function FontsTab({ state, reload, notify }) {
           }),
         ) : null,
       ),
-      h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6 } },
-        h('span', { style: S.label }, t('③ VST3 运行时（VST3 音源渲染需要）')),
+    ),
+    h(Card, { title: t('VST3 运行环境') },
+      h('div', { style: S.list },
         runtime === null
           ? h('p', { style: S.desc }, t('正在检测…'))
           : runtime.ok === false
@@ -702,7 +714,9 @@ function FontsTab({ state, reload, notify }) {
                   onClick: installRuntime,
                 }, t('安装运行时')),
               ),
-              h('div', { style: S.row },
+              h('details', null,
+                h('summary', { style: { ...S.desc, cursor: 'pointer' } }, t('依赖检查')),
+                h('div', { style: S.row },
                 h('span', { style: S.label }, t('依赖')),
                 ...['pedalboard', 'numpy', 'mido'].map(name => h('span', {
                   key: name,
@@ -712,6 +726,7 @@ function FontsTab({ state, reload, notify }) {
                     color: runtimeDeps[name] ? C.good : C.muted,
                   },
                 }, name)),
+                ),
               ),
               runtimeInstalled && !runtimeReady && !runtimeInstalling
                 ? h('div', { style: S.desc }, t('运行时已装好，但依赖不全；点「安装运行时」补齐。'))
@@ -733,14 +748,13 @@ function FontsTab({ state, reload, notify }) {
             ),
       ),
     ),
-    h(Card, { inline: true, title: t('音源目录'), desc: t('SF2 与 VST3 的存放位置。') },
+    h(Fold, { title: t('音源目录') },
       h('div', { style: S.item },
         h('div', { style: S.itemHead },
           kindBadge('sf2'),
           h('span', { style: { fontWeight: 600 } }, t('SF2 音源库')),
         ),
-        h('div', { style: S.mono }, fonts.directories.join('\n')),
-        h('div', { style: S.desc }, t('整台机器共用这一个音源库；环境变量 ANYAUDIO_FONTS 可以追加目录。')),
+        h('div', { style: { ...S.mono, whiteSpace: 'pre-wrap' } }, fonts.directories.join('\n')),
         // "默认音源" used to show the path a render would land on, which is the
         // fallback when nothing was chosen. Naming both makes "did I set one?"
         // answerable from this page (improvement plan 04).
@@ -854,8 +868,8 @@ function TtsTab({ state, reload, notify }) {
     deepseek: Boolean(state.tts.deepseekConfigured),
   }
 
-  return h(Card, { title: t('配音（TTS）'), desc: t('给视频配旁白。') },
-    h('div', { style: S.row },
+  return h(Card, { title: t('配音（TTS）') },
+    h('div', { style: S.grid2 },
       h(Field, { label: t('引擎') },
         h(Select, {
           value: provider,
@@ -863,8 +877,6 @@ function TtsTab({ state, reload, notify }) {
           options: engines.map(item => ({ value: item.id, label: item.label })),
         }),
       ),
-    ),
-    h('div', { style: S.row },
       h(Field, { label: t('音色') },
         h(Select, {
           value: form[provider]?.voice ?? voices[0] ?? '',
@@ -889,12 +901,9 @@ function TtsTab({ state, reload, notify }) {
           state.tts.mimoConfigured ? h(Btn, { disabled: busy === 'key', onClick: clearKey }, t('删除')) : null,
         )
         : null,
-    h('div', { style: S.grid2 },
+    h(Fold, { title: t('更多设置') },
       provider === 'edge'
         ? h(Fragment, null,
-          h(Field, { label: t('语速'), hint: t('例如 -12%（负数更慢）') }, h(TextInput, { value: form.edge.rate, onChange: value => set('edge.rate', value) })),
-          h(Field, { label: t('音高'), hint: t('例如 -3Hz') }, h(TextInput, { value: form.edge.pitch, onChange: value => set('edge.pitch', value) })),
-          h(Field, { label: t('音量'), hint: t('通常保持 +0%') }, h(TextInput, { value: form.edge.volume, onChange: value => set('edge.volume', value) })),
           h(Field, { label: t('代理（可选）'), hint: t('国内网络必要时填 http://127.0.0.1:7890') }, h(TextInput, { value: form.edge.proxy, onChange: value => set('edge.proxy', value) })),
         )
         : provider === 'deepseek'
@@ -939,9 +948,12 @@ function TtsTab({ state, reload, notify }) {
  * that never changes the outcome is worse than no toggle.
  */
 function SingingTab({ state, reload, notify }) {
+  const [route, setRoute] = useState('svs')
+  const [conversion, setConversion] = useState(null)
   const [form, setForm] = useState(() => (state?.config?.singing ? JSON.parse(JSON.stringify(state.config.singing)) : null))
   const [status, setStatus] = useState(null)
   const [voices, setVoices] = useState([])
+  const [voiceError, setVoiceError] = useState('')
   const [job, setJob] = useState(null)
   const [gpuStatus, setGpuStatus] = useState(null)
   const [gpuJob, setGpuJob] = useState(null)
@@ -960,8 +972,9 @@ function SingingTab({ state, reload, notify }) {
     try {
       const data = await api('/singing/voices')
       setVoices(data.voices ?? [])
-    } catch {
-      setVoices([])
+      setVoiceError('')
+    } catch (error) {
+      setVoiceError(error.message)
     }
   }, [])
   const loadGpuStatus = useCallback(async () => {
@@ -1094,14 +1107,10 @@ function SingingTab({ state, reload, notify }) {
     if (!path) return
     setBusy('zip')
     try {
-      const result = await installVoicebankZip(path)
+      await installVoicebankZip(path)
       notify(t('声库已安装，刷新后即可选用'))
       setZipPath('')
-      const fresh = await loadStatus()
-      // The environment check itself passes on the old host; what cannot be
-      // reported there is the language pack. Say the reload, not "not installed".
-      if (earsStatusStale(fresh)) notify(t('宿主仍在用安装前的耳朵代码：重启一次 DSH 后再看这一页。'), 'error')
-      await loadVoices()
+      await Promise.all([loadStatus(), loadVoices()])
       await reload()
     } catch (error) {
       notify(t('声库 zip 安装失败：{0}', error.message), 'error')
@@ -1112,18 +1121,21 @@ function SingingTab({ state, reload, notify }) {
 
   const installing = Boolean(job && job.status === 'running')
   const percent = job && job.total ? (job.received / job.total) * 100 : 0
-  const ready = Boolean(status?.ready)
-  // The environment install installs only the runtime now; the voicebank is a
-  // separate step. The button state here must follow the runtime alone, or a
-  // machine with a runtime but no voicebank still looks like "not installed".
   const runtimeInstalled = Boolean(status?.runtime?.installed)
-  const parts = status?.ok
-    ? [
-      { label: t('运行环境'), ok: Boolean(status.runtime?.installed), detail: status.runtime?.version ? t('版本：{0}', status.runtime.version) : '' },
-      { label: t('声库'), ok: Boolean(status.voicebank?.installed), detail: status.voicebank?.name ?? '' },
-      { label: t('声码器'), ok: Boolean(status.vocoder?.installed), detail: '' },
-    ]
-    : []
+  // The status endpoint describes the bundled bank, not necessarily the user's selection.
+  const selected = voices.find(v => v.name === form.voicebank)
+  const bundled = status?.voicebank
+  const bundledInstalled = bundled?.installed || voices.some(v => v.name === bundled?.name)
+  const usingBundled = !form.voicebank || form.voicebank === bundled?.name
+  const bankInstalled = usingBundled ? bundledInstalled : Boolean(selected)
+  const vocoder = usingBundled ? status?.vocoder?.installed : selected?.vocoderInstalled
+  const unknownVocoder = bankInstalled && vocoder == null
+  const ready = usingBundled ? Boolean(status?.ready) : !voiceError && runtimeInstalled && vocoder === true
+  const parts = [
+    { label: t('运行环境'), ok: runtimeInstalled, detail: status?.runtime?.version },
+    { label: t('声库'), ok: bankInstalled, detail: form.voicebank },
+    { label: t('声码器'), ok: vocoder, unknown: unknownVocoder, detail: !bankInstalled && status?.vocoder?.staged ? t('安装包已备好') : '' },
+  ]
   // The configured bank must remain selectable even before it is installed, so
   // the dropdown never silently jumps to a different value on first render.
   const voiceOptions = [...new Set([form.voicebank, ...voices.map((voice) => voice.name)].filter(Boolean))]
@@ -1136,93 +1148,131 @@ function SingingTab({ state, reload, notify }) {
     { value: 'cuda', label: t('显卡（CUDA）') },
   ]
 
+  const singingState = installing || gpuInstalling || busy === 'zip' ? t('安装中')
+    : !status ? t('正在检测…') : !status.ok || (!usingBundled && voiceError) ? t('检测失败')
+    : ready ? t('已就绪') : !runtimeInstalled ? t('未安装')
+    : !bankInstalled ? t('待装声库') : vocoder === false ? t('缺少声码器') : t('待检查')
+  function routeCard(id, title, description, label) {
+    const active = route === id
+    return h('button', {
+      type: 'button', 'aria-pressed': active, onClick: () => setRoute(id),
+      style: { ...S.card, textAlign: 'left', minWidth: 0, gap: 5, cursor: 'pointer', color: 'inherit',
+        background: active ? 'rgba(79,124,255,0.11)' : C.softer, borderColor: active ? C.accent : C.border },
+    },
+      h('span', { style: S.cardTitle }, title),
+      h('span', { style: { ...S.desc, flex: 1 } }, description),
+      h('span', { style: { ...S.chip, alignSelf: 'flex-start', marginTop: 4,
+        ...(label === t('已就绪') ? { color: C.good, borderColor: C.good } : {}) } }, label),
+    )
+  }
   return h(Fragment, null,
-    h(SvcSettings),
-    h(Card, { title: '按谱演唱 · SVS', desc: '用歌词和旋律合成歌声，适合原创、改词与和声。' + t('本地歌声合成需要先装好运行环境、声库和声码器。') },
-      status?.ok
-        ? h(Fragment, null,
-          h('div', { style: S.row },
-            ...parts.map((part) => h('span', { key: part.label, style: S.chip },
-              `${part.label}：${part.ok ? t('已安装') : t('未安装')}${part.detail ? ` ${part.detail}` : ''}`,
-            )),
+    h('div', { style: { ...S.grid2, gridTemplateColumns: 'repeat(2, minmax(0, 1fr))' } },
+      routeCard('svs', t('原创路线 · SVS'), t('用歌词和旋律生成歌声，也能改词重唱。'), singingState),
+      routeCard('svc', t('翻唱路线 · SVC'), t('保留原来的演唱和咬字，换个音色。'), conversion || t('正在检测…')),
+    ),
+    h('p', { style: S.desc }, route === 'svs'
+      ? t('可以让助手写词谱曲，也可以用「耳朵」从歌曲中提取旋律。')
+      : t('已有清唱可直接换声。完整歌曲先用「耳朵」分离人声。')),
+    // Keep both panels mounted while switching views, including any running jobs.
+    h('div', { style: { ...S.list, display: route === 'svc' ? 'flex' : 'none' } },
+      h(SvcSettings, { onStatus: setConversion })),
+    h('div', { style: { ...S.list, display: route === 'svs' ? 'flex' : 'none' } },
+      status?.error && h(Notice, { tone: 'error' }, t('状态检测失败：{0}', status.error)),
+      voiceError && h(Notice, { tone: 'error' }, t('状态检测失败：{0}', voiceError),
+        h(Btn, { onClick: loadVoices }, t('重试'))),
+      status?.ok && !voiceError && unknownVocoder && h(Notice, { tone: 'warn' },
+        t('宿主没有提供该声库的声码器状态。请重新加载宿主后检查，无需重复安装。')),
+      status?.ok && !voiceError && bankInstalled && vocoder === false && h(Notice, { tone: 'warn' },
+        t('当前声库缺少声码器，无法直接覆盖安装。请检查声库目录或选择其他声库。'),
+        h('div', { style: S.mono }, selected?.path || bundled?.path)),
+      runtimeInstalled && !bankInstalled && !installing && h('span', {
+        style: { ...S.chip, alignSelf: 'flex-start', color: C.good },
+      }, t('运行环境已安装')),
+      (!runtimeInstalled || installing || job?.status === 'error') && h(Card, { title: t('第一步：安装唱歌环境'), desc: t('同时准备声码器，安装期间可以关闭设置。') },
+        h('div', { style: S.row },
+          h(Btn, {
+            kind: 'primary',
+            disabled: runtimeInstalled || installing || busy === 'install',
+            onClick: install,
+          }, runtimeInstalled ? t('运行环境已安装') : t('安装')),
+        ),
+        job ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4 } },
+          h('div', { style: { ...S.row, justifyContent: 'space-between' } },
+            h('span', { style: S.label }, job.status === 'running'
+              ? `${t('正在安装')}${job.total ? ` ${Math.round(percent)}%` : ''}${job.message ? ` · ${job.message}` : ''}`
+              : job.status === 'done' ? t('完成：{0}', job.message || t('已安装')) : t('失败：{0}', jobFailure(job))),
+            job.total ? h('span', { style: S.mono }, `${bytes(job.received)} / ${bytes(job.total)}`) : null,
           ),
-          h('div', { style: S.desc }, ready ? t('唱歌环境已就绪') : t('唱歌环境尚未就绪')),
-        )
-        : h('p', { style: S.desc }, status?.error ? t('状态检测失败：{0}', status.error) : t('正在检测…')),
-    ),
-    h(Card, { title: t('第一步：安装唱歌环境'), desc: t('安装运行环境与依赖；声库请在下一步自行下载并安装。') },
-      h('div', { style: S.row },
-        h(Btn, {
-          kind: 'primary',
-          disabled: runtimeInstalled || installing || busy === 'install',
-          onClick: install,
-        }, runtimeInstalled ? t('运行环境已安装') : t('安装')),
+          h('div', { style: S.bar }, h('div', { style: S.barFill(percent) })),
+        ) : null,
       ),
-      job ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4 } },
-        h('div', { style: { ...S.row, justifyContent: 'space-between' } },
-          h('span', { style: S.label }, job.status === 'running'
-            ? `${t('正在安装')}${job.total ? ` ${Math.round(percent)}%` : ''}${job.message ? ` · ${job.message}` : ''}`
-            : job.status === 'done' ? t('完成：{0}', job.message || t('已安装')) : t('失败：{0}', jobFailure(job))),
-          job.total ? h('span', { style: S.mono }, `${bytes(job.received)} / ${bytes(job.total)}`) : null,
-        ),
-        h('div', { style: S.bar }, h('div', { style: S.barFill(percent) })),
-      ) : null,
-    ),
-    h(Card, { title: t('第二步：下载声库包'), desc: t('国外用 GitHub，国内用百度网盘或夸克网盘。三处都是同一个官方原包：下好后到第三步选本地文件安装。') },
-      h(VoicebankDownloadLinks, { sources: voicebankSources }),
-    ),
-    h(Card, { title: t('第三步：安装声库包'), desc: t('填一个下载好的官方 .zip 文件的完整路径（绝对路径）。') },
-      h('div', { style: S.row },
-        h(TextInput, { value: zipPath, onChange: setZipPath, placeholder: t('粘贴声库 zip 的完整路径') }),
-        h(Btn, {
-          kind: 'primary',
-          disabled: !zipPath.trim() || busy === 'zip' || installing,
-          onClick: installZip,
-        }, busy === 'zip' ? t('正在安装声库…') : t('安装 zip')),
+      !bundledInstalled && h(Card, { title: ready ? t('下载绮萱') : t('第二步：下载声库包'), desc: t('绮萱支持中英文。任选一个来源，下载后无需解压。') },
+        h(VoicebankDownloadLinks, { sources: voicebankSources }),
       ),
-    ),
-    h(Card, { title: t('选声库'), desc: t('列出这台机器上已装的声库；工具调用里显式写的声库优先。') },
-      h('div', { style: S.row },
-        h(Field, { label: t('声库') },
-          h(Select, {
-            value: form.voicebank,
-            onChange: value => void save({ voicebank: value }),
-            options: voiceOptions.map(name => ({ value: name, label: name })),
-          }),
+      h(ready ? Fold : Card, { title: ready || bundledInstalled ? t('添加声库') : t('第三步：安装声库包'),
+        desc: t('先安装唱歌环境，再粘贴本地声库压缩包的完整路径。') },
+        h('div', { style: S.row },
+          h(TextInput, { value: zipPath, onChange: setZipPath, placeholder: t('粘贴声库 zip 的完整路径') }),
+          h(Btn, {
+            kind: 'primary',
+            disabled: !zipPath.trim() || busy === 'zip' || installing,
+            onClick: installZip,
+          }, busy === 'zip' ? t('正在安装声库…') : t('安装 zip')),
         ),
       ),
-    ),
-    h(Card, { title: t('选设备'), desc: t('装好显卡组件后，「自动」和「显卡」都走显卡，只有「CPU」走 CPU；设备变更会重启唱歌进程。') },
-      h('div', { style: S.row },
-        h(Field, { label: t('推理设备') },
-          h(Select, {
-            value: form.device,
-            onChange: value => void chooseDevice(value),
-            options: devices,
-          }),
+      h(voices.length ? Card : Fold, { title: t('默认声库') },
+        h('div', { style: S.row },
+          h(Field, { label: t('声库') },
+            h(Select, {
+              value: form.voicebank,
+              onChange: value => void save({ voicebank: value }),
+              options: voiceOptions.map(name => ({ value: name, label: name === bundled?.name ? t('绮萱 · {0}', name) : name })),
+            }),
+          ),
         ),
       ),
-      h('div', { style: S.row },
-        h('span', { style: S.label }, t('显卡组件')),
-        h('span', { style: S.chip }, gpuInstalling ? t('安装中') : gpuInstalled ? t('已安装') : t('未安装')),
-        gpuStatus?.ok && gpuStatus.version ? h('span', { style: S.mono }, t('版本：{0}', gpuStatus.version)) : null,
-      ),
-      gpuInstalled
-        ? h('div', { style: S.desc }, t('「自动」和「显卡」都走显卡，「CPU」仍走 CPU。'))
-        : h('div', { style: S.desc }, t('未装显卡组件时，无论选什么，实际都按 CPU 运行。')),
-      gpuInstalling
-        ? h(Fragment, null,
-          h('div', { style: S.desc }, t('显卡组件安装中，当前按 CPU 运行。')),
-          h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4 } },
-            h('div', { style: { ...S.row, justifyContent: 'space-between' } },
-              h('span', { style: S.label }, `${t('正在安装')}${gpuJob.total ? ` ${Math.round(gpuPercent)}%` : ''}${gpuJob.message ? ` · ${gpuJob.message}` : ''}`),
-              gpuJob.total ? h('span', { style: S.mono }, `${bytes(gpuJob.received)} / ${bytes(gpuJob.total)}`) : null,
+      h(runtimeInstalled || gpuInstalling ? Card : Fold, { title: t('使用设备') },
+        h('div', { style: S.row },
+          h(Field, { label: t('推理设备') },
+            h(Select, {
+              value: form.device,
+              onChange: value => void chooseDevice(value),
+              options: devices,
+            }),
+          ),
+        ),
+        h('div', { style: S.row },
+          h('span', { style: S.label }, t('显卡组件')),
+          h('span', { style: S.chip }, gpuInstalling ? t('安装中') : gpuInstalled ? t('已安装') : t('未安装')),
+          gpuStatus?.ok && gpuStatus.version ? h('span', { style: S.mono }, t('版本：{0}', gpuStatus.version)) : null,
+        ),
+        gpuInstalled
+          ? h('div', { style: S.desc }, t('「自动」和「显卡」都走显卡，「CPU」仍走 CPU。'))
+          : h('div', { style: S.desc }, t('未装显卡组件时，无论选什么，实际都按 CPU 运行。')),
+        gpuInstalling
+          ? h(Fragment, null,
+            h('div', { style: S.desc }, t('显卡组件安装中，当前按 CPU 运行。')),
+            h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4 } },
+              h('div', { style: { ...S.row, justifyContent: 'space-between' } },
+                h('span', { style: S.label }, `${t('正在安装')}${gpuJob.total ? ` ${Math.round(gpuPercent)}%` : ''}${gpuJob.message ? ` · ${gpuJob.message}` : ''}`),
+                gpuJob.total ? h('span', { style: S.mono }, `${bytes(gpuJob.received)} / ${bytes(gpuJob.total)}`) : null,
+              ),
+              h('div', { style: S.bar }, h('div', { style: S.barFill(gpuPercent) })),
             ),
-            h('div', { style: S.bar }, h('div', { style: S.barFill(gpuPercent) })),
-          ),
-        )
-        : null,
+          )
+          : null,
+      ),
+      h(Fold, { title: t('环境管理') },
+        ...parts.map(part => h('div', { key: part.label, style: S.row },
+          h('span', null, part.label),
+          h('span', { style: { ...S.chip, color: part.ok ? C.good : C.muted } },
+            !status?.ok ? singingState : part.unknown ? t('待检查') : part.ok ? t('已安装') : t('未安装')),
+          part.detail && h('span', { style: { ...S.desc, overflowWrap: 'anywhere' } }, part.detail),
+        )),
+      ),
     ),
+    h(Fold, { title: t('翻唱需要安装哪些功能？') },
+      h('p', { style: S.desc }, t('只换音色用 SVC。改词或改旋律用 SVS，缺少歌谱时可用「耳朵」分离人声、识谱和听写。重编伴奏再安装音源。'))),
   )
 }
 
@@ -1960,10 +2010,7 @@ function EarsTab({ state, reload, notify }) {
       ),
       job.status !== 'cancelled' ? h('div', { style: S.bar }, h('div', { style: S.barFill(percent ?? (job.status === 'done' ? 100 : 0)) })) : null,
     ) : null,
-    h(Card, {
-      title: t('听写与识别'),
-      desc: t('听写按语言各用一个模型：中文走 FunASR，英文走 Whisper Medium（达标配置）。指定语言能减少自动判断的误差；旧的 Whisper small 只会作为兼容兜底，不算达标。认为需要更干净的人声时，可以在工具调用里要求三遍分轨。'),
-    },
+    h(Fold, { title: t('听写与性能'), desc: t('中文使用 FunASR，英文使用 Whisper Medium。') },
       h('div', { style: S.row },
         h(Field, { label: t('默认听写语言') },
           h(Select, {
@@ -2035,7 +2082,7 @@ function MixTab({ state, reload, notify }) {
       setBusy('')
     }
   }
-  return h(Card, { title: t('混音与输出'), desc: t('这些是工具没写参数时采用的默认值；工具调用里显式写的参数永远优先。') },
+  return h(Fold, { title: t('音乐与输出'), desc: t('生成音乐时，助手未单独指定的选项会使用这里的默认值。') },
     h('div', { style: S.grid2 },
       h(Field, { label: t('音乐峰值 (dBFS)'), hint: t('渲染音乐时默认归一到的峰值') }, h(NumberInput, { value: form.music.peakDb, onChange: value => set('music.peakDb', value === '' ? null : value) })),
       h(Field, { label: t('音乐尾音 (秒)'), hint: t('最后一个音符结束后额外渲染的释放与混响') }, h(NumberInput, { value: form.music.tailSec, onChange: value => set('music.tailSec', Number(value) || 0) })),
@@ -2167,7 +2214,7 @@ function FxLibTab({ state, reload, notify }) {
           ),
         ),
     ),
-    h(Card, { title: t('已安装'), desc: t('打开「优先」的包，名字会直接列在 catalog 里；其余包用 search 检索。') },
+    h(Card, { title: t('已安装'), desc: t('优先包中的音效会直接列给助手，其他音效仍可搜索。') },
       error ? h(Notice, { tone: 'error' }, error)
         : !packs ? h('p', { style: S.desc }, t('正在读取音效包…'))
         : packs.length === 0 ? h('p', { style: S.desc }, t('还没有安装任何音效包。把包目录的路径填在下面安装。'))
@@ -2197,8 +2244,8 @@ function FxLibTab({ state, reload, notify }) {
       h('p', { style: { ...S.desc, marginTop: 10 } }, t('打开「优先」会占用更多上下文，建议只对常用的音效包使用。')),
     ),
     h(Card, {
-      title: t('安装音效包'),
-      desc: t('填一个音效包文件夹的路径。'),
+      title: t('安装自定义音效包'),
+      desc: t('粘贴解压后的 BaseSFX 文件夹路径，或添加自己的音效文件夹。'),
       right: h(HelpTip, { text: t('文件夹里按 FOL（动效）/ AMB（环境音）/ DSN（设计音效）分三个子目录，音频文件直接放进去就行。\n\n三个子目录可以只有一部分。如果一个都没有，文件夹里的音频会全部当作动效。\n\n不需要准备任何清单文件，安装时会自动识别。') }),
     },
       h('div', { style: S.row },
@@ -2215,7 +2262,7 @@ function FxLibTab({ state, reload, notify }) {
         h('div', { style: S.bar }, h('div', { style: S.barFill(job.total ? (job.received / job.total) * 100 : 0) })),
       ) : null,
     ),
-    h(Card, { title: t('音效包目录'), desc: t('整台机器共用这一个音效库；装一次，所有工程共用。') },
+    h(Fold, { title: t('音效包目录') },
       h('div', { style: S.mono }, root || t('正在读取…')),
     ),
   )
@@ -2299,15 +2346,13 @@ function AdvancedTab({ state, reload, notify }) {
   }
   return h(Fragment, null,
     h(ToolSwitches, { state, reload, notify }),
-    h(Card, { title: t('高级：原始配置'), desc: t('整个配置文件就是这一份 JSON，机器上所有 profile 共用。未知字段会在保存时被丢弃。') },
+    h(MixTab, { key: JSON.stringify([state.config.music, state.config.output]), state, reload, notify }),
+    h(Fold, { title: t('原始配置'), desc: t('整个配置文件就是这一份 JSON，机器上所有 profile 共用。未知字段会在保存时被丢弃。') },
       h('textarea', { value: text, onChange: event => setText(event.target.value), rows: 18, style: { ...S.input, resize: 'vertical', fontFamily: 'ui-monospace, Consolas, monospace', fontSize: 12 } }),
       h('div', { style: S.row },
         h(Btn, { kind: 'primary', disabled: busy === 'save', onClick: save }, t('保存')),
         h(Btn, { onClick: () => setText(JSON.stringify(state.config, null, 2)) }, t('重新载入')),
       ),
-    ),
-    h(Card, { title: t('音源搜索目录') },
-      h('div', { style: S.mono }, state.fonts.directories.join('\n')),
     ),
     h(Card, { title: t('首次安装引导'), desc: t('装音源、装音效包、认识剪辑台。已经看过的话，这里可以重放。') },
       h('div', { style: S.row },
@@ -2347,16 +2392,6 @@ function Page() {
 
   useEffect(() => { reload() }, [reload])
 
-  const tabs = useMemo(() => ([
-    { id: 'sources', label: t('音源'), render: () => h(FontsTab, { state, reload, notify }) },
-    { id: 'fxlib', label: t('音效'), render: () => h(FxLibTab, { state, reload, notify }) },
-    { id: 'tts', label: t('配音'), render: () => h(TtsTab, { state, reload, notify }) },
-    { id: 'singing', label: t('唱歌'), render: () => h(SingingTab, { state, reload, notify }) },
-    { id: 'ears', label: t('耳朵'), render: () => h(EarsTab, { state, reload, notify }) },
-    { id: 'mix', label: t('混音'), render: () => h(MixTab, { state, reload, notify }) },
-    { id: 'advanced', label: t('高级'), render: () => h(AdvancedTab, { state, reload, notify }) },
-  ]), [state, reload, notify])
-
   if (error) {
     return h('div', { style: S.page },
       h('h2', { style: S.title }, 'AnyAudio'),
@@ -2372,6 +2407,16 @@ function Page() {
   setLanguagePreference(state.config?.ui?.language || 'auto')
   setLanguage(detectLanguage(state.config))
   if (language() === 'en') document.documentElement.lang = 'en'
+
+  // Translate the tab labels only after applying the saved language.
+  const tabs = [
+    { id: 'sources', label: t('音源'), render: () => h(FontsTab, { state, reload, notify }) },
+    { id: 'fxlib', label: t('音效'), render: () => h(FxLibTab, { state, reload, notify }) },
+    { id: 'tts', label: t('配音'), render: () => h(TtsTab, { state, reload, notify }) },
+    { id: 'singing', label: t('唱歌'), render: () => h(SingingTab, { state, reload, notify }) },
+    { id: 'ears', label: t('耳朵'), render: () => h(EarsTab, { state, reload, notify }) },
+    { id: 'advanced', label: t('高级'), render: () => h(AdvancedTab, { state, reload, notify }) },
+  ]
 
   async function saveLanguage(value) {
     try {
@@ -2407,7 +2452,12 @@ function Page() {
       h('span', { style: { flex: 1 } }),
       h(SponsorStrip),
     ),
-    h('div', { style: S.tabs }, tabs.map(item => h('button', { key: item.id, type: 'button', onClick: () => setTab(item.id), style: S.tab(item.id === tab) }, item.label))),
+    h('div', { style: S.tabs }, tabs.map(item => h('button', {
+      key: item.id, type: 'button', onClick: () => setTab(item.id), 'aria-pressed': item === active,
+      style: { ...S.tab(item === active), flex: '1 0 auto', padding: '8px 5px', fontSize: 14,
+        border: 0, borderRadius: 0, background: 'transparent',
+        borderBottom: '2px solid ' + (item === active ? C.accent : 'transparent') },
+    }, item.label))),
     active.render(),
     toast ? h('div', { style: { position: 'sticky', bottom: 8, zIndex: 5 } }, h(Notice, { tone: toast.tone === 'error' ? 'error' : 'info' }, toast.message)) : null,
   )
