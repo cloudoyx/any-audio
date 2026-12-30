@@ -175,6 +175,8 @@ const { scheduleClips } = await import(
 )
 
 const SPEEDS = [
+  { label: '保速升八度', fx: [{ type:'pitch', pitchSemitones:12, preserveTempo:true }], factor:1, playbackRate:2 },
+  { label: '保速降八度', fx: [{ type:'pitch', pitchSemitones:-12, preserveTempo:true }], factor:1, playbackRate:0.5 },
   { label: '原速', fx: [], factor: 1, playbackRate: 1 },
   { label: '快速 2×', fx: [{ type: 'pitch', rate: 2, pitchSemitones: 0, preservePitch: false }], factor: 2, playbackRate: 2 },
   { label: '慢速 0.5×', fx: [{ type: 'pitch', rate: 0.5, pitchSemitones: 0, preservePitch: false }], factor: 0.5, playbackRate: 0.5 },
@@ -308,6 +310,23 @@ await test('淡入淡出跟着素材走：变速后淡出落在声音结束处�
   const atEnd = energy(channel, contentEnd - 0.02, contentEnd)
   const beforeFade = energy(channel, CLIP_START + 0.15, CLIP_START + 0.2)
   assert(atEnd < beforeFade * 0.6, `淡出末尾应低于满电平（${atEnd.toFixed(4)} vs ${beforeFade.toFixed(4)}）`)
+})
+
+await test('保速移调：上下两个半音，试听与导出同调、时长不变，保存后可恢复', async () => {
+  for (const n of [-2,2]) {
+    const fx = [{type:'pitch',pitchSemitones:n,preserveTempo:true}]
+    const project = await makeProject({id:'prj_fixed_'+(n+2),fx})
+    const entry = scheduleClips(project,0)[0]
+    const ratio = 2 ** (n/12)
+    near(entry.playbackRate,ratio,1e-9,'播放倍率')
+    near(entry.stretch,1/ratio,1e-9,'反向补偿')
+    near(entry.speed,1,1e-9,'时间轴速度')
+    assert(serializeProject(project).tracks[0].items[0].fx[0].preserveTempo,'保速设置应保存')
+    const result = await renderProject({project,workspaceRoot})
+    const candidates = Array.from({length:161},(_,i)=>360+i)
+    const measured = dominant(result.channels[0],CLIP_START+0.1,CLIP_START+0.4,candidates)
+    near(measured.frequency,440*ratio,1.5,'实际音高')
+  }
 })
 
 await test('保存重开：三个变速变调字段原样回来，并进序列化白名单', async () => {

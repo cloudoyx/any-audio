@@ -13,6 +13,7 @@ import { existsSync } from 'node:fs'
 import { mkdir, readdir, rm, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { DEFAULT_VOICEBANK_DIR } from '../src/audio/singing-install.js'
 import { encodeWav } from '../src/audio/wav.js'
 import { readProject, readMaterialIndex } from '../src/project/store.js'
 import { createProject } from '../src/project/store.js'
@@ -22,6 +23,8 @@ import {
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const scratch = join(repoRoot, '.anyaudio', 'test-tmp-singing-tool')
+process.env.ANYAUDIO_HOME = scratch
+process.env.ANYAUDIO_SINGING_DIR = join(scratch,'singing')
 process.env.ANYAUDIO_CONFIG = join(scratch, 'config.json')
 process.env.ANYAUDIO_STATE = join(scratch, 'state.json')
 await rm(scratch, { recursive: true, force: true })
@@ -111,7 +114,7 @@ await test('a gap between notes also starts a new phrase', () => {
 
 await test('tool definition is discoverable with correct schema', () => {
   assert.equal(singToolDefinition.name, 'anyaudio_sing')
-  assert.deepEqual(singToolDefinition.parameters.required, ['projectId'], 'notes or earsJob supplies the melody')
+  assert(!singToolDefinition.parameters.required?.includes('projectId'), 'voices needs no project')
   assert.equal(singToolDefinition.parameters.properties.notes.type, 'array')
   assert.equal(singToolDefinition.parameters.properties.earsJob.type, 'string')
   assert.equal(singToolDefinition.parameters.properties.lyricEdits.type, 'array')
@@ -119,6 +122,27 @@ await test('tool definition is discoverable with correct schema', () => {
   assert.ok(singToolDefinition.description.includes('earsJob'))
   assert.ok(singToolDefinition.description.includes('regenerat'))
   assert.equal(typeof singToolDefinition.output.render, 'function')
+})
+
+await test('无需工程即可查看两种声库，演唱可直接指定绮萱', async () => {
+  const query = () => singToolDefinition.execute({mode:'voices'})
+  const empty = await query()
+  assert.deepEqual(empty.voices,[])
+  assert.deepEqual(empty.voicebanks,[])
+  const dir = join(process.env.ANYAUDIO_SINGING_DIR,'voicebank',DEFAULT_VOICEBANK_DIR)
+  await mkdir(dir,{recursive:true})
+  await writeFile(join(dir,'dsconfig.yaml'),'')
+  const result = await query()
+  assert.equal(result.voicebanks[0].displayName,'绮萱')
+  assert.equal(result.voicebanks[0].ready,false)
+  assert.equal(result.voicebanks[0].vocoderInstalled,false)
+  const projectId = await freshProject()
+  installFake()
+  for (const voicebank of ['绮萱','Qixuan']) {
+    const song = await singToolDefinition.execute({projectId,voicebank,notes:[[0,0.5,60,'啊']]},exec)
+    assert.equal(song.score.voicebank,DEFAULT_VOICEBANK_DIR)
+  }
+  await assert.rejects(singToolDefinition.execute({mode:'convert'},exec), /projectId/)
 })
 
 await test('missing projectId, empty notes, all-rest notes are rejected', async () => {

@@ -207,10 +207,6 @@ export async function applySvc(root, projectId, token, materialId) {
 }
 
 export async function runSvcTool(root, projectId, args) {
-  if (args.mode === 'voices') {
-    const { voices, installed, device } = await svcStatus()
-    return { ok:true, installed, voices, device, projectId }
-  }
   if (args.notes || args.earsJob || args.voicebank || args.lyricEdits) throw Error('换声请使用已有的人声素材，按谱演唱请另行调用')
   const before = args.mode === 'inspect' ? null : await committed(root,projectId)
   const project = before ? structuredClone(before.project) : await readProject(root, projectId)

@@ -145,9 +145,10 @@ export function resolveFx(fx) {
     case 'pitch':
       return {
         type: 'pitch',
-        rate: clamp(num(fx?.rate, 1), 0.25, 4),
+        rate: fx?.preserveTempo === true ? 1 : clamp(num(fx?.rate, 1), 0.25, 4),
         pitchSemitones: clamp(num(fx?.pitchSemitones, 0), -12, 12),
-        preservePitch: fx?.preservePitch === true,
+        preservePitch: fx?.preserveTempo !== true && fx?.preservePitch === true,
+        ...(fx?.preserveTempo === true ? { preserveTempo: true } : {}),
       }
     default:
       throw new Error(`unknown effect type "${fx?.type}"`)
@@ -537,6 +538,7 @@ export function applyDuck(channels, sampleRate, fx, envelope, { offsetSec = 0 } 
  */
 export function pitchFactor(fx) {
   const resolved = resolveFx(fx)
+  if (resolved.preserveTempo) return 1
   return clamp(resolved.rate * 2 ** (resolved.pitchSemitones / 12), 0.0625, 16)
 }
 
@@ -568,18 +570,56 @@ function resampleChannels(channels, factor) {
  * (see `stretchBuffer` in `client/clipbay/fx-nodes.js`), which is what makes
  * 保持音高 audible instead of only exported.
  */
-export function stretchChannels(channels, factor) {
+export function stretchChannels(channels, factor, align = false) {
   const frames = channels[0].length
   const outFrames = Math.max(1, Math.round(frames / factor))
-  const grain = Math.max(64, Math.round(0.06 * 44100))
+  const grain = align ? 1728 : Math.max(64, Math.round(0.06 * 44100))
   const hopOut = Math.floor(grain / 2)
+  // For tempo-locked transposition align the overlapping waves, otherwise
+  // phase cancellation pulls sustained notes towards the grain frequency.
+  // Both channels use the same offsets. Search around the absolute clock,
+  // never accumulate timing errors from one window to the next.
+  const offsets = []
+  if (align) {
+    const radius = Math.floor(hopOut / 2)
+    for (let start = 0; start < outFrames; start += hopOut) {
+      // Anchor the window's loudest point to the source time.
+      const center = start === 0 ? 0 : Math.max(0, Math.round((start + hopOut) * factor) - hopOut)
+      let best = center, cost = Infinity
+      const ref = offsets.at(-1) + hopOut
+      if (start && ref + hopOut < frames && center + hopOut < frames) {
+        let source = channels[0], loudest = -1
+        for (const c of channels) {
+          let energy = 0
+          for (let i=0;i<hopOut;i+=17) energy += c[ref+i]**2
+          if (energy > loudest) { source = c; loudest = energy }
+        }
+        const score = pos => {
+          let diff = 0, power = 1e-10
+          for (let i = 0; i < hopOut; i += 17) {
+            const a = source[ref+i], b = source[pos+i]
+            diff += (a-b)*(a-b)
+            power += a*a+b*b
+          }
+          const value = diff / power + 0.003 * Math.abs(pos-center) / radius
+          if (value < cost) { best = pos; cost = value }
+        }
+        const lo = Math.max(0,center-radius), hi = Math.min(frames-hopOut,center+radius)
+        score(center)
+        for (let pos = lo; pos <= hi; pos += 5) score(pos)
+        const coarse = best
+        for (let pos = Math.max(lo,coarse-4); pos <= Math.min(hi,coarse+4); pos++) score(pos)
+      }
+      offsets.push(best)
+    }
+  }
   const window = new Float32Array(grain)
   for (let i = 0; i < grain; i++) window[i] = 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / grain)
   return channels.map((source) => {
     const out = new Float32Array(outFrames)
     const weight = new Float32Array(outFrames)
     for (let start = 0; start < outFrames; start += hopOut) {
-      const sourceStart = Math.round(start * factor)
+      const sourceStart = align ? offsets[start / hopOut] : Math.round(start * factor)
       for (let i = 0; i < grain; i++) {
         const target = start + i
         if (target >= outFrames) break
@@ -615,6 +655,11 @@ function fitChannelsToLength(channels, targetFrames) {
 
 export function applyPitch(channels, sampleRate, fx, { preserveLength = false, targetFrames } = {}) {
   const resolved = resolveFx(fx)
+  if (resolved.preserveTempo && resolved.pitchSemitones !== 0) {
+    const shift = 2 ** (resolved.pitchSemitones / 12)
+    const shifted = resampleChannels(stretchChannels(channels, 1 / shift, true), shift)
+    return fitChannelsToLength(shifted, preserveLength && targetFrames > 0 ? targetFrames : channels[0].length)
+  }
   const factor = pitchFactor(resolved)
   if (Math.abs(factor - 1) < 1e-9) return channels
   let out = resolved.preservePitch ? stretchChannels(channels, factor) : resampleChannels(channels, factor)

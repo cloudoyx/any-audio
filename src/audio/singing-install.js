@@ -385,7 +385,21 @@ export async function singingStatus(options = {}) {
   }
 }
 
-/** Voicebanks already installed — for the settings-page dropdown. */
+export function voicebankLabel(name) {
+  return name === DEFAULT_VOICEBANK_DIR ? '绮萱' : name
+}
+
+export async function resolveVoicebankName(value) {
+  if (typeof value !== 'string' || !/^(绮萱|qixuan)$/i.test(value.trim())) return value
+  const {voices} = await listSingingVoices()
+  const matches = voices.filter(v => v.name.toLowerCase() === value.trim().toLowerCase() ||
+    v.name === DEFAULT_VOICEBANK_DIR)
+  if (matches.length > 1) throw Error('声库名称重复，请用 mode:"voices" 查询并指定完整声库目录路径')
+  if (!matches.length) throw Error('未安装绮萱，请在唱歌设置中安装或用 mode:"voices" 查询可用声库')
+  return matches[0].name
+}
+
+/** Voicebanks already installed — shared by settings and the singing tool. */
 export async function listSingingVoices(options = {}) {
   const root = singingRoot(options)
   const base = join(root, 'voicebank')
@@ -400,7 +414,7 @@ export async function listSingingVoices(options = {}) {
       }
     }
   }
-  return { ok: true, voices }
+  return { ok: true, voices, runtimeInstalled: existsSync(runtimeExe(root)) }
 }
 
 /**

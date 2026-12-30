@@ -21,6 +21,8 @@ import { parseWav, encodeWav, peakOf, resample, rmsOf, toDb } from '../audio/wav
 import { assembleSingingNotes, loadEarsScore } from '../audio/ears-score-ref.js'
 import { readConfig } from '../config.js'
 import { attachMaterialFile } from '../project/attach.js'
+import { listSingingVoices, resolveVoicebankName, voicebankLabel } from '../audio/singing-install.js'
+import { svcStatus } from '../audio/svc-install.js'
 import { runSvcTool } from '../project/svc.js'
 import { projectDir } from '../project/paths.js'
 import { createSingingProcess } from '../audio/singing-process.js'
@@ -108,14 +110,14 @@ async function readWavMono(path) {
 export const singToolDefinition = finalizeTool({
   name: 'anyaudio_sing',
   description:
-    'For RVC use mode voices, inspect or convert. Convert an isolated vocal material. Supply itemId to replace that clip only, otherwise add a track. ' +
+    'Use mode voices without a project to list SVS voicebanks and SVC voices. For RVC inspect or convert an isolated vocal material. Supply itemId to replace that clip only, otherwise add a track. ' +
     'Synthesize vocals with DiffSinger in projectId. Provide either notes or earsJob. The configured voicebank is used unless overridden. Each call adds a vocal clip with the editable score, phrase positions, voicebank and device. Reusing a WAV alone loses this link. ' +
     'Direct notes are [startSec, durSec, midi, lyric]. Times are absolute seconds. A null MIDI pitch marks a rest and phrase break. For a melisma put the syllable on the first note and "" on following notes. ' +
     'earsJob accepts a completed workspace vocal score. It preserves original pitch, timing, phrase boundaries and sustains. lyricEdits replaces text by zero-based note index without altering the source score. The saved score supports local regeneration in the piano roll.',
   parameters: {
     type: 'object',
     properties: {
-      mode: { type: 'string', enum: ['sing','voices','inspect','convert'], description: 'Default sing. voices lists installed RVC voices. inspect returns conversion settings and regions in frames.' },
+      mode: { type: 'string', enum: ['sing','voices','inspect','convert'], description: 'Default sing. voices lists SVS voicebanks and RVC voices without projectId. inspect returns conversion settings and regions in frames.' },
       materialId: { type:'string', description:'Project vocal material for inspect/convert. Re-edit latest result for local edits.' },
       itemId: { type:'string', description:'Replace this matching clip in place, keeping mix and trims.' },
       edits: { type:'array', description:'Ordered edits. First set global settings.voice to a listed id. Omit times for global, or use both seconds relative to the original material. Null settings clears region. reset:true replaces all settings.', items: {
@@ -152,15 +154,14 @@ export const singToolDefinition = finalizeTool({
           required: ['index', 'lyric'],
         },
       },
-      projectId: { type: 'string', description: 'The clip bay project this singing belongs to. Required: run anyaudio_project mode:"create" first when the task has no project yet.' },
-      voicebank: { type: 'string', description: 'Optional voicebank name or directory; defaults to the configured/installed voicebank.' },
+      projectId: { type: 'string', description: 'Required except for voices. Create a project first for singing or conversion.' },
+      voicebank: { type: 'string', description: 'SVS voicebank display name (绮萱 or Qixuan), installed name or directory. Omit for the configured default.' },
       device: { type: 'string', enum: ['auto', 'cpu', 'cuda'], description: 'Optional inference device; defaults to the configured device. A device change recycles the singing process.' },
       trackName: { type: 'string', description: 'Optional name for the vocal track, default 演唱.' },
       startSec: { type: 'number', description: 'Where the sung voice starts on the project timeline, default 0.' },
       output: { type: 'string', description: 'Optional extra copy of the sung WAV. The project\'s own copy is always written under the project folder.' },
       maxSeconds: { type: 'number', description: 'Safety cap on total audio length in seconds, default 300.' },
     },
-    required: ['projectId'],
   },
   output: {
     schema: {
@@ -168,6 +169,10 @@ export const singToolDefinition = finalizeTool({
       additionalProperties: true,
       properties: {
         ok: { type: 'boolean' },
+        svsInstalled: { type:'boolean', description:'SVS runtime installed.' },
+        voicebanks: { type:'array', items:{type:'object'}, description:'SVS banks. Use displayName or name as voicebank. Check ready before singing.' },
+        installed: { type:'boolean', description:'SVC runtime installed.' },
+        voices: { type:'array', items:{type:'object'}, description:'SVC voices. Use id as settings.voice for conversion. Check ready first.' },
         projectId: { type: 'string' },
         file: { type: 'string' },
         absolutePath: { type: 'string' },
@@ -226,9 +231,21 @@ export const singToolDefinition = finalizeTool({
     }),
   },
   async execute(args, exec) {
+    if (args.mode === 'voices') {
+      const [banks, svc] = await Promise.all([listSingingVoices(), svcStatus()])
+      return {
+        ok:true, ...(args.projectId ? {projectId:args.projectId} : {}),
+        svsInstalled:banks.runtimeInstalled,
+        voicebanks:banks.voices.map(bank => ({
+          ...bank, displayName:voicebankLabel(bank.name), ready:banks.runtimeInstalled && bank.vocoderInstalled,
+        })),
+        installed:svc.installed, device:svc.device,
+        voices:svc.voices.map(v => ({...v,ready:svc.installed && v.available})),
+      }
+    }
     const workspaceRoot = exec?.arrangementRoot ?? await workspaceRootOf(exec)
     const projectId = requireProjectId(args, 'anyaudio_sing')
-    if (['voices','inspect','convert'].includes(args.mode)) return runSvcTool(workspaceRoot, projectId, args)
+    if (['inspect','convert'].includes(args.mode)) return runSvcTool(workspaceRoot, projectId, args)
     const earsJob = typeof args.earsJob === 'string' ? args.earsJob.trim() : ''
     const hasNotes = Array.isArray(args.notes) && args.notes.length > 0
     if (earsJob && hasNotes) {
@@ -274,7 +291,7 @@ export const singToolDefinition = finalizeTool({
       ? Number(args.maxSeconds) : 300
     const { config } = await readConfig()
     const device = args.device ?? config.singing?.device ?? 'auto'
-    const voicebank = args.voicebank ?? config.singing?.voicebank ?? undefined
+    const voicebank = await resolveVoicebankName(args.voicebank ?? config.singing?.voicebank ?? undefined)
     const startSec = Number.isFinite(Number(args.startSec)) && Number(args.startSec) >= 0 ? Number(args.startSec) : 0
 
     const stamp = nowStamp()

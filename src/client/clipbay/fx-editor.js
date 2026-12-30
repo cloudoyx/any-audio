@@ -299,10 +299,16 @@ function FxParams({ fx, onChange, tracks }) {
     case 'pitch':
       return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 2 } },
         h('div', { style: { display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 3 } },
-          numberField('pitch', 'rate', t('速率'), fx.rate, (rate) => set({ rate }), { step: '0.05' }),
+          !fx.preserveTempo && numberField('pitch', 'rate', t('速率'), fx.rate, (rate) => set({ rate }), { step: '0.05' }),
           numberField('pitch', 'pitchSemitones', t('半音'), fx.pitchSemitones, (pitchSemitones) => set({ pitchSemitones }), { step: '1' }),
         ),
         h(Switch, {
+          checked: !!fx.preserveTempo,
+          label: t('保持速度'),
+          title: t('只升降音高，速度和时长不变'),
+          onChange: (preserveTempo) => set({ preserveTempo, rate: 1, preservePitch: false }),
+        }),
+        !fx.preserveTempo && h(Switch, {
           checked: fx.preservePitch,
           label: t('保持音高'),
           title: t('打开：只改变长度，音高不变'),

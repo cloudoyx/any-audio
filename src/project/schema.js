@@ -318,6 +318,10 @@ export function validateFxChain(chain, path) {
       if (typeof fx.sourceTrackId !== 'string') fail(`${at}.sourceTrackId must be a string (the track whose level drives the ducking)`)
     }
     if (fx.type === 'delay' && fx.pingPong !== undefined) flag(fx.pingPong, `${at}.pingPong`)
+    if (fx.type === 'pitch' && fx.preserveTempo !== undefined) {
+      flag(fx.preserveTempo, `${at}.preserveTempo`)
+      if (fx.preserveTempo && (fx.preservePitch || (fx.rate != null && fx.rate !== 1))) fail('保持速度时请仅设置升降半音，关闭保持音高并将速率设为 1')
+    }
     if (fx.type === 'pitch' && fx.preservePitch !== undefined) flag(fx.preservePitch, `${at}.preservePitch`)
     for (const [field, [min, max]] of Object.entries(FX_RANGES[fx.type] ?? {})) {
       if (fx[field] === undefined) continue

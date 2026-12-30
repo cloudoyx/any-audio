@@ -93,7 +93,7 @@ function serializeChain(chain) {
 const FX_SCALAR_FIELDS = [
   'sourceTrackId', 'ceilingDb', 'thresholdDb', 'ratio', 'attackSec', 'releaseSec',
   'kneeDb', 'makeupDb', 'roomSize', 'damping', 'wet', 'dry', 'width', 'timeSec',
-  'feedback', 'pingPong', 'targetDb', 'rate', 'pitchSemitones', 'preservePitch',
+  'feedback', 'pingPong', 'targetDb', 'rate', 'pitchSemitones', 'preservePitch', 'preserveTempo',
 ]
 
 /**

@@ -590,6 +590,8 @@ export const EN = {
   '乒乓': 'Ping-pong',
   '侧链来源': 'Side-chain source',
   '选择轨道': 'Choose a track',
+  '保持速度': 'Keep tempo',
+  '只升降音高，速度和时长不变': 'Shift pitch without changing tempo or duration',
   '保持音高': 'Keep pitch',
   '打开：只改变长度，音高不变': 'On: changes length only, pitch stays',
   '总线效果': 'Bus effects',

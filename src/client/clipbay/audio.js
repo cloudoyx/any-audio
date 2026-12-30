@@ -382,6 +382,7 @@ export function scheduleClips(project, fromSec = 0) {
         sourceDuration,
         speed,
         stretch,
+        alignPitch: item.fx?.some(fx => fx.type === 'pitch' && fx.preserveTempo === true),
         playbackRate,
         inSec: (Number(item.inSec) || 0) + sourceSkipped,
         // The two factors are kept apart as well as multiplied: the graph applies
@@ -709,12 +710,12 @@ export function usePlayback(root, projectId, clicks) {
      * Three entries covers a person comparing 慢速/原速/快速 on the same clip; past
      * that the oldest is dropped rather than held for the whole session.
      */
-    const stretchedBufferFor = (material, buffer, factor) => {
-      const key = `${material}@${factor}`
+    const stretchedBufferFor = (material, buffer, factor, align) => {
+      const key = `${material}@${factor}@${!!align}`
       const cache = stretchRef.current
       const cached = cache.get(key)
       if (cached) return cached
-      const stretched = stretchBuffer(context, buffer, factor)
+      const stretched = stretchBuffer(context, buffer, factor, align)
       if (cache.size >= 3) cache.delete(cache.keys().next().value)
       cache.set(key, stretched)
       return stretched
@@ -754,7 +755,7 @@ export function usePlayback(root, projectId, clicks) {
       // advances by `playbackRate` buffer-seconds per timeline second.
       const stretch = Number(entry.stretch) > 0 ? Number(entry.stretch) : 1
       let playBuffer = buffer
-      if (stretch !== 1) playBuffer = stretchedBufferFor(entry.material, buffer, stretch)
+      if (stretch !== 1) playBuffer = stretchedBufferFor(entry.material, buffer, stretch, entry.alignPitch)
       const { playOffset, playbackRate, audibleSec, playSpanBuffer } = planSourceSpan(entry, {
         bufferDuration: buffer.duration,
         stretchDuration: playBuffer.duration,

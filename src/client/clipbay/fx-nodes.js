@@ -396,7 +396,7 @@ export function updateFxChain(built, chain) {
  * factors), so this compares the list, not the first entry.
  */
 function pitchKey(list) {
-  return JSON.stringify((list ?? []).map((fx) => [fx.rate, fx.pitchSemitones, fx.preservePitch === true]))
+  return JSON.stringify((list ?? []).map((fx) => [fx.rate, fx.pitchSemitones, fx.preservePitch === true, fx.preserveTempo === true]))
 }
 
 /**
@@ -449,7 +449,11 @@ export function chainPitch(chain) {
     const resolved = resolveFx(fx)
     const part = pitchFactor(resolved)
     factor *= part
-    if (resolved.preservePitch) stretch *= part
+    if (resolved.preserveTempo) {
+      const shift = 2 ** (resolved.pitchSemitones / 12)
+      stretch /= shift
+      playbackRate *= shift
+    } else if (resolved.preservePitch) stretch *= part
     else playbackRate *= part
   }
   return { factor, stretch, playbackRate, preservePitch: stretch !== 1 }
@@ -471,11 +475,11 @@ export function chainPitch(chain) {
  * material once, which is the difference between an audible match and a
  * sample-identical one — the preview cannot be sample-identical anyway.
  */
-export function stretchBuffer(context, buffer, factor) {
+export function stretchBuffer(context, buffer, factor, align = false) {
   if (!(factor > 0) || Math.abs(factor - 1) < 1e-9 || !buffer) return buffer
   const channels = []
   for (let index = 0; index < buffer.numberOfChannels; index++) channels.push(buffer.getChannelData(index))
-  const stretched = stretchChannels(channels, factor)
+  const stretched = stretchChannels(channels, factor, align)
   const out = context.createBuffer(channels.length, stretched[0].length, buffer.sampleRate)
   for (let index = 0; index < channels.length; index++) out.copyToChannel(stretched[index], index)
   return out
