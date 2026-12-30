@@ -52,6 +52,8 @@ import { deleteDraft, listProjects, projectExists, readDraft, readMaterialIndex,
 import { findFfmpeg, outputDir } from '../tools/shared.js'
 import { describeError, json, readJsonBody, serveFile } from './http.js'
 
+const svcProgress = new Map()
+
 /** Host service keys for the workspace registry, newest first (matches mnemon / agent-teams). */
 const WORKSPACE_SERVICE_KEYS = ['workspaceRegistry', 'workspace']
 
@@ -472,7 +474,15 @@ async function handle(req, res, { url, method, path, ctx }) {
     const projectId = projectIdOf(url, 'project')
     await requireProject(root, projectId)
     const body = await readJsonBody(req)
-    if (body.action === 'preview') return json(res, 200, await previewSvc(root, projectId, body))
+    const key = JSON.stringify([root,projectId,body.materialId,body.requestId])
+    if (body.action === 'progress') return json(res,200,{ok:true,progress:svcProgress.get(key) ?? null})
+    if (body.action === 'preview') {
+      if (!body.requestId) return json(res,200,await previewSvc(root,projectId,body))
+      try {
+        const result = await previewSvc(root,projectId,body,{progress:value=>svcProgress.set(key,value)})
+        return json(res,200,result)
+      } finally { svcProgress.delete(key) }
+    }
     if (body.action === 'apply') {
       const material = await applySvc(root, projectId, body.token, body.materialId)
       return json(res, 200, { ok:true, material })

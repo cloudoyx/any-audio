@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
-import { mkdtemp, mkdir, rm } from 'node:fs/promises'
+import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
+import { resolveMaterialScore } from './score.js'
+import { segmentCuts, validCuts, segmentJobs, joinSegment } from './svc-segments.js'
 import { LIMITS, validateProject } from './schema.js'
 import { exclusive, committed } from './versions.js'
 import { join } from 'node:path'
@@ -118,26 +120,59 @@ export async function previewSvc(root, projectId, request, services = {}) {
   if (!['auto','cpu','cuda'].includes(device)) throw Error('未知换声设备')
   const frames = toFrame(material.durationSec)
   if (frames < rate / 10 || frames > rate * LIMITS.durationSec) throw Error('请使用 0.1 秒至 15 分钟的人声素材')
-  const { settings, regions, versions, groups } = planChanges(old, frames, request.edits, state.voices)
+  const prior = previews.get(request.previous)
+  const reuse = prior && !prior.busy && prior.root === root && prior.projectId === projectId &&
+    prior.materialId === material.id && prior.svc.device === device &&
+    Array.isArray(request.edits) && request.edits.length <= 100 &&
+    isDeepStrictEqual(prior.edits,request.edits.slice(0,prior.edits.length)) &&
+    request.edits.length >= prior.edits.length
+  const baseline = reuse ? prior.svc : old
+  const delta = reuse ? request.edits.slice(prior.edits.length) : request.edits
+  const { settings, regions, versions, groups } = planChanges(baseline, frames,
+    reuse && !delta.length ? [{settings:{}}] : delta, state.voices)
   // Reuse the exact take, including its previous joins, on a no-op edit.
-  if (old && old.device === device && isDeepStrictEqual(old.settings,settings) &&
-      isDeepStrictEqual(old.regions,regions) && isDeepStrictEqual(old.versions,versions)) groups.clear()
+  if (baseline && baseline.device === device && isDeepStrictEqual(baseline.settings,settings) &&
+      isDeepStrictEqual(baseline.regions,regions) && isDeepStrictEqual(baseline.versions,versions)) groups.clear()
   const work = join(projectDir(root, projectId), '.resing')
   await mkdir(work, { recursive: true })
   const dir = await mkdtemp(join(work, 'svc-'))
   const token = 'svc_' + randomUUID()
   try {
-    let channels = old ? (await readWavChannels(await materialPath(root, projectId, material.id))).channels : null
+    let channels = baseline ? (await readWavChannels(reuse ? prior.file : await materialPath(root, projectId, material.id))).channels : null
     let actualDevice = device
-    // Always render the original source with identical context. Only the
-    // selected frames are taken from each alternative performance.
-    for (const group of groups.values()) {
-      const out = join(dir, randomUUID()+'.wav')
-      const info = await (services.convert ?? convertVocal)({ ...group, device, runtime: state.runtime, input, out })
-      actualDevice = info.device
-      const take = await readWavChannels(out)
-      if (Math.abs(take.channels[0].length - frames) > rate * 0.15) throw Error('换声时长异常，已保留原素材')
-      const aligned = padOrTrim(take.channels, frames)
+    let cuts = baseline?.cuts
+    const savedCuts = validCuts(cuts, frames, rate)
+    const needsParts = savedCuts ? cuts.length > 2 : frames > 21*rate
+    const raw = needsParts && (groups.size || !savedCuts)
+      ? padOrTrim((await readWavChannels(input)).channels,frames) : null
+    if (!savedCuts) {
+      const score = raw && await resolveMaterialScore(projectDir(root, projectId), findMaterial(index, original))
+      cuts = raw ? segmentCuts(raw, rate, score.score?.phrases) : [0,frames]
+    }
+    const plan = [...groups.values()].map((group,i) => ({
+      group, jobs:segmentJobs(cuts,!channels && i===0 ? [{start:0,end:frames}] : group.spans,rate)
+    }))
+    const total = plan.reduce((n,p)=>n+p.jobs.length,0)
+    let completed = 0
+    for (const {group,jobs} of plan) {
+      const aligned = [new Float32Array(frames), new Float32Array(frames)]
+      for (const job of jobs) {
+        services.progress?.({completed,total})
+        const out = join(dir,'out.wav'), slice = join(dir,'part.wav')
+        const size = job.right-job.left
+        if (size !== frames) {
+          await writeFile(slice,encodeWav({sampleRate:rate,bitDepth:32,
+            channels:raw.map(c=>c.subarray(job.left,job.right))}))
+        }
+        const info = await (services.convert ?? convertVocal)({ ...group, device, runtime: state.runtime,
+          input:size === frames ? input : slice, out })
+        actualDevice = info.device
+        const take = await readWavChannels(out)
+        if (Math.abs(take.channels[0].length - size) > rate * 0.15) throw Error('换声时长异常，已保留原素材')
+        joinSegment(aligned,padOrTrim(take.channels,size),job)
+        await rm(out, { force:true })
+        completed++
+      }
       if (!channels) {
         channels = aligned
         continue
@@ -145,13 +180,12 @@ export async function previewSvc(root, projectId, request, services = {}) {
       for (const span of group.spans) {
         channels.forEach((c, i) => spliceSvcChannel(c, aligned[i], span, Math.round(rate * 0.012), c))
       }
-      await rm(out, { force: true })
     }
-    const svc = { original, settings, regions, versions, device, rate }
+    const svc = { original, settings, regions, versions, device, rate, cuts }
     const file = await writePreviewWav(root, projectId, token, encodeWav({ sampleRate: rate, channels, bitDepth: 32 }))
     const timer = setTimeout(() => discardSvc(root, projectId, token).catch(() => {}), 30*60*1000)
     timer.unref?.()
-    previews.set(token, { root, projectId, materialId: material.id, file, svc, timer })
+    previews.set(token, { root, projectId, materialId: material.id, file, svc, timer, edits:request.edits })
     return { ok: true, token, svc, peaks:computePeaks(channels, frames/rate), device: actualDevice, durationSec: frames / rate }
   } finally { await rm(dir, { recursive:true, force:true }) }
 }

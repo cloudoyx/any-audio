@@ -205,8 +205,9 @@ try {
         await svc.getByText(/试听 0–1.4 秒，调整范围不变/).waitFor()
         assert.equal(await svc.getByText(/仅调整选区/).innerText(),selected)
         if (liveSvc) {
-          const response = () => page.waitForResponse(r=>r.url().includes('/clipbay/svc?'),{timeout:120000})
-          const preview = response()
+          const response = action => page.waitForResponse(r=>r.url().includes('/clipbay/svc?') &&
+            r.request().postDataJSON()?.action===action,{timeout:120000})
+          const preview = response('preview')
           const contextAudio = svc.getByRole('checkbox',{name:'连听前后各 1 秒'})
           await contextAudio.uncheck()
           await svc.getByRole('button',{name:'生成试听'}).click()
@@ -218,7 +219,7 @@ try {
           const media = page.waitForResponse(r=>r.url().includes('/clipbay/svc/audio?'))
           await svc.getByRole('button',{name:'播放',exact:true}).click()
           assert.ok((await media).ok())
-          const apply = response()
+          const apply = response('apply')
           await svc.getByRole('button',{name:'应用到此片段'}).click()
           const applied = await (await apply).json()
           assert.equal(applied.material.source.svc.original,seeded.materialId)

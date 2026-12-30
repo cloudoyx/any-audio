@@ -13,6 +13,7 @@ import { encodeWav, parseWav } from '../src/audio/wav.js'
 import { createProject, readMaterialIndex, readProject, saveProject } from '../src/project/store.js'
 import { importGeneratedMaterial } from '../src/project/import.js'
 import { deleteMaterial, materialPath } from '../src/project/materials.js'
+import { segmentCuts, validCuts } from '../src/project/svc-segments.js'
 import { previewSvc, previewFor, applySvc, discardSvc } from '../src/project/svc.js'
 
 const root = await mkdtemp(join(tmpdir(),'换声 验收-'))
@@ -82,4 +83,59 @@ try {
   await discardSvc(root,id,back.token)
   assert.equal((await readMaterialIndex(root,id)).materials.length,2)
   console.log('换声试听隔离、应用、撤回及原声保护通过')
+
+  const hz = 48000
+  const raw = new Float32Array(46*hz).fill(0.25)
+  raw.fill(0,15*hz,15.3*hz)
+  assert.equal(segmentCuts([raw],hz,[{materialEnd:19}])[1],19*hz)
+  assert(!validCuts([0,0,raw.length],raw.length,hz))
+  await writeFile(sourcePath,encodeWav({sampleRate:hz,channels:[raw,raw],bitDepth:32}))
+  const long = (await importGeneratedMaterial(root,id,{sourcePath,kind:'sing',label:'长歌',tool:'anyaudio_sing',
+    snapshotKind:'sing',snapshot:{text:'长歌'}})).material
+  const progress = []
+  let calls = 0
+  const engine = {...mock,progress:value=>progress.push(value),
+    convert:async({input,out,settings})=>{
+      calls++
+      const {channels} = parseWav(await readFile(input))
+      assert(channels[0].length <= 23*hz)
+      for (const c of channels) for(let j=0;j<c.length;j++) c[j]+=settings.pitch/100
+      await writeFile(out,encodeWav({sampleRate:hz,channels,bitDepth:32}))
+      return {device:'cpu'}
+    }}
+  const initial = [{settings:{voice:'v'}}]
+  const full = await previewSvc(root,id,{materialId:long.id,edits:initial},engine)
+  const cuts = full.svc.cuts
+  assert.equal(calls,3)
+  assert.deepEqual(progress,[0,1,2].map(completed=>({completed,total:3})))
+  assert(cuts[1]>=15*hz && cuts[1]<15.3*hz)
+  const audio = async p => parseWav(await readFile(previewFor(root,id,p.token).file)).channels[0]
+  assert.deepEqual(await audio(full),raw)
+  const edit = {fromSec:3,toSec:5,settings:{pitch:3}}
+  const local = await previewSvc(root,id,{materialId:long.id,previous:full.token,edits:[...initial,edit]},engine)
+  assert.equal(calls,4)
+  const take = await audio(local)
+  assert.deepEqual(take.subarray(0,3*hz),raw.subarray(0,3*hz))
+  assert.deepEqual(take.subarray(5*hz),raw.subarray(5*hz))
+  assert(take[4*hz]>raw[4*hz])
+  await discardSvc(root,id,full.token)
+  const applied = await applySvc(root,id,local.token,long.id)
+  const at = cuts[2]/hz
+  const cross = {materialId:applied.id,edits:[{fromSec:at-1,toSec:at+1,settings:{pitch:6}}]}
+  const joined = await previewSvc(root,id,cross,engine)
+  assert.equal(calls,6)
+  assert.deepEqual(joined.svc.cuts,cuts)
+  const changed = await audio(joined)
+  assert.deepEqual(changed.subarray(0,cuts[2]-hz),take.subarray(0,cuts[2]-hz))
+  assert.deepEqual(changed.subarray(cuts[2]+hz),take.subarray(cuts[2]+hz))
+  assert(changed[cuts[2]]>0.30)
+  assert.equal(changed[cuts[2]],changed[cuts[2]-1])
+  await discardSvc(root,id,joined.token)
+  const priorIndex = await readMaterialIndex(root,id)
+  await assert.rejects(previewSvc(root,id,cross,{...engine,convert:async args=>{
+    if(calls===7) throw Error('中断')
+    return engine.convert(args)
+  }}),/中断/)
+  assert.deepEqual(await readMaterialIndex(root,id),priorIndex)
+  console.log('长歌自动分段、连续试听、跨段重做、失败保护通过')
 } finally { await rm(root,{recursive:true,force:true}) }

@@ -53,6 +53,8 @@ export function SvcEditor({context,onClose}) {
   const [edits,setEdits] = useState([])
   const anchor = useRef(null)
   const token = useRef(null)
+  const rendered = useRef(null)
+  const [progress,setProgress] = useState(null)
   const alive = useRef(true)
   const repeat = useRef(null)
   const query = new URLSearchParams({root,project:projectId})
@@ -102,8 +104,7 @@ export function SvcEditor({context,onClose}) {
   }
   function invalidate() {
     player.pause()
-    forget(token.current)
-    token.current=null
+    // Keep the last audition as a possible base until replaced or closed.
     setPreview(null)
     setSource(!old)
     setError('')
@@ -112,7 +113,7 @@ export function SvcEditor({context,onClose}) {
     invalidate()
     setEdits(previous => {
       const last = previous.at(-1)
-      if (last && !last.reset && !edit.reset && last.settings && edit.settings &&
+      if (last && last !== rendered.current && !last.reset && !edit.reset && last.settings && edit.settings &&
           Object.keys(last.settings).join() === Object.keys(edit.settings).join() &&
           last.fromSec === edit.fromSec && last.toSec === edit.toSec) {
         return [...previous.slice(0,-1),{...edit,settings:{...last.settings,...edit.settings}}]
@@ -141,16 +142,28 @@ export function SvcEditor({context,onClose}) {
   repeat.current = () => { if (loop && alive.current) play() }
   async function render() {
     setBusy(true); setError(''); player.pause()
+    const requestId = Date.now().toString(36)+'-'+Math.random().toString(36).slice(2)
+    let done = false, timer
+    async function poll() {
+      if (done || !alive.current) return
+      try {
+        const data = await send({action:'progress',requestId})
+        if (!done && alive.current) setProgress(data.progress)
+      } catch { /* The preview request reports conversion failures. */ }
+      if (!done && alive.current) timer = setTimeout(poll,700)
+    }
+    timer = setTimeout(poll,500)
     try {
       const list = old && edits.length ? edits : [{settings:defaults},...edits]
-      const data = await send({action:'preview',edits:list})
+      const data = await send({action:'preview',edits:list,previous:token.current,requestId})
       if (!alive.current) { forget(data.token); return }
       forget(token.current)
       token.current=data.token
+      rendered.current=edits.at(-1)
       player.pause()
       setPreview(data); setSource(false); player.seek(auditionStart.current)
     } catch (e) { setError(e.message) }
-    finally { setBusy(false) }
+    finally { done=true; clearTimeout(timer); setProgress(null); setBusy(false) }
   }
   async function apply() {
     setBusy(true); setError(''); player.pause()
@@ -176,6 +189,9 @@ export function SvcEditor({context,onClose}) {
         h(Btn,{onClick:onClose,disabled:busy},'取消'),
         h(Btn,{onClick:render,disabled:busy || !voice || !info?.installed},busy?'处理中…':'生成试听'),
         h(Btn,{kind:'primary',onClick:apply,disabled:busy || !preview},'应用到此片段'))),
+    progress?.total > 1 && h('div',{style:row,role:'status'},
+      h('progress',{value:progress.completed,max:progress.total}),
+      '正在转换演唱 · 第 '+(progress.completed+1)+' / '+progress.total+' 段'),
     (error || player.error) && h(Notice,{tone:'error'},error || player.error),
     info && (!info.installed || !voices.length) && h(Notice,null,'请先到「设置 → 唱歌」安装歌声转换环境和声线。'),
     info && old && !voice && h(Notice,null,'原声线未安装，请先恢复对应的声线。已有转换仍可播放。'),
