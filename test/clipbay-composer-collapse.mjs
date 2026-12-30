@@ -101,7 +101,7 @@ test('独立编辑器（standalone 或未传 supported）不渲染按钮', () =>
 test('剪辑台与卷帘窗共用同一份收起状态，不重挂载子组件', () => {
   const panelSrc = read('src/client/clipbay/panel.js')
   assert.match(panelSrc, /const composerCollapse = useComposerCollapse\(!standalone\)/)
-  assert.match(panelSrc, /context: \{ \.\.\.rollState\.context, musicSettings, setGrid, grid, composerCollapse: composer \}/)
+  assert.match(panelSrc, /context: \{ \.\.\.rollState\.context, liveProject:project, musicSettings, setGrid, grid, composerCollapse: composer \}/)
   assert.match(panelSrc, /onBack: \(\) => \{ composerCollapse\.setCollapsed\(false\); setOpened\(null\) \}/)
   const hookPropsSrc = read('src/client/clipbay/roll/hook-props.js')
   assert.match(hookPropsSrc, /composerCollapse: context\.composerCollapse \?\? null/)

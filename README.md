@@ -26,11 +26,13 @@ AnyAudio is an open-source audio production toolkit for agents. **The agent writ
 | **Singing synthesis · SVS** — Qixuan | **Voice conversion · SVC** — 大肥鱼·清甜 |
 | A vocal synthesized from lyrics and notes, heard in the final mix. | The backing track stays in place. The new voice follows the original singer’s phrasing, turns and breaths. |
 
+<table><tr><td width="50%">Blue and White Porcelain · SVS</td><td width="50%">Wishing Us a Long Life · SVC</td></tr><tr><td>https://github.com/user-attachments/assets/5298e3c9-1c9e-4acb-a734-089b0f1076d9</td><td>https://github.com/user-attachments/assets/229634b3-67d4-441b-ad68-227ef29eb8c6</td></tr></table>
+
 ### Performance and arrangement · Fly Me to the Moon
 
 The same 57.5-second bossa nova, with the same melody and structure. Version A was produced without AnyAudio by writing NumPy synthesis directly; version B was rendered by AnyAudio from local sample banks and VST3 instruments. Only the sound sources change.
 
-<table><tr><td width="50%">A · Without AnyAudio</td><td width="50%">B · With AnyAudio</td></tr><tr><td>https://github.com/user-attachments/assets/9f496f67-0bd7-496e-96d9-4c2ccb4a28eb</td><td>https://github.com/user-attachments/assets/cdfe916d-f6ac-44c6-a910-f0f03028b8eb</td></tr></table>
+<table><tr><td width="50%">A · Without AnyAudio</td><td width="50%">B · With AnyAudio</td></tr><tr><td>https://github.com/user-attachments/assets/9f496f67-0bd7-496e-96d9-4c2ccb4a28eb</td><td>https://github.com/user-attachments/assets/2f3e2daf-07ce-41c5-802b-4348176f709f</td></tr></table>
 
 Version B uses sampled banks and VST3 instruments: it sounds more like real players, with more high-frequency detail and more dynamic headroom.
 

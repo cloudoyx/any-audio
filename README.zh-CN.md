@@ -32,11 +32,13 @@ AnyAudio 是一套开源的 Agent 音频制作工具，**Agent 负责创作和�
 | **按谱演唱 · SVS**　绮萱 | **歌声转换 · SVC**　大肥鱼·清甜 |
 | 用歌词和音符合成歌声，并完成后期混音的成品。 | 保留原伴奏，换掉歌手音色，留意演唱的咬字、转音和换气。 |
 
+<table><tr><td width="50%">《青花瓷》· SVS</td><td width="50%">《但愿人长久》· SVC</td></tr><tr><td>https://github.com/user-attachments/assets/5298e3c9-1c9e-4acb-a734-089b0f1076d9</td><td>https://github.com/user-attachments/assets/229634b3-67d4-441b-ad68-227ef29eb8c6</td></tr></table>
+
 ### 演奏与重编曲：《Fly Me to the Moon》
 
 同一段 57.5 秒的 bossa nova，旋律与结构相同。A 版不使用 AnyAudio，由模型直接写 NumPy 合成；B 版由 AnyAudio 用本地采样音源与 VST3 乐器渲染。声音来源不同。
 
-<table><tr><td width="50%">A 版 · 不用 AnyAudio</td><td width="50%">B 版 · 使用 AnyAudio</td></tr><tr><td>https://github.com/user-attachments/assets/9f496f67-0bd7-496e-96d9-4c2ccb4a28eb</td><td>https://github.com/user-attachments/assets/cdfe916d-f6ac-44c6-a910-f0f03028b8eb</td></tr></table>
+<table><tr><td width="50%">A 版 · 不用 AnyAudio</td><td width="50%">B 版 · 使用 AnyAudio</td></tr><tr><td>https://github.com/user-attachments/assets/9f496f67-0bd7-496e-96d9-4c2ccb4a28eb</td><td>https://github.com/user-attachments/assets/2f3e2daf-07ce-41c5-802b-4348176f709f</td></tr></table>
 
 B 版使用本地采样音源与 VST3 乐器，声音更真实，高频细节更多、动态余量更大。
 

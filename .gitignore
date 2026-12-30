@@ -20,6 +20,7 @@ test/out/
 .DS_Store
 Thumbs.db
 .agent-teams/
+.codex-attachments/
 !samples/*.mp3
 samples/*-peak.png
 samples/*-spectrogram.png
