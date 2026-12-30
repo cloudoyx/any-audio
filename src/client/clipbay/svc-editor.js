@@ -92,6 +92,8 @@ export function SvcEditor({context,onClose}) {
   const voice = voices.find(v => v.id === selected.voice)
   const values = {pitch:0, protect:0.33, tune:0,...voice?.defaults,...selected}
   const timeline = s => item.startSec+s-left
+  const auditionStart = useRef(0)
+  auditionStart.current = timeline(listenFrom)
   const current = player.positionSec-item.startSec+left
   const pct = v => 100*(v-left)/(right-left)+'%'
   const position = e => {
@@ -145,7 +147,8 @@ export function SvcEditor({context,onClose}) {
       if (!alive.current) { forget(data.token); return }
       forget(token.current)
       token.current=data.token
-      setPreview(data); setSource(false); player.seek(timeline(listenFrom))
+      player.pause()
+      setPreview(data); setSource(false); player.seek(auditionStart.current)
     } catch (e) { setError(e.message) }
     finally { setBusy(false) }
   }
@@ -176,7 +179,6 @@ export function SvcEditor({context,onClose}) {
     (error || player.error) && h(Notice,{tone:'error'},error || player.error),
     info && (!info.installed || !voices.length) && h(Notice,null,'请先到「设置 → 唱歌」安装歌声转换环境和声线。'),
     info && old && !voice && h(Notice,null,'原声线未安装，请先恢复对应的声线。已有转换仍可播放。'),
-    selection && !old && h(Notice,null,'首次换声会先转换整份素材，选区使用单独设置。只有当前片段会被替换。'),
     h('div',{style:row},
       h(Btn,{kind:!selection?'primary':'normal',onClick:()=>{player.pause();setSelection(null)}},'整份素材'),
       h('span',null,'拖选波形或输入原素材时间（秒）'),
@@ -194,7 +196,7 @@ export function SvcEditor({context,onClose}) {
       h(Wave,{peaks:preview?.peaks ?? (old ? peaks[1] : null),start:left,end:right,color:'#4687dc'}),
       ...regions.map(r=>h('div',{key:r.start,style:{position:'absolute',bottom:0,height:5,background:C.good,left:pct(r.start/rate),width:100*(r.end-r.start)/rate/(right-left)+'%'}})),
       selection && h('div',{style:{position:'absolute',insetBlock:0,left:pct(from),right:100*(right-to)/(right-left)+'%',background:'#458aff25',borderInline:'1px solid '+C.accent}}),
-      h('div',{style:{position:'absolute',insetBlock:0,left:pct(current),width:2,background:C.warn}})),
+      h('div',{'data-svc-playhead':true,style:{position:'absolute',insetBlock:0,left:pct(current),width:2,background:C.warn}})),
     h('div',{style:row},
       h(Btn,{onClick:()=>player.playing||player.preparing?player.pause():play(current>=listenFrom && current<listenTo ? current : listenFrom)},player.playing||player.preparing?'暂停':'播放'),
       h(Btn,{onClick:()=>play()},'从头听'),
@@ -205,6 +207,7 @@ export function SvcEditor({context,onClose}) {
       h(Btn,{disabled:!preview&&!old,onClick:()=>{setSource(!source);if(player.playing)play(current,!source)}},source?'正听原声 · 切换转换':'正听转换 · 切换原声'),
       h(Switch,{label:'循环',checked:loop,onChange:setLoop}),
       h(Switch,{label:'带伴奏',checked:mix,onChange:v=>{setMix(v);if(player.playing)play(current,source,v)}})),
+    selection && !old && h(Notice,null,'首次换声会先转换整份素材，选区使用单独设置。只有当前片段会被替换。'),
     h('fieldset',{disabled:busy,style:{border:'1px solid '+C.border,borderRadius:10,display:'grid',gap:14,padding:16}},
       h('legend',null,selection?'选区设置 · 跨区域显示起点值，只改动指定项目':'整段设置 · 局部覆盖优先'),
       h('div',{style:row},'目标声线',
