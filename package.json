@@ -94,7 +94,7 @@
   },
   "scripts": {
     "build": "node scripts/build-client.mjs",
-    "test:svc": "node test/svc-regions.mjs && node test/svc-project.mjs",
+    "test:svc": "node test/svc-regions.mjs && node test/svc-project.mjs && node test/svc-setup.mjs",
     "build:codex": "node codex/scripts/build-package.mjs",
     "build:codex:slim": "node codex/scripts/build-package.mjs && node codex/scripts/build-single-file.mjs",
     "font": "node scripts/fetch-font.mjs",
@@ -108,7 +108,7 @@
     "test:project": "node test/project-076.mjs && node test/clipbay-tool-schema.mjs && node test/clipbay-project-tool.mjs",
     "test:project:live": "node test/project-076.mjs --video && node test/arrangement-live.mjs && node test/arrangement-sing-live.mjs",
     "test:settings": "node test/settings.mjs",
-    "test:ui": "node test/settings-ui.mjs && node test/settings-interactions.mjs",
+    "test:ui": "node test/settings-ui.mjs && node test/settings-interactions.mjs && node test/onboarding-browser.mjs",
     "test:ears": "node test/ears-install.mjs && node test/ears-process.mjs && node test/ears-engine.mjs && node test/ears-tool.mjs && node test/ears-checkup.mjs && node test/ears-music.mjs && node test/ears-music-audit.mjs && node test/ears-perform-coord.mjs && node test/ears-host-compat.mjs && node test/ears-delivery-guidance.mjs && node test/ears-history-guidance.mjs && node test/ears-package-hosts.mjs && node test/ears-host-history-e2e.mjs && node test/clipbay-ears.mjs && node test/ears-routes.mjs && node test/ears-settings.mjs",
     "test:ears:browser": "node test/clipbay-ears-browser.mjs",
     "test:ears:real": "node test/ears-real.mjs && node test/ears-music-tool.mjs",

@@ -357,7 +357,7 @@ step('the guide offers the official install, the two netdisk links and a skip', 
     'the guide must keep only the netdisk links with a url',
   )
   assert.ok(/\.\.\.fontLinks\.map\(link => h\(Btn/.test(onboarding), 'the netdisk links must render as buttons')
-  assert.ok(onboarding.includes("t('跳过')"), 'the guide must stay skippable')
+  assert.ok(onboarding.includes("t('跳过引导')"), 'the guide must stay skippable')
   // The data behind those buttons: the official link plus both netdisks.
   const generaluser = RECOMMENDED_FONTS.find(font => font.id === 'generaluser')
   assert.deepEqual(
@@ -433,8 +433,8 @@ step('the guide opens on a fresh install', () => {
   assert.ok(tree, 'the guide must render when it has not been seen')
   assert.equal(tree.props.title, 'AnyAudio')
   assert.ok(String(tree.props.hero).endsWith('/assets/hero.webp'), `the welcome step needs its banner, got ${tree.props.hero}`)
-  assert.ok(findClickable(tree, '开始'), 'the welcome step must offer a start')
-  assert.ok(findClickable(tree, '跳过'), 'the welcome step must offer a skip')
+  assert.equal(typeof tree.props.onNext, 'function')
+  assert.equal(typeof tree.props.onClose, 'function')
 })
 
 step('skipping the guide records the version', async () => {
@@ -447,9 +447,7 @@ step('skipping the guide records the version', async () => {
   }
   try {
     const tree = Guide()
-    const skip = findClickable(tree, '跳过')
-    assert.ok(skip, 'the skip button is missing')
-    await skip.props.onClick()
+    await tree.props.onClose()
     assert.equal(calls.length, 1, `expected one config write, got ${calls.length}`)
     assert.ok(calls[0].url.endsWith('/config'), `unexpected url ${calls[0].url}`)
     const body = JSON.parse(calls[0].init.body)
@@ -552,11 +550,11 @@ step('the singing step sits after narration, is skippable and reuses the shared 
   assert.equal(tree.props.title, '装唱歌引擎', 'the singing install step must name itself')
   assert.ok(body.includes('第一步：安装唱歌环境'), 'step 1 heading is missing')
   assert.ok(body.includes('第二步：下载声库包'), 'step 2 heading is missing')
-  assert.ok(body.includes('声库和声码器'), 'the step must explain what it installs')
-  assert.ok(body.includes('进入设置页 → AnyAudio → 唱歌，安装声库包'), 'the bottom guidance must send the person to Settings')
+  assert.ok(body.includes('原创路线 · SVS') && body.includes('翻唱路线 · SVC'))
+  assert.ok(body.includes('到「设置 → AnyAudio → 唱歌」安装声库包'))
   assert.ok(!body.includes('选好后下载，再把 zip 的完整路径填到下面安装'), 'the old zip-path line must be gone from the guide')
   assert.ok(findClickable(tree, '安装唱歌环境'), 'the install button is missing')
-  assert.ok(findClickable(tree, '跳过'), 'the step must be skippable')
+  assert.equal(typeof tree.props.onNext,'function')
 
   // The install button calls the injected callback (Guide wires it to the job).
   let installed = false
@@ -571,11 +569,9 @@ step('the singing step sits after narration, is skippable and reuses the shared 
 
 step('the singing step shows the same three voicebank download sources', () => {
   const withSources = SingingStep({ status: { ok: true, ready: false }, job: null, note: '', busy: '', sources: VOICEBANK_SOURCES, onInstall: () => {}, onClose: () => {}, onNext: () => {} })
-  const labels = []
-  walk(withSources, (element) => { if (typeof element.props?.onClick === 'function' && typeof element.props?.children === 'string') labels.push(element.props.children) })
-  for (const label of ['GitHub', '百度网盘', '夸克网盘']) {
-    assert.ok(text(withSources).includes(label), `the guide must offer the ${label} source`)
-  }
+  let links
+  walk(withSources, element => { if (element.type === VoicebankDownloadLinks) links = element.props.sources })
+  assert.deepEqual(links, VOICEBANK_SOURCES)
   // It reuses the shared component rather than a second hard-coded link list.
   const onboarding = readFileSync(join(root, 'src', 'client', 'onboarding.js'), 'utf8')
   assert.ok(onboarding.includes('VoicebankDownloadLinks'), 'the guide must reuse the shared download links')
@@ -586,40 +582,29 @@ step('the ears step comes with an introduction and an install that can be skippe
     ok: true,
     schema: 3,
     base: { installed: false, mb: 185.1 },
+    components: ['separate','score','transcribe','transcribe-zh','music'].map(id=>({id,installed:false})),
     ready: { separate: false, transcribe: false, 'transcribe-zh': false, score: false },
   }
   const tree = EarsStep({ status, job: null, note: '', busy: '', onInstall: () => {}, onClose: () => {}, onNext: () => {} })
   const body = text(tree)
   assert.equal(tree.props.title, '装耳朵', 'the ears step must name itself')
   assert.ok(body.includes('翻唱'), 'the introduction must say what the ears are for')
-  assert.ok(body.includes('和唱歌、VST3 互不影响'), 'the introduction must say they are independent')
-  assert.ok(body.includes('耳朵基础环境'), 'the base must be named as the ears base environment')
-  assert.ok(findClickable(tree, '安装耳朵'), 'the install button is missing')
-  assert.ok(findClickable(tree, '跳过'), 'the step must be skippable on its own')
-
-  // The button calls the injected callback, which Guide wires to the shared route.
-  let installed = false
-  const wired = EarsStep({ status, job: null, note: '', busy: '', onInstall: () => { installed = true }, onClose: () => {}, onNext: () => {} })
-  findClickable(wired, '安装耳朵').props.onClick()
-  assert.equal(installed, true, 'the install button must call onInstall')
-
-  // Everything installed: nothing left to install, only a way forward.
-  const done = EarsStep({
-    status: {
-      ok: true,
-      schema: 3,
-      base: { installed: true },
-      ready: { separate: true, transcribe: true, 'transcribe-zh': true, score: true },
-    },
-    job: null, note: '', busy: '', onInstall: () => {}, onClose: () => {}, onNext: () => {},
-  })
-  assert.equal(findClickable(done, '安装耳朵'), null, 'a ready install must not offer installing again')
-  assert.ok(findClickable(done, '下一步'), 'a ready install moves on')
+  assert.ok(body.includes('耳朵基础环境'))
+  const boxes = []
+  walk(tree, el => { if (el.type === 'input') boxes.push(el) })
+  assert.equal(boxes.length,5)
+  assert.ok(boxes.every(el=>!el.props.checked))
+  assert.equal(findClickable(tree,'安装所选').props.disabled,true)
+  assert.equal(typeof tree.props.onNext,'function')
+  const done = EarsStep({status:{...status,base:{installed:true},
+    components:status.components.map(c=>({...c,installed:true}))},onNext:()=>{}})
+  assert.equal(findClickable(done,'安装所选'),null)
+  assert.equal(typeof done.props.onNext,'function')
 
   // A failed download must not hide the button the person needs to press again.
   const failed = EarsStep({ status, job: { status: 'error', error: 'network' }, note: '', busy: '', onInstall: () => {}, onClose: () => {}, onNext: () => {} })
   assert.ok(findClickable(failed, '重试'), 'a failed install offers a retry')
-  assert.ok(findClickable(failed, '下一步'), 'and the step stays skippable after a failure')
+  assert.equal(typeof failed.props.onNext,'function')
 
   const onboarding = readFileSync(join(root, 'src', 'client', 'onboarding.js'), 'utf8')
   assert.ok(onboarding.includes("api('/ears/install'"), 'the guide must reuse the shared ears install route')
@@ -637,10 +622,7 @@ step('the ears step comes with an introduction and an install that can be skippe
   assert.ok(narrationAt > packAt && singingAt > narrationAt, 'narration then singing')
   assert.ok(earsAt > singingAt, 'the ears come after singing')
   assert.ok(doneAt > earsAt, 'the ears are the second to last step, the finish screen is last')
-  assert.ok(/items: \['base', 'separate', 'score', dictation\]/.test(onboarding),
-    'the guide installs one language of dictation')
-  assert.ok(/language\(\) === 'zh' \? 'transcribe-zh' : 'transcribe'/.test(onboarding),
-    'the interface language picks which dictation pack is installed')
+  assert.ok(onboarding.includes('earsDownloadPlan(rows,selection)'))
 })
 
 step('the ears step asks for one reload instead of showing a stale host as empty', () => {
@@ -661,8 +643,8 @@ step('the ears step asks for one reload instead of showing a stale host as empty
   const body = text(tree)
   assert.ok(/重启一次 DSH/.test(body), 'the step names the reload')
   assert.ok(!/已安装/.test(body), 'no per-component verdict is invented from an old shape')
-  assert.equal(findClickable(tree, '安装耳朵'), null, 'the old host must not be asked to install again')
-  assert.ok(findClickable(tree, '下一步') || findClickable(tree, '跳过'), 'the step stays skippable')
+  assert.equal(findClickable(tree, '安装所选'), null)
+  assert.equal(typeof tree.props.onNext,'function')
 })
 
 step('the source step counts SF2 banks and VST3 instruments once each', () => {
@@ -696,8 +678,9 @@ step('the source step counts SF2 banks and VST3 instruments once each', () => {
 })
 
 step('the onboarding version was raised so old users see the singing step', () => {
-  assert.ok(ONBOARDING_VERSION >= 4, `the version must include the ears step, got ${ONBOARDING_VERSION}`)
-  assert.equal(onboardedVersion({ ui: { onboardedVersion: 3 } }) >= ONBOARDING_VERSION, false, 'a v3 record must not count as done')
+  assert.equal(ONBOARDING_VERSION,5)
+  primeOnboardingConfig({ui:{onboardedVersion:4}})
+  assert.equal(Guide().props.step,1)
 })
 
 step('nothing still points at a tab that was renamed or removed', async () => {
@@ -749,7 +732,7 @@ step('the pack step leads with the download and asks for nothing', () => {
   // field lives in Settings, where someone returning from a slow download goes.
   const onboarding = readFileSync(join(root, 'src', 'client', 'onboarding.js'), 'utf8')
   assert.ok(onboarding.includes('建议下载基础音效包'), 'the pack step must recommend the download')
-  assert.ok(onboarding.includes('现在跳过也没关系'), 'and must say skipping is fine')
+  assert.ok(onboarding.includes('跳过引导'), 'the whole guide can be skipped')
   assert.ok(!onboarding.includes('把解压出来的 BaseSFX 文件夹路径粘贴到这里'), 'the guide must not ask for a folder path')
   assert.ok(!onboarding.includes("t('去下载')"), 'the two-step download reveal is gone')
   assert.ok(onboarding.includes('h(DownloadLinks, null)'), 'the three links must be on the page, not behind a button')

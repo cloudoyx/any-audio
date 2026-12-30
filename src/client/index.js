@@ -44,6 +44,7 @@ function apply(ctx) {
   api('/state')
     .then((data) => {
       setLanguagePreference(data.config?.ui?.language || 'auto')
+      setLanguage(detectLanguage(data.config))
       // The onboarding slot mounts before this request could finish, so the
       // config is handed over as soon as it arrives: without it the guide would
       // flash for someone who finished it months ago.

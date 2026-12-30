@@ -191,7 +191,26 @@ async function installRuntime({ accelerator = 'cpu' }, ctx) {
   }
 }
 
+// One host job owns both phases. A closed guide cannot drop the second
+// phase, and a retry after a voice download failure reuses the runtime.
+export async function setupSvc(body, ctx = {}, { status = svcStatus, manage = manageSvc } = {}) {
+  const preset = official.find(item => item.id === body.voice)
+  if (body.voice && !preset) throw Error('请选择推荐声线')
+  const current = await status()
+  const local = preset && current.voices.find(item => item.id === preset.model)
+  if (local && !local.available) throw Error('声线文件缺失，请到设置中移除旧记录再安装。')
+  if (!current.installed) {
+    if (!['cpu','cuda'].includes(body.accelerator)) throw Error('请选择 CPU 或 NVIDIA 版本')
+    await manage({ action:'install', accelerator:body.accelerator }, ctx)
+  }
+  if (preset && !local) {
+    ctx.onProgress?.({ message:'安装声线 · ' + preset.name, received:0, total:0 })
+    await manage({ action:'voice', voice:preset.id }, ctx)
+  }
+}
+
 export async function manageSvc(body, ctx = {}) {
+  if (body.action === 'setup') return setupSvc(body, ctx)
   const root = svcRoot()
   await mkdir(join(root,'downloads'), { recursive:true })
   if (body.action === 'install') return installRuntime(body, ctx)

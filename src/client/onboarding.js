@@ -11,14 +11,15 @@
  * plugin API, and the guide has to be dismissable (Esc, click outside) rather
  * than a wall the person cannot get past.
  */
-import { h, Fragment, useState, useEffect, useCallback, C, S, Btn, Select, TextInput, Notice, useSurface } from './ui.js'
-import { t, language, jobFailure } from './i18n.js'
+import { h, Fragment, useState, useEffect, useCallback, useRef, C, S, Btn, Select, TextInput, Notice, useSurface } from './ui.js'
+import { t, jobFailure } from './i18n.js'
+import { earsInstallRows, earsStatusStale, earsHasMusic, earsDownloadPlan } from './settings.js'
 import { api, API } from './api.js'
 import { BASE_PACK, DownloadLinks, VoicebankDownloadLinks, useVoicebankSources } from './base-pack.js'
 import { createPortal } from 'react-dom'
 
 /** Bump this to show the guide again after a release that adds steps. */
-export const ONBOARDING_VERSION = 4
+export const ONBOARDING_VERSION = 5
 
 /** Every step names itself as "n / total"; adding a step updates one number. */
 export const ONBOARDING_STEPS = 7
@@ -66,61 +67,89 @@ const OVERLAY = {
 // stays small and the browser caches it like any other picture.
 const HERO = `${API}/assets/hero.webp`
 
-function dialogStyle(surface) {
-  return {
-    width: 'min(520px, 100%)',
-    maxHeight: 'calc(100vh - 40px)',
-    overflow: 'auto',
-    background: `var(--dsw-alias-bg-layer-2, ${surface})`,
-    border: `1px solid var(--dsw-alias-border-l2, ${C.border})`,
-    borderRadius: 12,
-    boxShadow: '0 18px 48px rgba(0,0,0,0.35)',
-    fontSize: 13,
-    lineHeight: 1.6,
-  }
+const column = { display:'flex', flexDirection:'column', gap:10 }
+const small = { ...S.desc, fontSize:13 }
+const icons = {
+  2:'M9 18V5l12-2v13M9 9l12-2M9 18a3 3 0 1 1-6 0 3 3 0 1 1 6 0M21 16a3 3 0 1 1-6 0 3 3 0 1 1 6 0',
+  3:'M2 12h4l3-8 5 16 3-8h5',
+  4:'M8 6a4 4 0 0 1 8 0v6a4 4 0 0 1-8 0zM5 11v1a7 7 0 0 0 14 0v-1M12 19v3M8 22h8',
+  7:'M21 12a9 9 0 1 1-9-9 9 9 0 0 1 9 9M8 12l3 3 5-6',
 }
 
-function Modal({ title, step, hero, children, onClose }) {
-  const surface = useSurface()
+function Emblem({ step }) {
+  const wave = reverse => h('span', { style:{ display:'flex', alignItems:'center', gap:3, opacity:0.55,
+    transform:reverse ? 'scaleX(-1)' : undefined } },
+    ...[3,6,10,6,14,23,12,7,19,30,14,22,9,5].map((height,key) =>
+      h('i', { key, style:{ width:3, height, borderRadius:3, background:'currentColor' } })))
+  return h('div', { 'aria-hidden':true, style:{ ...S.row, justifyContent:'center', color:C.accent, marginBottom:6 } },
+    wave(false), h('svg', { width:38, height:38, viewBox:'0 0 24 24', fill:'none', stroke:'currentColor',
+      strokeWidth:1.7, strokeLinecap:'round', strokeLinejoin:'round' }, h('path',{ d:icons[step] })), wave(true))
+}
 
+function Modal({ title, step, hero, children, onClose, onNext }) {
+  const surface = useSurface()
+  const panel = useRef(null)
+  const body = useRef(null)
   useEffect(() => {
-    if (typeof document === 'undefined') return undefined
     const root = document.getElementById('root')
-    const previous = root ? root.inert : undefined
+    const previous = root?.inert
+    const focus = document.activeElement
     if (root) root.inert = true
-    const onKey = (event) => { if (event.key === 'Escape') onClose() }
-    document.addEventListener('keydown', onKey)
+    panel.current?.focus({ preventScroll:true })
     return () => {
       if (root) root.inert = previous
-      document.removeEventListener('keydown', onKey)
+      if (focus?.isConnected) focus.focus?.({ preventScroll:true })
     }
-  }, [onClose])
-
-  if (typeof document === 'undefined') return null
-  return createPortal(
-    h('div', {
-      style: OVERLAY,
-      onMouseDown: (event) => { if (event.target === event.currentTarget) onClose() },
-    },
-      h('div', { style: dialogStyle(surface), role: 'dialog', 'aria-modal': 'true', 'aria-label': title },
-        hero ? h('img', { src: hero, alt: '', style: { width: '100%', display: 'block' } }) : null,
-        h('div', { style: { padding: '20px 22px', display: 'flex', flexDirection: 'column', gap: 12 } },
-          h('div', { style: { display: 'flex', alignItems: 'baseline', gap: 8 } },
-            // The banner already carries the wordmark, so the title would be the
-            // same word twice in a row.
-            hero ? null : h('span', { style: { fontSize: 16, fontWeight: 600 } }, title),
-            h('span', { style: { ...S.mono, marginLeft: 'auto' } }, `${step} / ${ONBOARDING_STEPS}`),
-          ),
-          children,
-        ),
-      ),
-    ),
-    document.body,
-  )
+  }, [])
+  useEffect(() => { body.current.scrollTop = 0 }, [step])
+  function keys(event) {
+    if (event.key === 'Escape') { event.stopPropagation(); onClose(); return }
+    if (event.key !== 'Tab') return
+    const controls = [...panel.current.querySelectorAll('button:enabled, input:enabled, select:enabled, a[href]')]
+    const first = controls[0], last = controls.at(-1)
+    if (event.shiftKey && (event.target === first || event.target === panel.current)) {
+      event.preventDefault(); last?.focus()
+    } else if (!event.shiftKey && event.target === last) {
+      event.preventDefault(); first?.focus()
+    }
+  }
+  const inset = 'clamp(12px, 4vw, 22px)'
+  const compact = !!icons[step]
+  return createPortal(h('div', { style:{...OVERLAY, padding:12, boxSizing:'border-box'},
+    onMouseDown:e => { if (e.target === e.currentTarget) onClose() } },
+    h('div', { ref:panel, role:'dialog', tabIndex:-1, 'aria-modal':true, 'aria-label':title, onKeyDown:keys,
+      style:{ ...column, gap:0, boxSizing:'border-box', width:'min(568px, 100%)', height:'min(460px, 100%)',
+        overflow:'hidden', outline:'none', fontSize:13, lineHeight:1.6, borderRadius:12,
+        background:'var(--dsw-alias-bg-layer-2, ' + surface + ')', boxShadow:'0 18px 48px rgba(0,0,0,.35)',
+        border:'1px solid var(--dsw-alias-border-l2, ' + C.border + ')' } },
+      h('div', { style:{ ...column, flexShrink:0, padding:'14px ' + inset + ' 0' } },
+        h('div', { style:{ ...S.row, justifyContent:'space-between' } },
+          h('strong', {style:{fontSize:16}}, hero ? t('欢迎使用') : title),
+          h('span', {style:S.mono}, `${step} / ${ONBOARDING_STEPS}`)),
+        h('div', { style:{display:'flex',gap:4}, 'aria-hidden':true },
+          ...Array.from({length:ONBOARDING_STEPS}, (_,i) => h('i',{key:i,style:{flex:1,height:3,
+            borderRadius:3,background:i<step ? C.accent : C.soft}})))),
+      h('div', {ref:body,style:{flex:1,minHeight:0,overflow:'auto',overscrollBehavior:'contain',overflowWrap:'anywhere'}},
+        hero && h('img',{src:hero,alt:'AnyAudio',style:{width:'100%',display:'block',marginTop:12,maxHeight:'min(214px, 36vh)',objectFit:'cover'}}),
+        h('div', {style:{ ...column, padding:'14px '+inset, boxSizing:'border-box',
+          minHeight:compact?'100%':undefined, justifyContent:compact?'center':undefined, gap:compact?15:10 }},
+          compact && h(Emblem,{step}), children)),
+      h('div', {style:{ ...S.row, flexShrink:0, padding:'12px '+inset, borderTop:'1px solid '+C.border }},
+        step < ONBOARDING_STEPS && h(Btn,{onClick:onClose,style:{border:0,paddingLeft:0}},t('跳过引导')),
+        h(Btn,{kind:'primary',style:{marginLeft:'auto',minWidth:84,height:32},onClick:onNext || onClose},
+          step === ONBOARDING_STEPS ? t('开始使用') : t('下一步'))))
+  ),document.body)
 }
 
-function Actions({ children }) {
-  return h('div', { style: { display: 'flex', gap: 8, justifyContent: 'flex-end', marginTop: 4, flexWrap: 'wrap' } }, children)
+function Progress({ job }) {
+  if (!job) return null
+  if (job.status === 'error') return h(Notice, {tone:'error'}, jobFailure(job))
+  if (job.status === 'cancelled') return h(Notice, null, t('已取消，已下载的文件会保留。'))
+  if (job.status !== 'running') return null
+  const percent = job.total ? Math.round(100 * job.received / job.total) : null
+  return h('div', {role:'status',style:S.desc},
+    t('后台安装中，可直接进入下一步。'), percent != null && ' '+percent+'%',
+    percent != null && h('div', {style:S.bar}, h('div',{style:S.barFill(percent)})))
 }
 
 /**
@@ -134,7 +163,7 @@ export function NarrationStep({ tts, engine, note, busy, keyInput, onPick, onKey
   const engines = tts?.providers ?? []
   const mimoReady = Boolean(tts?.mimoConfigured)
   const deepseekReady = Boolean(tts?.deepseekConfigured)
-  return h(Modal, { title: t('配音引擎'), step: 4, onClose },
+  return h(Modal, { title: t('配音引擎'), step: 4, onClose, onNext },
     h('p', { style: S.desc }, t('给视频或有声书配旁白的引擎。')),
     engines.length
       ? h(Select, {
@@ -165,64 +194,76 @@ export function NarrationStep({ tts, engine, note, busy, keyInput, onPick, onKey
       )
       : null,
     note ? h(Notice, null, note) : null,
-    h(Actions, null,
-      h(Btn, { onClick: onNext }, t('下一步')),
-    ),
   )
 }
 
-/**
- * Step 5: install the local singing engine.
- *
- * The install itself is the same `/singing/install` job the settings page uses —
- * this step only starts it and watches the job, exactly like the sound-source
- * step above. It is skippable: the "唱歌" tab in Settings can install it later.
- * Most of the status wording reuses the keys the settings tab already added.
- */
-export function SingingStep({ status, job, note, busy, sources, onInstall, onClose, onNext }) {
-  const ready = Boolean(status?.ready)
-  const parts = status?.ok
-    ? [
-      { label: t('运行环境'), ok: Boolean(status.runtime?.installed) },
-      { label: t('声库'), ok: Boolean(status.voicebank?.installed) },
-      { label: t('声码器'), ok: Boolean(status.vocoder?.installed) },
-    ]
-    : []
-  const percent = job && job.total ? Math.round((job.received / job.total) * 100) : 0
-  const installing = Boolean(job && job.status === 'running')
-  return h(Modal, { title: t('装唱歌引擎'), step: 5, onClose },
-    h('p', { style: S.desc }, t('让 agent 把你写的旋律唱出来。这一步装好运行环境、声库和声码器；现在跳过也能以后在设置页「唱歌」里补装。')),
-    status?.ok
-      ? h(Fragment, null,
-        h('div', { style: S.row },
-          ...parts.map((part) => h('span', { key: part.label, style: S.chip },
-            `${part.label}：${part.ok ? t('已安装') : t('未安装')}`,
-          )),
-        ),
-        h('p', { style: S.desc }, ready ? t('唱歌环境已就绪') : t('唱歌环境尚未就绪')),
-      )
-      : h('p', { style: S.desc }, status?.error ? t('状态检测失败：{0}', status.error) : t('正在检测…')),
-    // Step 1: install the runtime. The button moved up here with its progress.
-    h('p', { style: S.desc }, t('第一步：安装唱歌环境')),
-    ready || (job && job.status !== 'error') ? null : h(Btn, { kind: 'primary', disabled: installing || busy === 'singing', onClick: onInstall }, t('安装唱歌环境')),
-    job ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4 } },
-      h('div', { style: { ...S.row, justifyContent: 'space-between' } },
-        h('span', { style: S.label }, job.status === 'running'
-          ? `${t('正在安装')} ${percent}%`
-          : job.status === 'done' ? t('完成：{0}', job.message || t('已安装')) : t('失败：{0}', jobFailure(job))),
-      ),
-      h('div', { style: S.bar }, h('div', { style: S.barFill(percent) })),
-    ) : null,
-    // Step 2: download the voicebank from one of the three official sources.
-    h('p', { style: S.desc }, t('第二步：下载声库包')),
-    h('p', { style: S.desc }, t('国外用 GitHub，国内用百度网盘或夸克网盘。三处都是同一个官方原包：下好后到设置页选本地文件安装。')),
-    h(VoicebankDownloadLinks, { sources }),
-    h('p', { style: S.desc }, t('声库包下载完成后，进入设置页 → AnyAudio → 唱歌，安装声库包。')),
-    note ? h(Notice, null, note) : null,
-    h(Actions, null,
-      h(Btn, { onClick: onNext }, ready || job ? t('下一步') : t('跳过')),
-    ),
-  )
+function routeButton(active, pick, title, desc, label) {
+  return h('button', {type:'button', 'aria-pressed':active, onClick:pick, style:{
+    ...S.item, background:active?'rgba(79,124,255,.1)':C.softer, borderColor:active?C.accent:C.border,
+    color:'inherit',font:'inherit',textAlign:'left',cursor:'pointer',minWidth:0,padding:'10px 12px' }},
+    h('strong', {style:S.cardTitle}, title),
+    h('span', {style:{...S.desc,flex:1}}, desc),
+    h('span', {style:{...S.chip, alignSelf:'flex-start',color:label===t('已就绪')?C.good:C.muted}},label))
+}
+
+export function SingingStep({ status, svc, job, svcJob, sources, onInstall, onSetup, onClose, onNext, reload }) {
+  const [conversion, setConversion] = useState(false)
+  const [accelerator, setAccelerator] = useState('cpu')
+  const [voice, setVoice] = useState(null)
+  const installing = job?.status === 'running'
+  const converting = svcJob?.status === 'running'
+  const runtime = status?.runtime?.installed
+  const available = svc?.voices?.some(v => v.available)
+  const ready = svc?.installed && available
+  const missing = svc?.voices?.some(v => !v.available)
+  const options = (svc?.recommended ?? []).filter(v => !svc.voices.some(x => x.id === v.model))
+  const chosen = available || voice === '' ? '' : options.find(v => v.id === voice)?.id ?? options[0]?.id ?? ''
+  const svsLabel = installing ? t('安装中') : !status ? t('正在检测…') : !status.ok ? t('检测失败')
+    : status.ready ? t('已就绪') : !runtime ? t('未安装') : !status.selected ? t('待装声库')
+    : status.hasVocoder === false ? t('缺少声码器') : t('待检查')
+  const svcLabel = converting ? t('安装中') : !svc ? t('正在检测…') : !svc.ok ? t('检测失败')
+    : ready ? t('已就绪') : !svc.installed ? t('未安装') : missing ? t('文件缺失') : t('待装声线')
+  const current = conversion ? svc : status
+  const section = { ...column, borderTop:'1px solid '+C.border, paddingTop:9 }
+  const line = { ...S.row, justifyContent:'space-between' }
+  const setup = () => onSetup({ action:'setup', accelerator, voice:chosen })
+  return h(Modal, { title:t('装唱歌引擎'), step: 5, onClose, onNext },
+    h('p', {style:S.desc}, t('可以只装一种，也可以两种都装。不用等安装完成，随时可以点「下一步」。')),
+    h('div', {style:{...S.grid2,gridTemplateColumns:'repeat(2, minmax(0, 1fr))'}},
+      routeButton(!conversion, () => setConversion(false), t('原创路线 · SVS'), t('按词曲生成歌声，也能改词重唱。'), svsLabel),
+      routeButton(conversion, () => setConversion(true), t('翻唱路线 · SVC'), t('保留原来的唱法，换个音色。'), svcLabel)),
+    !current ? h('p',{style:S.desc}, t('正在检测…')) : !current.ok
+      ? h(Notice,{tone:'error'},t('状态检测失败：{0}',current.error), h(Btn,{onClick:reload},t('重试')))
+      : !conversion ? h(Fragment,null,
+        !runtime && h('div',{style:line},
+          h('strong',null,t('第一步：安装唱歌环境')),
+          !installing && h(Btn,{kind:'primary',onClick:onInstall},job?.status==='error'?t('重试'):t('安装唱歌环境'))),
+        runtime && h('span',{style:S.desc},t('运行环境已安装')),
+        h(Progress,{job}),
+        !status.voicebank?.installed && h('div',{style:section},
+          h('strong',null,t('第二步：下载声库包')),
+          h(VoicebankDownloadLinks,{sources}),
+          h('p',{style:S.desc},t('任选一个来源下载绮萱，无需解压。到「设置 → AnyAudio → 唱歌」安装声库包。'))),
+        status.ready && h(Notice,null,t('唱歌环境已就绪')),
+        runtime && !status.ready && (status.selected || status.voicebank?.installed) &&
+          h(Notice,{tone:'warn'},t('请到「设置 → AnyAudio → 唱歌」检查默认声库和声码器。')))
+      : h('div',{style:section},
+        h(Progress,{job:svcJob}),
+        !converting && !svc.installed && h('div',{style:line},
+          h('strong',null,t('换声环境')),
+          h(Select,{title:t('换声环境'),value:accelerator,onChange:setAccelerator,style:{width:'auto'},
+            options:[{value:'cpu',label:t('CPU 版')},{value:'cuda',label:t('NVIDIA 显卡版')}]})),
+        missing && h('p',{style:S.desc},t('声线文件缺失，请到设置中移除旧记录再安装。')),
+        !converting && !available && options.length > 0 && h('div',{style:line},
+          h('strong',null,t('搭配声线')),
+          h(Select,{title:t('搭配声线'),style:{width:'auto',maxWidth:'100%'},value:chosen,onChange:setVoice,
+            options:[...options.map(v => ({value:v.id,label:v.name+' · '+v.size})),
+              {value:'',label:t('暂不安装声线')}]})),
+        !converting && (!svc.installed || (!available && chosen)) && h('div',{style:line},
+          h('span',{style:{...S.desc,flex:'1 1 180px'}},svc.installed ? t('运行环境已安装') : t('预计下载约 1–5 GB，建议预留 20 GB。')),
+          h(Btn,{kind:'primary',onClick:setup},svcJob?.status==='error'?t('重试'):svc.installed?t('安装声线'):chosen?t('安装环境和声线'):t('安装换声环境'))),
+        ready && h(Notice,null,t('在剪辑台的主唱轨道头点击「换声」即可试听。')),
+        h('p',{style:S.desc},t('已有清唱可直接换声。只有完整歌曲时，下一步勾选「人声分离」。'))))
 }
 
 /**
@@ -264,69 +305,114 @@ export function installedSourceCount(fonts, vst3) {
  * same `/ears/install` job the settings page uses, and the guide only watches
  * it, so closing the dialog cannot cancel a download already under way.
  */
-export function EarsStep({ status, job, note, busy, onInstall, onClose, onNext }) {
-  const enReady = Boolean(status?.transcribe?.en?.ready ?? status?.ready?.transcribe)
-  const zhReady = Boolean(status?.transcribe?.zh?.ready ?? status?.ready?.['transcribe-zh'])
-  // The guide installs one language of dictation — the one the interface is in,
-  // which is the best guess at the material this person has. Requiring both
-  // would keep a Chinese-only machine "not ready" forever.
-  const languageReady = language() === 'zh' ? zhReady : enReady
-  // Same rule as the settings page: a host answering the pre-release status
-  // shape cannot know the Chinese pack exists, so this step asks for one reload
-  // instead of showing installed files as missing. The number mirrors
-  // EARS_STATUS_SCHEMA (src/audio/ears-install.js); a client bundle cannot
-  // import that module.
-  const staleHost = Boolean(status?.ok && Number(status.schema ?? 0) < 3)
-  const ready = Boolean(status?.ok
-    && status.base?.installed && status.ready?.separate && languageReady && status.ready?.score)
-  const parts = status?.ok
-    ? [
-      { id: 'base', label: t('耳朵基础环境'), ok: Boolean(status.base?.installed) },
-      { id: 'separate', label: t('分轨（人声与其余）'), ok: Boolean(status.ready?.separate) },
-      { id: 'transcribe', label: t('英文听写（Whisper Medium）'), ok: enReady },
-      { id: 'transcribe-zh', label: t('中文听写（FunASR）'), ok: zhReady },
-      { id: 'score', label: t('识谱（GAME 1.0.3）'), ok: Boolean(status.ready?.score) },
-    ]
-    : []
-  const percent = job && job.total ? Math.round((job.received / job.total) * 100) : 0
-  const installing = Boolean(job && job.status === 'running')
-  // A failed download must offer the button again; the next step stays reachable
-  // either way, because the ears are skippable.
-  const canInstall = !ready && !staleHost && (!job || job.status === 'error')
-  return h(Modal, { title: t('装耳朵'), step: 6, onClose },
-    h('p', { style: S.desc }, t('耳朵负责听：把混合音频拆成人声与伴奏、把词听成带时间的文字、把人声听成可改的谱。翻唱、有声书加音效、给已有视频重做声音都要它。')),
-    h('p', { style: S.desc }, t('它只用自己的一套环境，和唱歌、VST3 互不影响；现在跳过，以后在设置页「耳朵」里装也一样。')),
-    h('p', { style: S.desc }, t('听写按语言各用一套：中文用 FunASR（重依赖会单独装进耳朵目录），英文用 Whisper Medium。这一步按界面语言装其中一套，另一种以后在设置页补装；它下载量最大，所以留到最后。')),
-    staleHost
-      ? h('p', { style: S.desc }, t('正在运行的宿主还在用安装前的耳朵代码：这里报不出中文听写的真实状态，磁盘上已经装好的东西不受影响。重启一次 DSH（或重新加载 AnyAudio 插件）后再打开这一页即可，不需要重装。'))
-      : status?.ok
-        ? h(Fragment, null,
-        h('div', { style: S.row, flexWrap: 'wrap' },
-          ...parts.map((part) => h('span', { key: part.id, style: S.chip },
-            `${part.label}：${part.ok ? t('已安装') : t('未安装')}`,
-          )),
-        ),
-        h('p', { style: S.desc }, ready ? t('耳朵已就绪：分轨、听写、识谱都能用。') : t('耳朵尚未就绪，装好上面列出的各项即可。')),
-      )
-        : h('p', { style: S.desc }, status?.error ? t('状态检测失败：{0}', status.error) : t('正在检测…')),
-    job ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4 } },
-      h('div', { style: { ...S.row, justifyContent: 'space-between' } },
-        h('span', { style: S.label }, job.status === 'running'
-          ? `${t('正在安装')} ${percent}%`
-          : job.status === 'done' ? t('完成：{0}', job.message || t('已安装')) : t('失败：{0}', jobFailure(job))),
-      ),
-      h('div', { style: S.bar }, h('div', { style: S.barFill(percent) })),
-    ) : null,
-    note ? h(Notice, null, note) : null,
-    h(Actions, null,
-      canInstall ? h(Btn, {
-        kind: 'primary',
-        disabled: installing || busy === 'ears',
-        onClick: onInstall,
-      }, job?.status === 'error' ? t('重试') : t('安装耳朵')) : null,
-      h(Btn, { onClick: onNext }, ready || job ? t('下一步') : t('跳过')),
-    ),
-  )
+export function EarsStep({ status, job, onInstall, onCancel, onClose, onNext, reload, conversion }) {
+  const [picked, setPicked] = useState([])
+  const installing = job?.status === 'running'
+  const stale = earsStatusStale(status) || (status?.ok && !earsHasMusic(status))
+  const rows = earsInstallRows(status)
+  const options = ['separate','score','transcribe-zh','transcribe','music'].map(id => rows.find(r => r.id === id)).filter(Boolean)
+  const selection = options.filter(r => picked.includes(r.id) && !r.usable).map(r => r.id)
+  const plan = earsDownloadPlan(rows,selection)
+  const summary = [
+    [t('人声分离'), t('从歌曲中提取人声和伴奏')],
+    [t('演唱识谱'), t('把演唱转成可编辑的乐谱')],
+    [t('中文听写'), t('提取中文歌词或对白')],
+    [t('英文听写'), t('提取英文歌词或对白')],
+    [t('节拍分析'), t('识别速度、拍号和小节')],
+  ]
+  return h(Modal, {title:t('装耳朵'), step: 6, onClose, onNext},
+    !status ? h('p',{style:S.desc},t('正在检测…'))
+      : !status.ok ? h(Notice,{tone:'error'},t('状态检测失败：{0}',status.error), h(Btn,{onClick:reload},t('重试')))
+      : stale ? h(Notice,{tone:'warn'},t('请重启一次 DSH 再检查耳朵组件，无需重装。'))
+      : h(Fragment,null,
+        h('p',{style:S.desc},conversion ? t('已有清唱可以跳过。用完整歌曲换声，只需勾选「人声分离」。') : t('按需选择。翻唱时如果已有清唱，只换音色可以跳过。')),
+        h('div',{style:{...column,gap:5}},
+          ...options.map((r,i) => {
+            const checked = r.usable || picked.includes(r.id)
+            return h('label',{key:r.id,style:{...S.row,border:'1px solid '+C.border,borderRadius:7,padding:'6px 9px',
+              background:checked && !r.usable ? 'rgba(79,124,255,.08)' : C.softer}},
+              h('input',{type:'checkbox',checked,disabled:installing || r.usable || r.state==='unknown',
+                style:{margin:0,accentColor:C.accent}, onChange:e => {
+                  const add = e.target.checked
+                  setPicked(ids => add ? [...ids,r.id] : ids.filter(id => id!==r.id))
+                }}),
+              h('strong',null,summary[i][0]),
+              h('span',{style:{...S.desc,flex:'1 1 120px'}},summary[i][1]),
+              r.usable ? h('span',{style:{...S.desc,color:C.good}},t('已安装'))
+                : r.state==='partial'||r.state==='env-missing' ? h('span',{style:S.desc},t('需修复')) : null)
+          })),
+        h('p',{style:S.desc},status.base?.installed ? t('基础环境已安装，无需重复下载。') : t('任选一项会自动安装共用的耳朵基础环境。')),
+        h(Progress,{job}),
+        installing ? job.id && h('div',null,h(Btn,{onClick:onCancel},t('取消安装')))
+          : options.some(r => !r.usable) && h('div',{style:S.row},
+            h(Btn,{kind:'primary',disabled:!plan.effective.length,onClick:()=>onInstall(plan.effective)},
+              job?.status==='error'?t('重试'):t('安装所选')),
+            selection.length>0 && h('span',{style:S.desc},t('预计下载 {0} MB',plan.roundedMb)))))
+}
+
+// Keep only the last observed job per installer for replay in this host session.
+const recentJobs = new Map()
+async function resumeJob(kind) {
+  const data = await api('/jobs/active?kind='+kind)
+  const id = recentJobs.get(kind)
+  if (data.job || !id) return data
+  try {
+    const last = await api('/jobs?id='+encodeURIComponent(id))
+    if (last.job?.status === 'error') return last
+  } catch (error) {
+    if (error.status !== 404) throw error
+  }
+  if (recentJobs.get(kind) === id) recentJobs.delete(kind)
+  return data
+}
+
+// Each installer has its own host job. Losing a view only ends its polling.
+function useInstall(kind, active, refresh) {
+  const [job, setJob] = useState(null)
+  const serial = useRef(0)
+  const update = useCallback(async request => {
+    const token = ++serial.current
+    try {
+      const data = await request()
+      if (data.job?.id && token === serial.current) {
+        if (['running','error'].includes(data.job.status)) recentJobs.set(kind,data.job.id)
+        else recentJobs.delete(kind)
+      }
+      if (token !== serial.current) return
+      if (data.job && data.job.status !== 'running') await refresh()
+      if (token === serial.current) setJob(data.job || null)
+    } catch (error) {
+      if (token !== serial.current) return
+      setJob({status:'error',error:error.message,errorCode:error.code})
+      void refresh()
+    }
+  }, [kind,refresh])
+  useEffect(() => {
+    if (!active) { setJob(null); return }
+    void update(() => resumeJob(kind))
+    return () => { serial.current++ }
+  }, [kind,active,update])
+  useEffect(() => {
+    if (!active || job?.status !== 'running' || !job.id) return
+    const timer = setTimeout(() => void update(() => api('/jobs?id='+encodeURIComponent(job.id))), 750)
+    return () => clearTimeout(timer)
+  }, [job,active,update])
+  function start(request) {
+    setJob({status:'running'})
+    return update(async () => {
+      let result
+      try { result = await request() }
+      catch (error) {
+        if (kind !== 'svc-install' || error.status !== 409) throw error
+        result = await api('/jobs/active?kind='+kind)
+        if (!result.job) throw error
+      }
+      // The dialog may already have closed while the host accepted the job.
+      if (result.job?.id) recentJobs.set(kind,result.job.id)
+      return result
+    })
+  }
+  return {job,start}
 }
 
 export function Guide() {
@@ -338,7 +424,6 @@ export function Guide() {
   const [singing, setSinging] = useState(null)
   const [ears, setEars] = useState(null)
   const [vst3, setVst3] = useState(null)
-  const [job, setJob] = useState(null)
   const [busy, setBusy] = useState('')
   const voicebankSources = useVoicebankSources()
   const [note, setNote] = useState('')
@@ -363,91 +448,89 @@ export function Guide() {
         if (data?.tts) setTts(data.tts)
       })
       .catch(() => {})
-    // The singing step needs a fresh status read of its own: it lives on a
-    // separate host route, not in /state, and must not hold the other steps up.
-    api('/singing/status').then(setSinging).catch(() => setSinging({ ok: false }))
     return () => { cancelled = true }
   }, [])
 
-  // The replay button lives in another component, so it reaches us through an
-  // event rather than a page reload.
-  useEffect(() => {
-    const onReset = () => setConfig(current => ({
-      ...(current ?? {}),
-      ui: { ...(current?.ui ?? {}), onboardedVersion: 0 },
-    }))
-    window.addEventListener('anyaudio:onboarding-reset', onReset)
-    return () => window.removeEventListener('anyaudio:onboarding-reset', onReset)
+  const [svc, setSvc] = useState(null)
+  const [closed, setClosed] = useState(false)
+  const completion = useRef(0)
+  const active = !!config && !closed && onboardedVersion(config) < ONBOARDING_VERSION
+  const loadFonts = useCallback(async () => {
+    try { setFonts((await api('/state')).fonts) } catch { setFonts({rows:[]}) }
   }, [])
+  const loadSinging = useCallback(async () => {
+    try {
+      const [status, list] = await Promise.all([api('/singing/status'),api('/singing/voices')])
+      const name = config?.singing?.voicebank
+      const bundled = !name || status.voicebank?.name === name
+      const bank = list.voices?.find(v => v.name===name)
+      setSinging({ ...status, selected:bundled ? status.voicebank?.installed : !!bank,
+        hasVocoder:bundled ? status.vocoder?.installed : bank?.vocoderInstalled,
+        ready:bundled ? status.ready : !!(bank?.vocoderInstalled && status.runtime?.installed) })
+    } catch (error) { setSinging({ok:false,error:error.message}) }
+  }, [config?.singing?.voicebank])
+  const loadSvc = useCallback(async () => {
+    try { setSvc(await api('/svc/status')) } catch (error) { setSvc({ok:false,error:error.message}) }
+  }, [])
+  const loadEars = useCallback(async () => {
+    try { setEars(await api('/ears/status')) } catch (error) { setEars({ok:false,error:error.message}) }
+  }, [])
+  const fontTask = useInstall('install',active,loadFonts)
+  const singingTask = useInstall('singing-install',active,loadSinging)
+  const svcTask = useInstall('svc-install',active,loadSvc)
+  const earsTask = useInstall('ears-install',active,loadEars)
 
   useEffect(() => {
-    if (!config || onboardedVersion(config) >= ONBOARDING_VERSION) return
-    api('/state').then((data) => setFonts(data.fonts)).catch(() => setFonts({ rows: [] }))
-    api('/sfx/packs').then((data) => setPacks(data.packs ?? [])).catch(() => setPacks([]))
-    // The ears step reads its own host route, and the source step counts VST3
-    // instruments from the VST3 list rather than from /state.
-    api('/ears/status').then(setEars).catch(() => setEars({ ok: false }))
+    if (!active) return
+    void loadFonts()
+    api('/sfx/packs').then(data => setPacks(data.packs ?? [])).catch(() => setPacks([]))
     api('/vst3/list').then(setVst3).catch(() => setVst3({ plugins: [] }))
-  }, [config])
-
-  // The sound-source install runs on the host, so the guide only watches it:
-  // closing the dialog must not cancel a download that is already under way.
-  // The pack install no longer starts from here — that is a download the person
-  // does in their browser — so only the font job has to be polled.
+  }, [active,loadFonts])
   useEffect(() => {
-    if (!job || job.status !== 'running') return undefined
-    const timer = setInterval(async () => {
-      try {
-        const data = await api(`/jobs?id=${encodeURIComponent(job.id)}`)
-        setJob(data.job)
-        if (data.job.status === 'done') {
-          // The poller serves every step; the note names the work that finished.
-          setNote(data.job.kind === 'ears-install' ? t('耳朵已安装') : t('音源已安装'))
-          api('/state').then((state) => setFonts(state.fonts)).catch(() => {})
-          api('/singing/status').then(setSinging).catch(() => {})
-          api('/ears/status').then(setEars).catch(() => {})
-        }
-        if (data.job.status === 'error') setNote(jobFailure(data.job))
-      } catch {
-        setJob(null)
-      }
-    }, 700)
-    return () => clearInterval(timer)
-  }, [job])
+    if (active && step === 4) { void loadSinging(); void loadSvc() }
+    if (active && step === 5) void loadEars()
+  }, [active,step,loadSinging,loadSvc,loadEars])
 
-  // `complete()` is deliberately not called. The shell keeps its own "seen" set
-  // in page state and stops mounting a step once it is in there, which would
-  // make the replay button do nothing until the page is reloaded. Leaving the
-  // step mounted costs one request per blank conversation and lets this
-  // component own the decision, so replay works immediately.
-  const finish = useCallback(async () => {
-    try {
-      await api('/config', { method: 'POST', body: { patch: { ui: { onboardedVersion: ONBOARDING_VERSION } } } })
-      setConfig(current => ({
-        ...(current ?? {}),
-        ui: { ...(current?.ui ?? {}), onboardedVersion: ONBOARDING_VERSION },
-      }))
-    } catch {
-      // A failed write must not trap the person behind the dialog; the next
-      // conversation simply offers the guide again.
+  useEffect(() => {
+    const onReset = () => {
+      completion.current++
+      setStep(0)
+      setClosed(false)
+      setKeyInput('')
+      setNote('')
+      setConfig(current => ({...current,ui:{...current?.ui,onboardedVersion:0}}))
     }
+    window.addEventListener('anyaudio:onboarding-reset',onReset)
+    return () => window.removeEventListener('anyaudio:onboarding-reset',onReset)
   }, [])
 
-  const seen = onboardedVersion(config) >= ONBOARDING_VERSION
-  if (!config || seen) return null
-
-  async function installFont() {
-    setBusy('font')
-    try {
-      const data = await api('/sources/install', { method: 'POST', body: { id: 'generaluser' } })
-      setJob(data.job)
-      setNote(t('正在下载，可以直接进入下一步'))
-    } catch (error) {
-      setNote(error.message)
-    } finally {
-      setBusy('')
+  const finish = useCallback(async () => {
+    setClosed(true)
+    setKeyInput('')
+    const ui = {onboardedVersion:ONBOARDING_VERSION}
+    const token = ++completion.current
+    for (const delay of [0, 350, 1500]) {
+      if (delay) await new Promise(resolve => setTimeout(resolve,delay))
+      if (token !== completion.current) return
+      try {
+        const result = await api('/config', {method:'POST',body:{patch:{ui}}})
+        if (token !== completion.current) return
+        primeOnboardingConfig(result.config ?? {...primed,ui:{...primed?.ui,...ui}})
+        setConfig(current => ({...current,ui:{...current?.ui,...ui}}))
+        return
+      } catch (error) {
+        if (delay === 1500) console.warn('[AnyAudio] onboarding save failed',error)
+      }
     }
-  }
+  }, [])
+  if (!active) return null
+
+  const installFont = () => fontTask.start(() => api('/sources/install', {method:'POST',body:{id:'generaluser'}}))
+  const installSinging = () => singingTask.start(() => api('/singing/install', {method:'POST',body:{}}))
+  const setup = body => svcTask.start(() => api('/svc/manage', {method:'POST',body}))
+  const installEars = items => earsTask.start(() => api('/ears/install', {method:'POST',body:{items}}))
+  const cancelEars = () => earsTask.start(() => api('/ears/cancel', {method:'POST',body:{jobId:earsTask.job.id}}))
+
 
   /**
    * Picking an engine is the whole point of the narration step, so it is saved
@@ -482,45 +565,6 @@ export function Guide() {
     }
   }
 
-  // Starts the same install job the settings page uses; the guide only watches
-  // it through the shared job poller above, so closing the dialog cannot cancel
-  // a download already in flight.
-  async function installSinging() {
-    setBusy('singing')
-    try {
-      const data = await api('/singing/install', { method: 'POST', body: {} })
-      setJob(data.job)
-      setNote(t('安装已开始，关掉设置页后仍会继续'))
-    } catch (error) {
-      setNote(error.message)
-    } finally {
-      setBusy('')
-    }
-  }
-
-  // Same shared route the ears tab uses. Every item is requested because a cover
-  // needs the whole chain, in both languages; a person who only wants words for
-  // one language can still install the parts on the settings page later.
-  async function installEars() {
-    setBusy('ears')
-    try {
-      // Both languages are listed on the step, but only the interface language is
-      // requested: that is the material this person is likely to have, and the
-      // other pack can be added later from Settings without downloading it now.
-      const dictation = language() === 'zh' ? 'transcribe-zh' : 'transcribe'
-      const data = await api('/ears/install', {
-        method: 'POST',
-        body: { items: ['base', 'separate', 'score', dictation] },
-      })
-      setJob(data.job)
-      setNote(t('安装已开始，关掉设置页后仍会继续'))
-    } catch (error) {
-      setNote(error.message)
-    } finally {
-      setBusy('')
-    }
-  }
-
   const fontInstalled = Boolean(fonts?.rows?.length)
   // 网盘入口：后端把 links 放在推荐数据里；官方入口由「官方下载安装」承担，
   // 这里只留网盘，url 为空的位（还没做好）不渲染。
@@ -530,109 +574,57 @@ export function Guide() {
   // 3 SF2 banks + 4 VST3 instruments is seven sources, not three: the count has
   // to read both lists and dedupe identical paths (see installedSourceCount).
   const sources = installedSourceCount(fonts, vst3)
-  const percent = job && job.total ? Math.round((job.received / job.total) * 100) : 0
-  // The note belongs to the step that produced it: a download message from the
-  // sound-source step must not follow the person into the pack step.
-  const goTo = (next) => { setNote(''); setStep(next) }
-
+  const goTo = n => { setNote(''); setStep(n) }
+  const job = fontTask.job
   if (step === 0) {
-    return h(Modal, { title: 'AnyAudio', step: 1, hero: HERO, onClose: finish },
-      h('p', { style: S.desc }, t('让 agent 帮你写谱、配音、加音效、唱歌，最后在剪辑台上试听和微调。')),
-      h('p', { style: S.desc }, t('它本身不带音源和音效包，需要装一次，大概 2 分钟。')),
-      h(Actions, null,
-        h(Btn, { onClick: finish }, t('跳过')),
-        h(Btn, { kind: 'primary', onClick: () => goTo(1) }, t('开始')),
-      ),
-    )
+    return h(Modal, {title:'AnyAudio',step: 1,hero:HERO,onClose:finish,onNext:()=>goTo(1)},
+      h('p',{style:small},t('让 Agent 帮你写歌、唱歌、编曲、配音、做剧、混音，最后在剪辑台上试听和微调。')),
+      h('p',{style:small},t('它本身不带音源和音效包，需要装一次，大概 2 分钟。')))
   }
-
   if (step === 1) {
-    return h(Modal, { title: t('装音源'), step: 2, onClose: finish },
-      h('p', { style: S.desc }, t('乐器声音来自音源。先装一套 GeneralUser GS（32 MB）——通用音色，配乐够用。')),
-      h('p', { style: S.desc }, t('插件支持两种音源：SF2 体积小、安装方便；VST3 音色真实、可调性好，但要装运行时。')),
-      h('p', { style: S.desc }, t('以后想换音源或加装 VST3，到「设置 → AnyAudio → 音源」里操作。')),
-      sources.total
-        ? h(Notice, null, t('已安装 {0} 个音源（SF2 {1} 个、VST3 {2} 个）', sources.total, sources.sf2, sources.vst3))
-        : null,
-      job ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4 } },
-        h('div', { style: { ...S.row, justifyContent: 'space-between' } },
-          h('span', { style: S.label }, job.status === 'running' ? `${t('正在安装')} ${percent}%` : job.status === 'done' ? t('完成：{0}', job.message || t('已安装')) : t('失败：{0}', job.error || '')),
-        ),
-        h('div', { style: S.bar }, h('div', { style: S.barFill(percent) })),
-      ) : null,
-      note ? h(Notice, null, note) : null,
-      h(Actions, null,
-        fontInstalled || (job && job.status !== 'error') ? null : h(Btn, { kind: 'primary', disabled: busy === 'font', onClick: installFont }, t('官方下载安装')),
-        ...fontLinks.map(link => h(Btn, {
-          key: link.label,
-          onClick: () => window.open(link.url, '_blank', 'noopener,noreferrer'),
-        }, t(link.label))),
-        h(Btn, { onClick: () => goTo(2) }, fontInstalled || job ? t('下一步') : t('跳过')),
-      ),
-    )
+    return h(Modal, {title:t('装音源'),step: 2,onClose:finish,onNext:()=>goTo(2)},
+      h('p',{style:small},t('乐器声音来自音源。先装一套 GeneralUser GS（32 MB）——通用音色，配乐够用。')),
+      h('p',{style:small},t('插件支持两种音源：SF2 体积小、安装方便；VST3 音色真实、可调性好。')),
+      h('p',{style:small},t('如需安装更多音源，到「设置 → AnyAudio → 音源」里操作。')),
+      sources.total > 0 && h(Notice,null,t('已安装 {0} 个音源（SF2 {1} 个、VST3 {2} 个）', sources.total,sources.sf2,sources.vst3)),
+      h(Progress,{job}),
+      h('div',{style:S.row},
+        fontInstalled || (job && job.status !== 'error') ? null :
+          h(Btn,{kind:'primary',onClick:installFont},job ? t('重试') : t('官方下载安装')),
+        ...fontLinks.map(link => h(Btn,{key:link.label,onClick:()=>window.open(link.url,'_blank','noopener,noreferrer')},t(link.label)))))
   }
-
   if (step === 2) {
-    // A fresh install has downloaded nothing yet, so the page leads with the
-    // download and does not ask for a folder path: nobody has an unpacked folder
-    // at this point, and offering the box reads as "you cannot continue without
-    // one". The path lives in Settings, which is where someone returning from a
-    // slow download will actually be.
-    return h(Modal, { title: t('装音效包'), step: 3, onClose: finish },
-      h('p', { style: S.desc }, t('真实录音的音效库。基础包 BaseSFX 有 {0} 条：{1}。', BASE_PACK.count, t(BASE_PACK.summary))),
-      packInstalled ? h(Notice, null, t('已安装')) : null,
+    return h(Modal, {title:t('装音效包'),step: 3,onClose:finish,onNext:()=>goTo(3)},
+      h('p',{style:S.desc},t('真实录音的音效库。基础包 BaseSFX 有 {0} 条：环境、门窗、脚步、碰撞、UI、转场。',BASE_PACK.count)),
+      packInstalled && h(Notice,null,t('已安装')),
       packInstalled
         ? null
-        : h(Fragment, null,
-          h('p', { style: S.desc }, t('建议下载基础音效包，音效的真实感会明显提升。解压后在「设置 → AnyAudio → 音效」里把文件夹装进来即可，现在跳过也没关系。')),
-          h(DownloadLinks, null),
-        ),
-      note ? h(Notice, null, note) : null,
-      h(Actions, null,
-        h(Btn, { onClick: () => goTo(3) }, packInstalled ? t('下一步') : t('跳过')),
-      ),
-    )
+        : h(Fragment,null,
+          h('p',{style:S.desc},t('建议下载基础音效包，音效的真实感会明显提升。')),
+          h('p',{style:S.desc},t('解压后在「设置 → AnyAudio → 音效」里把文件夹装进来即可。')),
+          h(DownloadLinks, null)))
   }
-
   if (step === 3) {
-    return h(NarrationStep, {
-      tts, engine, note, busy, keyInput,
-      onPick: pickEngine,
-      onKeyInput: setKeyInput,
-      onSaveKey: saveKey,
-      onClose: finish,
-      onNext: () => goTo(4),
-    })
+    return h(NarrationStep,{tts,engine,note,busy,keyInput,onPick:pickEngine,onKeyInput:setKeyInput,
+      onSaveKey:saveKey,onClose:finish,onNext:()=>goTo(4)})
   }
-
   if (step === 4) {
-    return h(SingingStep, {
-      status: singing, job, note, busy, sources: voicebankSources,
-      onInstall: installSinging,
-      onClose: finish,
-      onNext: () => goTo(5),
-    })
+    return h(SingingStep,{status:singing,svc,job:singingTask.job,svcJob:svcTask.job,sources:voicebankSources,
+      onInstall:installSinging,onSetup:setup,reload:()=>{ void loadSinging(); void loadSvc() },
+      onClose:finish,onNext:()=>goTo(5)})
   }
-
-  // The ears come after singing and right before the end: they are the step a
-  // person can most reasonably leave for later, and a guide that opens with a
-  // 1.5 GB download (plus the Chinese environment) loses the person before they
-  // have heard anything work.
   if (step === 5) {
-    return h(EarsStep, {
-      status: ears, job, note, busy,
-      onInstall: installEars,
-      onClose: finish,
-      onNext: () => goTo(6),
-    })
+    return h(EarsStep,{status:ears,job:earsTask.job,conversion:svc?.installed || svcTask.job?.status==='running',
+      onInstall:installEars,onCancel:cancelEars,reload:loadEars,onClose:finish,onNext:()=>goTo(6)})
   }
-
-  return h(Modal, { title: t('完成'), step: 7, onClose: finish },
-    h('p', { style: S.desc }, t('以后在「设置 → AnyAudio」里改。')),
-    h('p', { style: S.desc }, t('剪辑台在对话上方的标签栏里。')),
-    h('p', { style: S.desc }, t('也可以直接对 agent 说「帮我配一段音乐」，它会自己找。')),
-    h(Actions, null,
-      h(Btn, { kind: 'primary', onClick: finish }, t('开始使用')),
-    ),
-  )
+  const tasks = [[t('音源'),job],[t('原创路线 · SVS'),singingTask.job],
+    [t('翻唱路线 · SVC'),svcTask.job],[t('耳朵'),earsTask.job]]
+  const running = tasks.filter(([,task])=>task?.status==='running').map(([name])=>name)
+  return h(Modal, { title: t('完成'), step: 7, onClose:finish },
+    h('p',{style:small},t('以后在「设置 → AnyAudio」里改。')),
+    h('p',{style:small},t('剪辑台在对话上方的标签栏里。')),
+    h('p',{style:small},t('也可以直接对 Agent 说「帮我写一首歌」 或 「帮我给这段视频配音」。')),
+    running.length > 0 && h(Notice,null,t('后台安装中：{0}。可在设置页查看进度。',running.join(' / '))),
+    ...tasks.filter(([,task])=>task?.status==='error').map(([name,task]) =>
+      h(Notice,{key:name,tone:'error'},t('{0}：{1}。请到设置页重试。',name,jobFailure(task)))))
 }
