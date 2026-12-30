@@ -7,12 +7,12 @@ import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
-  __singingInstallTest, defaultManifest, installVoicebankFromZip, listSingingVoices,
+  ensureStagedArtifact, __singingInstallTest, defaultManifest, installVoicebankFromZip, listSingingVoices,
   runSingingInstall, sha256File, singingRoot, singingStatus,
   VOICEBANK_SOURCES,
 } from '../src/audio/singing-install.js'
 import {
-  registerAnyAudioRoutes, setSingingInstallRunner, setVoicebankZipInstaller,
+  __routesTest, registerAnyAudioRoutes, setSingingInstallRunner, setVoicebankZipInstaller,
 } from '../src/host/routes.js'
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
@@ -254,6 +254,33 @@ async function apiPost(path, body = {}) {
   })
   return r.json()
 }
+
+await step('cancel only the specified SVC job and wait for it to finish', async () => {
+  const task = __routesTest.startJob('svc-install', job => {
+    job.cancellable=true
+    return new Promise((resolve,reject)=>job.abort.signal.addEventListener('abort',()=>reject(job.abort.signal.reason)))
+  })
+  const wrong = await apiPost('/svc/cancel',{jobId:'another-task'})
+  assert(!wrong.ok && !task.abort.signal.aborted,'wrong job cancelled')
+  await apiPost('/svc/cancel',{jobId:task.id})
+  assert(task.abort.signal.aborted && task.status==='cancelled','cancel did not reach the worker')
+})
+
+await step('cancel a stream, release the partial file and retry without another mirror', async () => {
+  const dest=join(testDir,'retry.bin')
+  const stop=new AbortController()
+  const spec={urls:['https://one.invalid','https://two.invalid'],file:'retry.bin',sha256:sha(RUNTIME_BUF)}
+  let requests=0
+  try {
+    await ensureStagedArtifact(spec,dest,{signal:stop.signal,
+      fetchImpl:async()=>{requests++;return new Response(RUNTIME_BUF)},
+      onProgress:p=>{if(p.received)stop.abort()}})
+    throw Error('expected cancellation')
+  } catch(e) { assert(e.name==='AbortError',String(e)) }
+  assert(requests===1,'cancel retried the next mirror')
+  await ensureStagedArtifact(spec,dest,{fetchImpl:async()=>new Response(RUNTIME_BUF)})
+  assert(sha(await readFile(dest))===spec.sha256,'retry mismatch')
+})
 
 await step('GET singing/status and singing/voices through the real routes', async () => {
   const status = await apiGet('/singing/status')

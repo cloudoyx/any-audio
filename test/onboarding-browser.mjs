@@ -10,7 +10,7 @@ const executablePath = [process.env.ROLL_CHROME, chromium.executablePath(),
 ].find(p=>p && existsSync(p))
 if (!executablePath) {
   console.log('SKIP onboarding: set ROLL_CHROME to a Chrome executable')
-  process.exit(0)
+  process.exit(process.env.CI ? 1 : 0)
 }
 const js = (await build({stdin:{resolveDir:process.cwd(),contents:`
   import {createRoot} from 'react-dom/client'
@@ -50,13 +50,13 @@ try {
       return send({job:job?.status==='running'?job:null})
     }
     if (path==='jobs') return send({job:jobs.get(u.searchParams.get('id'))})
-    if (path==='ears/cancel') {
+    if (path==='ears/cancel'||path==='svc/cancel') {
       jobs.get(body.jobId).status='cancelled'
       return send({job:jobs.get(body.jobId)})
     }
     const kind={'sources/install':'install','singing/install':'singing-install','svc/manage':'svc-install','ears/install':'ears-install'}[path]
     if (kind) {
-      const job={id:kind,kind,status:'running',total:10,received:1}
+      const job={id:kind,kind,cancellable:kind==='svc-install',status:'running',total:10,received:1}
       jobs.set(kind,job)
       if(kind==='svc-install' && conflict){conflict=false;return r.fulfill({status:409,json:{error:'busy'}})}
       return send({job})
@@ -140,6 +140,9 @@ try {
   await page.getByTitle('搭配声线').selectOption({label:'暂不安装声线'})
   await Promise.all([page.waitForResponse(r=>r.url().endsWith('/svc/manage')),click('安装换声环境')])
   assert.equal(posts.filter(([p])=>p==='svc/manage').at(-1)[1].voice,'')
+  await Promise.all([page.waitForResponse(r=>r.url().endsWith('/svc/cancel')),click('取消安装')])
+  assert.equal(jobs.get('svc-install').status,'cancelled')
+  await Promise.all([page.waitForResponse(r=>r.url().endsWith('/svc/manage')),click('安装换声环境')])
   envOnly=true
   jobs.get('svc-install').status='done'
   await page.getByTitle('搭配声线').waitFor()

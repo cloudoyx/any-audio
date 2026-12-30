@@ -157,6 +157,7 @@ await page.route('**/api/dsh-any-audio/**', async (route) => {
     return route.fulfill({ status: 200, contentType: 'audio/wav', body: wavBytes })
   }
   if (suffix.startsWith('/clipbay/peaks')) return json({ ok: true, ...peaks })
+  if (suffix === '/svc/status') return json({ok:true,installed:true,voices:[{id:'a',name:'Test Voice',available:true}]})
   if (suffix === '/state') return json({ ok: true, config: { ui: { language: 'zh' } } })
   if (suffix.startsWith('/clipbay/projects')) {
     return json({ ok: true, projects: [{ id: savedProject.id, name: savedProject.name, durationSec: savedProject.durationSec, trackCount: 1, tracks: 1, mtimeMs: Date.now(), hasDraft: Boolean(draftProject) }] })
@@ -257,6 +258,16 @@ try {
   })
   await page.mouse.click(clipPoint.x, clipPoint.y)
   await page.locator('[data-envelope-property-entry="itm_a"]').waitFor()
+
+  await test('英文换声窗口可从轨道头打开并返回', async () => {
+    await page.evaluate(()=>window.__renderApp('en'))
+    await page.getByTitle('Convert vocal',{exact:true}).click()
+    const dialog=page.getByRole('dialog',{name:'Voice conversion'})
+    await dialog.getByText('Target voice',{exact:false}).first().waitFor({timeout:4000})
+    assert.match(await dialog.innerText(),/Pitch correction/)
+    await dialog.getByRole('button',{name:'Cancel',exact:true}).click()
+    await page.evaluate(()=>window.__renderApp('zh'))
+  })
 
   await test('属性面板和片段入口保留，显示工具栏不再重复包络按钮', async () => {
     assert.equal(await page.locator('[data-envelope-property-entry="itm_a"]').count(), 1)

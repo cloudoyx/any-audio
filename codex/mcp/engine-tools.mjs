@@ -43,7 +43,7 @@ const MISSING = {
 const NEXT = '把 settingsUrl 作为可点击链接发给用户，请他自己在设置页里安装或配置后再继续；不要代为安装，不要弹出"是否同意安装"的选项，也不要先写谱或做别的前置工作。';
 
 // 开工前先看环境，缺了只给设置页链接，不替用户装或改配置。
-const PREFLIGHT = '开工前先调用 anyaudio_settings 检查环境（配音 / 音源 / 音效库 / 歌声运行时 / 耳朵）。唯一例外是 anyaudio_ears 单独调用 tasks:["score_coord"]：它只核谱面，不需要任何音频或耳朵运行环境，不要为它调用 anyaudio_settings。同样不需要调用 anyaudio_settings 或耳朵环境的是单独调用 tasks:["history"] 查已有检查历史（纯查询，即使传 refresh:true 也不跑模型）。缺资源时把返回的 settingsUrl 当链接给用户，让用户自己去设置页配置；不要先写谱、不要代为安装、不要问"是否同意安装"。 ';
+const PREFLIGHT = '开工前先调用 anyaudio_settings 检查环境（配音 / 音源 / 音效库 / 歌声运行时 / 耳朵）。按谱演唱看 singing.synthesis.ready，换声看 singing.conversion.ready。anyaudio_sing 的 voices 和 inspect 可直接查询。另一个例外是 anyaudio_ears 单独调用 tasks:["score_coord"]：它只核谱面，不需要任何音频或耳朵运行环境，不要为它调用 anyaudio_settings。同样不需要调用 anyaudio_settings 或耳朵环境的是单独调用 tasks:["history"] 查已有检查历史（纯查询，即使传 refresh:true 也不跑模型）。缺资源时把返回的 settingsUrl 当链接给用户，让用户自己去设置页配置；不要先写谱、不要代为安装、不要问"是否同意安装"。 ';
 
 function withWorkspace(parameters) {
   const base = parameters && typeof parameters === 'object' ? parameters : { type: 'object', properties: {} };
@@ -116,9 +116,15 @@ export function engineTools() {
       }
 
       // 硬缺失：缺环境就别让它崩在渲染里，直接说缺什么、去哪配。
-      if (engine && !(definition.name === 'anyaudio_sing' && ['voices','convert','inspect'].includes(args.mode))) {
+      if (definition.name === 'anyaudio_sing' && args.mode === 'convert') {
+        const { conversion } = (await readiness()).items.singing;
+        if (!conversion.ready) {
+          return { ok: false, code: conversion.installed ? 'svc_missing_voice' : 'svc_missing_runtime',
+            message: conversion.message, next: NEXT, settingsUrl: await settingsLink(root) };
+        }
+      } else if (engine && !(definition.name === 'anyaudio_sing' && ['voices','inspect'].includes(args.mode))) {
         const ready = await readiness();
-        if (ready.items[engine]?.state === 'missing') {
+        if (engine === 'singing' ? !ready.items.singing.synthesis.ready : ready.items[engine]?.state === 'missing') {
           return { ok: false, ...MISSING[engine], next: NEXT, settingsUrl: await settingsLink(root) };
         }
       }

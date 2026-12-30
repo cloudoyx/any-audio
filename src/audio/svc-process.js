@@ -3,6 +3,20 @@ import { sha256File } from './singing-install.js'
 import { createSingingProcess } from './singing-process.js'
 import { svcEnv, svcRoot, svcWorker } from './svc-install.js'
 
+// Keep an entire multi-part take on the same runtime and model files.
+let takes = 0
+let managing = false
+export async function withSvcTake(render) {
+  if (managing) throw Error('正在管理换声资源，请完成后重试')
+  takes++
+  try { return await render() } finally { takes-- }
+}
+export async function withSvcManagement(run) {
+  if (takes || managing) throw Error('换声任务进行中，请完成后重试')
+  managing = true
+  try { return await run() } finally { managing = false }
+}
+
 let current
 let queue = Promise.resolve()
 function exclusive(fn) {
@@ -17,8 +31,9 @@ export function stopSvc() {
   })
 }
 
-export function convertVocal({ runtime, device, voice, settings, input, out }) {
+export function convertVocal({ runtime, device, voice, settings, input, out, signal }) {
   return exclusive(async () => {
+    signal?.throwIfAborted()
     if (!runtime) throw Error('请在唱歌设置中安装歌声转换环境')
     const { python, cwd } = runtime
     const folder = join(svcRoot(), 'voices', voice.id)
@@ -35,6 +50,7 @@ export function convertVocal({ runtime, device, voice, settings, input, out }) {
       current = { python, device, worker }
     }
     // FAISS on Windows does not reliably accept non-ASCII absolute paths.
+    signal?.throwIfAborted()
     return current.worker.sing({ input, out, model, index: voice.index ? relative(cwd, index) : '', settings })
   })
 }

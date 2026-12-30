@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, rm, writeFile, readFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile, readFile, utimes } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { setStorageRoot } from '../src/storage.js'
+import { withSvcManagement } from '../src/audio/svc-process.js'
 import { manageSvc } from '../src/audio/svc-install.js'
 import { singToolDefinition } from '../src/tools/sing.js'
 import { composition } from '../src/project/composition.js'
@@ -47,6 +48,7 @@ try {
   await writeFile(sourcePath,wav)
   const {material} = await importGeneratedMaterial(root,id,{sourcePath,kind:'sing',tool:'anyaudio_sing',label:'原声',snapshotKind:'sing',snapshot:{text:'测试'}})
   const render = (edits,materialId=material.id) => previewSvc(root,id,{materialId,edits},mock)
+  await assert.rejects(call({mode:'convert',materialId:material.id,edits:[{fromSec:0,settings:{pitch:1}}]}),/起止/)
   await assert.rejects(render([]),/提交/)
   await assert.rejects(render([{settings:{voice:'b',retrieval:1}}]),/索引/)
   await assert.rejects(render([{settings:{voice:'missing'}}]),/缺失/)
@@ -55,6 +57,9 @@ try {
   assert.equal((await readMaterialIndex(root,id)).materials.length,1)
   assert.throws(()=>previewFor(root,'other',token),/失效/)
   await assert.rejects(applySvc(root,id,token,'other'),/改变/)
+  const stale = join(previewFor(root,id,token).file,'..','svc_00000000-0000-0000-0000-000000000000.wav')
+  await writeFile(stale,mono)
+  await utimes(stale,1,1)
   const saved = await applySvc(root,id,token,material.id)
   assert.equal(saved.source.svc.original,material.id)
   const disk = parseWav(await readFile(await materialPath(root,id,saved.id)))
@@ -75,6 +80,11 @@ try {
   assert.equal(saved.source.svc.regions[0].settings.voice,'b')
   assert.throws(()=>previewFor(root,id,token),/失效/)
   await assert.rejects(deleteMaterial(root,id,material.id),/依赖/)
+  const replacement = await previewSvc(root,id,{materialId:saved.id,edits:[{settings:{voice:'b'}}]},
+    {...mock,status:async()=>({device:'cpu',voices:voices.slice(1)})})
+  await assert.rejects(readFile(stale),{code:'ENOENT'})
+  assert.equal(replacement.svc.settings.voice,'b')
+  await discardSvc(root,id,replacement.token)
   const same = await previewSvc(root,id,{materialId:saved.id,edits:[{settings:{voice:'v'}}]},
     {...mock,convert:()=>assert.fail('相同设置不应重算')})
   await discardSvc(root,id,same.token)
@@ -131,6 +141,18 @@ try {
   assert(changed[cuts[2]]>0.30)
   assert.equal(changed[cuts[2]],changed[cuts[2]-1])
   await discardSvc(root,id,joined.token)
+  const stop = new AbortController()
+  let started = 0
+  await assert.rejects(previewSvc(root,id,{materialId:long.id,edits:initial},{
+    ...engine,signal:stop.signal,convert:async () => {
+      started++
+      await assert.rejects(withSvcManagement(()=>assert.fail('must not remove an active voice')),/换声任务/)
+      stop.abort()
+      return {device:'cpu'}
+    }
+  }),{name:'AbortError'})
+  assert.equal(started,1)
+  await withSvcManagement(async()=>{})
   const priorIndex = await readMaterialIndex(root,id)
   await assert.rejects(previewSvc(root,id,cross,{...engine,convert:async args=>{
     if(calls===7) throw Error('中断')

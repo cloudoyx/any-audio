@@ -142,11 +142,25 @@ await test('a 0.7.4 project opens unchanged and saves without gaining or losing 
   assert.equal(open074(back), null, '0.7.4 keeps opening what this build saved')
 })
 
+await test('only tempo-preserving clip pitch crosses the 0.7.6 limit of v2', async () => {
+  const project = withClip(await createProject(workspaceRoot,{name:'保速移调'}), {
+    fx:[{type:'pitch',pitchSemitones:2,preserveTempo:true}]
+  })
+  await saveProject(workspaceRoot,project)
+  const raw = await readRaw(project.id)
+  assert.equal(raw.schemaVersion,3)
+  assert.equal(raw.tracks[0].items[0].fx[0].preserveTempo,true)
+  const opened = await readProject(workspaceRoot,project.id)
+  opened.tracks[0].items[0].fx[0].preserveTempo=false
+  await saveProject(workspaceRoot,opened)
+  assert.equal((await readRaw(project.id)).schemaVersion,1)
+})
+
 await test('musicGrid is written as v2, and 0.7.4 refuses to open it or save it', async () => {
   const created = await createProject(workspaceRoot, { name: '网格工程', musicGrid: GRID })
-  assert.equal(created.schemaVersion, SCHEMA_VERSION, 'a grid chosen at creation is already v2')
+  assert.equal(created.schemaVersion, 2, 'a grid chosen at creation is already v2')
   const raw = await readRaw(created.id)
-  assert.equal(raw.schemaVersion, SCHEMA_VERSION)
+  assert.equal(raw.schemaVersion, 2)
   assert.equal(raw.musicGrid.bpm, 120)
   const open = open074(raw)
   assert.ok(open && open.includes('newer than this plugin understands (1)'), '0.7.4 must refuse to open it, got: ' + open)
@@ -162,22 +176,22 @@ await test('a clip envelope is written as v2 and returns whole', async () => {
   }
   await saveProject(workspaceRoot, withClip(created, { envelopes }), { by: 'user', note: 'add envelopes' })
   const raw = await readRaw(created.id)
-  assert.equal(raw.schemaVersion, SCHEMA_VERSION, 'a curve cannot live under a v1 header')
+  assert.equal(raw.schemaVersion, 2, 'a curve cannot live under a v1 header')
   assert.deepEqual(raw.tracks[0].items[0].envelopes, envelopes)
   assert.ok(open074(raw) !== null, '0.7.4 must refuse this file')
 
   const reopened = await readProject(workspaceRoot, created.id)
-  assert.equal(reopened.schemaVersion, SCHEMA_VERSION)
+  assert.equal(reopened.schemaVersion, 2)
   assert.deepEqual(reopened.tracks[0].items[0].envelopes, envelopes, 'both channels came back')
 })
 
 await test('removing the last 0.7.5 field puts the file back at v1', async () => {
   const created = await createProject(workspaceRoot, { name: '退出包络' })
   await saveProject(workspaceRoot, withClip(created, { envelopes: { gainDb: [{ timeSec: 0, value: -4 }] } }))
-  assert.equal((await readRaw(created.id)).schemaVersion, SCHEMA_VERSION)
+  assert.equal((await readRaw(created.id)).schemaVersion, 2)
 
   const reopened = await readProject(workspaceRoot, created.id)
-  assert.equal(reopened.schemaVersion, SCHEMA_VERSION, 'it loaded as v2')
+  assert.equal(reopened.schemaVersion, 2, 'it loaded as v2')
   delete reopened.tracks[0].items[0].envelopes
   await saveProject(workspaceRoot, reopened)
   const back = await readRaw(created.id)
@@ -192,11 +206,11 @@ await test('a header much newer than this build is refused, never guessed downwa
   })
   // validateProject reads both versions as shapes it knows; which header a file
   // gets belongs to the writers, and the save stamps what the content needs.
-  assert.equal(stampForSave(project).schemaVersion, SCHEMA_VERSION)
-  assert.equal(validateProject(stampForSave(project)).schemaVersion, SCHEMA_VERSION)
+  assert.equal(stampForSave(project).schemaVersion, 2)
+  assert.equal(validateProject(stampForSave(project)).schemaVersion, 2)
   assert.throws(() => stampForSave({ ...project, schemaVersion: SCHEMA_VERSION + 1 }), /newer than this plugin understands/)
   assert.throws(() => migrate({ ...project, schemaVersion: SCHEMA_VERSION + 1 }), /newer than this plugin understands/)
-  assert.throws(() => validateProject({ ...project, schemaVersion: 0 }), /must be 1 or 2/)
+  assert.throws(() => validateProject({ ...project, schemaVersion: 0 }), /must be between 1 and 3/)
 })
 
 // --- the browser, the draft and the agent tool -------------------------------
@@ -209,17 +223,20 @@ await test('the browser serializer and the host agree on the version for every s
   const pan = withClip(emptyProject({ id: 'prj_ser_pan', name: 'b' }), { envelopes: { pan: [{ timeSec: 0, value: 0.5 }] } })
   const emptyChannels = withClip(emptyProject({ id: 'prj_ser_empty', name: 'c' }), { envelopes: { gainDb: [], pan: [] } })
   const unknownChannel = withClip(emptyProject({ id: 'prj_ser_unknown', name: 'd' }), { envelopes: { volume: [{ timeSec: 0, value: 1 }] } })
-  const staleV2 = withClip({ ...emptyProject({ id: 'prj_ser_stale', name: 'e' }), schemaVersion: SCHEMA_VERSION })
+  const staleV2 = withClip({ ...emptyProject({ id: 'prj_ser_stale', name: 'e' }), schemaVersion: 2 })
+  const pitched = withClip(emptyProject({ id: 'prj_ser_pitch', name: 'pitch' }), { fx: [{type:'pitch', pitchSemitones:2, preserveTempo:true}] })
   const staleV1WithFields = { ...gain, schemaVersion: BASE_SCHEMA_VERSION }
   const cases = [
+    ['tempo-preserving pitch', pitched, 3],
+    ['grid and tempo-preserving pitch', {...pitched, musicGrid: GRID}, 3],
     ['plain', plain, BASE_SCHEMA_VERSION],
-    ['grid', grid, SCHEMA_VERSION],
-    ['gain envelope', gain, SCHEMA_VERSION],
-    ['pan envelope', pan, SCHEMA_VERSION],
+    ['grid', grid, 2],
+    ['gain envelope', gain, 2],
+    ['pan envelope', pan, 2],
     ['empty channels', emptyChannels, BASE_SCHEMA_VERSION],
     ['unknown channel', unknownChannel, BASE_SCHEMA_VERSION],
     ['v2 header, no 0.7.5 field', staleV2, BASE_SCHEMA_VERSION],
-    ['v1 header that carries envelopes', staleV1WithFields, SCHEMA_VERSION],
+    ['v1 header that carries envelopes', staleV1WithFields, 2],
   ]
   for (const [label, project, expected] of cases) {
     assert.equal(projectSchemaVersion(project), expected, label + ': client rule')
@@ -237,21 +254,21 @@ await test('a header from a newer build is carried through, never guessed down t
   future.futureField = { only: 'a newer build knows this' }
   assert.equal(projectSchemaVersion(future), SCHEMA_VERSION + 1, 'the client keeps the number it cannot explain')
   const posted = serializeProject(future)
-  assert.equal(posted.schemaVersion, SCHEMA_VERSION + 1, 'so the browser posts v3, not a downgraded v1')
+  assert.equal(posted.schemaVersion, SCHEMA_VERSION + 1, 'so the browser posts v4, not a downgraded v1')
   assert.equal(posted.futureField, undefined, 'it still writes only the fields it knows')
   assert.equal(schemaVersionFor(future), BASE_SCHEMA_VERSION, 'the host derives from content, which is why it must refuse')
 
   // What must not regress: a version this build does know is still decided by
   // the content, never by the header the object happened to be loaded with.
-  const staleV2 = withClip({ ...emptyProject({ id: 'prj_ser_stale2', name: 'f' }), schemaVersion: SCHEMA_VERSION })
+  const staleV2 = withClip({ ...emptyProject({ id: 'prj_ser_stale2', name: 'f' }), schemaVersion: 2 })
   assert.equal(projectSchemaVersion(staleV2), BASE_SCHEMA_VERSION, 'a v2 header with no 0.7.5 field is still v1')
   const staleV1 = withClip(
     { ...emptyProject({ id: 'prj_ser_stale1', name: 'g' }), schemaVersion: BASE_SCHEMA_VERSION },
     { envelopes: { pan: [{ timeSec: 1, value: 0.5 }] } },
   )
-  assert.equal(projectSchemaVersion(staleV1), SCHEMA_VERSION, 'a v1 header that carries a curve is still v2')
-  assert.equal(serializeProject(staleV1).schemaVersion, SCHEMA_VERSION)
-  assert.equal(schemaVersionFor(staleV1), SCHEMA_VERSION)
+  assert.equal(projectSchemaVersion(staleV1), 2, 'a v1 header that carries a curve is still v2')
+  assert.equal(serializeProject(staleV1).schemaVersion, 2)
+  assert.equal(schemaVersionFor(staleV1), 2)
 })
 
 await test('a draft written by a newer build is refused, not relabelled and overwritten', async () => {
@@ -266,9 +283,9 @@ await test('a draft written by a newer build is refused, not relabelled and over
   // Both shapes the host can be handed: the draft exactly as it was read, and
   // what the editor would post after loading it.
   const read = await readDraft(workspaceRoot, created.id)
-  assert.equal(serializeProject(read).schemaVersion, SCHEMA_VERSION + 1, 'the browser posts the v3 it read')
-  await assert.rejects(writeDraft(workspaceRoot, created.id, read), /newer than this plugin understands \(2\)/)
-  await assert.rejects(writeDraft(workspaceRoot, created.id, serializeProject(read)), /newer than this plugin understands \(2\)/)
+  assert.equal(serializeProject(read).schemaVersion, SCHEMA_VERSION + 1, 'the browser posts the v4 it read')
+  await assert.rejects(writeDraft(workspaceRoot, created.id, read), /newer than this plugin understands \(3\)/)
+  await assert.rejects(writeDraft(workspaceRoot, created.id, serializeProject(read)), /newer than this plugin understands \(3\)/)
 
   assert.equal(await readFile(draftPath, 'utf8'), before, 'the newer draft is left exactly as it was')
   assert.equal((await readDraftRaw(created.id)).schemaVersion, SCHEMA_VERSION + 1)
@@ -279,16 +296,16 @@ await test('a draft written by a newer build is refused, not relabelled and over
 await test('a draft carries the header its save would write, so promoting it cannot lose the curves', async () => {
   const created = await createProject(workspaceRoot, { name: '草稿工程' })
   const draft = serializeProject(withClip(created, { envelopes: { gainDb: [{ timeSec: 0, value: -3 }] } }))
-  assert.equal(draft.schemaVersion, SCHEMA_VERSION)
+  assert.equal(draft.schemaVersion, 2)
   await writeDraft(workspaceRoot, created.id, draft)
   const raw = await readDraftRaw(created.id)
-  assert.equal(raw.schemaVersion, SCHEMA_VERSION, 'the draft on disk says v2')
+  assert.equal(raw.schemaVersion, 2, 'the draft on disk says v2')
   assert.ok(save074(raw) !== null, '0.7.4 must refuse to promote a draft it cannot hold')
   assert.equal((await readRaw(created.id)).schemaVersion, BASE_SCHEMA_VERSION, 'the committed project is still untouched v1')
 
   const read = await readDraft(workspaceRoot, created.id)
   await saveProject(workspaceRoot, read, { by: 'user', note: '' })
-  assert.equal((await readRaw(created.id)).schemaVersion, SCHEMA_VERSION, 'promoting it writes v2')
+  assert.equal((await readRaw(created.id)).schemaVersion, 2, 'promoting it writes v2')
 
   const plainDraft = serializeProject(withClip(emptyProject({ id: created.id, name: '草稿工程' })))
   await writeDraft(workspaceRoot, created.id, plainDraft)
@@ -299,7 +316,7 @@ await test('the agent tool writes the same headers as the store', async () => {
   const created = await callTool({ mode: 'create', name: '工具工程', musicGrid: GRID })
   assert.equal(created.ok, true)
   const projectId = created.projectId
-  assert.equal((await readRaw(projectId)).schemaVersion, SCHEMA_VERSION, 'create with a grid writes v2')
+  assert.equal((await readRaw(projectId)).schemaVersion, 2, 'create with a grid writes v2')
 
   const cleared = await callTool({ mode: 'update', projectId, changes: [{ target: 'project', field: 'musicGrid', value: null }] })
   assert.equal(cleared.ok, true)
@@ -314,7 +331,7 @@ await test('the agent tool writes the same headers as the store', async () => {
   })
   assert.equal(curved.ok, true)
   const raw = await readRaw(projectId)
-  assert.equal(raw.schemaVersion, SCHEMA_VERSION, 'an envelope set through the tool writes v2')
+  assert.equal(raw.schemaVersion, 2, 'an envelope set through the tool writes v2')
   assert.deepEqual(raw.tracks[0].items[0].envelopes, { gainDb: [{ timeSec: 0.5, value: -4 }] })
 
   const clearedCurve = await callTool({

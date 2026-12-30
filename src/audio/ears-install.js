@@ -638,6 +638,7 @@ async function sourceOrder(spec, ctx) {
 async function downloadArtifact(spec, dest, ctx) {
   const errors = []
   const label = basename(dest)
+  ctx.signal?.throwIfAborted()
   const urls = await sourceOrder(spec, ctx)
   if (urls.length === 0) {
     const failure = new Error(`no download source for ${label}`)
@@ -668,6 +669,7 @@ async function downloadArtifact(spec, dest, ctx) {
         })
         return { ...info, path: dest }
       } catch (error) {
+        ctx.signal?.throwIfAborted()
         const detail = errorMessage(error)
         // A stale .part larger than the remote file answers 416; drop it and
         // try this source once from zero before moving on.
@@ -812,6 +814,7 @@ async function installFromArchive(component, root, ctx) {
     await rm(archiveDest, { force: true })
     return true
   } catch (error) {
+    ctx.signal?.throwIfAborted()
     ctx.onProgress?.({
       phase: `${ctx.phase}-download`, item: ctx.item, error: true,
       message: `archive install failed, falling back to individual files: ${errorMessage(error)}`,
@@ -1426,6 +1429,7 @@ export async function runEarsInstall(options = {}) {
   // the slow half. It is skipped when identical and never touches the base env.
   if (items.includes('transcribe-zh')) {
     const component = manifest.components.find((item) => item.id === 'transcribe-zh')
+    ctx.signal?.throwIfAborted()
     await ensureZhEnvironment(root, component, ctx, options)
   }
 
@@ -1461,6 +1465,7 @@ export async function runEarsInstall(options = {}) {
     note(`installed ${component.id}`)
   }
 
+  ctx.signal?.throwIfAborted()
   const after = await earsStatus({ root, manifest })
   const record = {
     at: new Date().toISOString(),

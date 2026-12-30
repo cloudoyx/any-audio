@@ -475,11 +475,22 @@ async function handle(req, res, { url, method, path, ctx }) {
     await requireProject(root, projectId)
     const body = await readJsonBody(req)
     const key = JSON.stringify([root,projectId,body.materialId,body.requestId])
-    if (body.action === 'progress') return json(res,200,{ok:true,progress:svcProgress.get(key) ?? null})
+    if (body.action === 'progress') return json(res,200,{ok:true,progress:svcProgress.get(key)?.value ?? null})
+    if (body.action === 'cancel') {
+      svcProgress.get(key)?.abort.abort()
+      return json(res,200,{ok:true})
+    }
     if (body.action === 'preview') {
       if (!body.requestId) return json(res,200,await previewSvc(root,projectId,body))
+      if (svcProgress.has(key)) throw new RouteError(409, '换声请求重复')
+      const job = {abort:new AbortController()}
+      svcProgress.set(key,job)
       try {
-        const result = await previewSvc(root,projectId,body,{progress:value=>svcProgress.set(key,value)})
+        const result = await previewSvc(root,projectId,body,{signal:job.abort.signal,progress:value=>{ job.value=value }})
+        if (job.abort.signal.aborted) {
+          await discardSvc(root,projectId,result.token)
+          throw new RouteError(409,'已取消试听')
+        }
         return json(res,200,result)
       } finally { svcProgress.delete(key) }
     }

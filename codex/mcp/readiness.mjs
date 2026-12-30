@@ -137,11 +137,15 @@ export async function readiness() {
       notified: notified('sfx'),
     },
     singing: {
-      state: singingInstalled ? 'ready' : 'missing',
-      configured: singingInstalled,
+      state: singingInstalled || (svc?.installed && voices.length) ? 'ready' : 'missing',
+      configured: Boolean(singingInstalled || (svc?.installed && voices.length)),
+      synthesis: { ready: singingInstalled },
       engine: 'singing',
       notified: notified('singing'),
-      conversion: { installed: Boolean(svc?.installed), ready: Boolean(svc?.installed && voices.length), voices },
+      conversion: {
+        installed: Boolean(svc?.installed), ready: Boolean(svc?.installed && voices.length), voices,
+        message: !svc?.installed ? '请在唱歌设置中安装换声环境' : !voices.length ? '请在唱歌设置中添加可用声线' : '换声可用',
+      },
     },
     ears: {
       // Optional by design: a song can be written and dubbed without it. The

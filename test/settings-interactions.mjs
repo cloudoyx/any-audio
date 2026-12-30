@@ -28,7 +28,7 @@ const executablePath = [
 ].find(p => p && existsSync(p))
 if (!executablePath) {
   console.log('SKIP settings interactions: set ROLL_CHROME to a Chrome executable')
-  process.exit(0)
+  process.exit(process.env.CI ? 1 : 0)
 }
 const browser = await chromium.launch({ executablePath })
 try {
@@ -59,11 +59,19 @@ try {
     if (path === 'jobs/active') return respond({job:active.get(url.searchParams.get('kind'))})
     if (path === 'singing/install' || path === 'svc/manage') {
       const id = path === 'svc/manage' ? 'svc-install' : 'singing-install'
-      active.set(id,{id,status:'running',message:'模拟安装中'})
+      active.set(id,{id,cancellable:id==='svc-install',status:'running',message:'模拟安装中'})
       return respond({job:active.get(id)})
+    }
+    if (path === 'svc/cancel') {
+      active.get(body.jobId).status='cancelled'
+      return respond({job:active.get(body.jobId)})
     }
     if (path === 'jobs') {
       const id = url.searchParams.get('id')
+      if (active.get(id)?.status==='cancelled') {
+        active.delete(id)
+        return respond({job:{id,status:'cancelled'}})
+      }
       if (id === 'singing-install') runtime = true
       if (id === 'svc-install') svc.installed = true
       active.delete(id)
@@ -102,6 +110,10 @@ try {
   await zip.fill('D:/Downloads/绮萱.zip')
   await svcTab.click()
   await visible('使用清甜原包')
+  await button('安装 CPU 版').click()
+  await button('取消安装').click()
+  await visible('已取消，已下载的文件会保留。')
+  assert(posts.some(([p,x])=>p==='svc/cancel' && x.jobId==='svc-install'))
   await button('安装 CPU 版').click()
   await svs.click()
   assert.equal(await zip.inputValue(),'D:/Downloads/绮萱.zip')

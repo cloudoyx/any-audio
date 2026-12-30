@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, readdir, lstat, rm, rmdir, writeFile } from 'node:fs/promises'
 import { resolveMaterialScore } from './score.js'
 import { segmentCuts, validCuts, segmentJobs, joinSegment } from './svc-segments.js'
 import { LIMITS, validateProject } from './schema.js'
@@ -14,7 +14,7 @@ import { freeTrack, placeClip } from './attach.js'
 import { encodeWav, padOrTrim } from '../audio/wav.js'
 import { writePreviewWav, removePreviewWav } from './score-render.js'
 import { svcStatus } from '../audio/svc-install.js'
-import { convertVocal } from '../audio/svc-process.js'
+import { convertVocal, withSvcTake } from '../audio/svc-process.js'
 import { computePeaks } from '../audio/peaks.js'
 import { editSvcRegions, spliceSvcChannel } from './svc-regions.js'
 
@@ -34,7 +34,7 @@ function patchOf(raw, voices) {
   if (!raw || Array.isArray(raw) || typeof raw !== 'object') throw Error('请指定转换设置')
   const patch = {}
   for (const [key, value] of Object.entries(raw)) {
-    if (key === 'voice') patch.voice = value === null ? null : resolveVoice(voices, value).id
+    if (key === 'voice') patch.voice = value === null || !voices ? value : resolveVoice(voices, value).id
     else {
       if (!Object.hasOwn(ranges, key)) throw Error('未知换声设置 ' + key)
       const [min,max] = ranges[key]
@@ -48,8 +48,9 @@ function patchOf(raw, voices) {
 
 function planChanges(old, frames, edits, voices) {
   if (!Array.isArray(edits) || !edits.length || edits.length > 100) throw Error('请提交 1 至 100 项换声调整')
-  let settings = patchOf(old?.settings ?? {}, voices)
-  let regions = editSvcRegions((old?.regions ?? []).map(r => ({ ...r, settings: patchOf(r.settings, voices) })),
+  // Resolve persisted IDs after edits so a removed voice can be replaced.
+  let settings = patchOf(old?.settings ?? {})
+  let regions = editSvcRegions((old?.regions ?? []).map(r => ({ ...r, settings: patchOf(r.settings) })),
     frames, { start: 0, end: frames }, {})
   const changes = []
   for (const edit of edits) {
@@ -107,7 +108,30 @@ export async function discardSvc(root, projectId, token) {
   await removePreviewWav(root, projectId, token)
 }
 
-export async function previewSvc(root, projectId, request, services = {}) {
+// Interrupted sessions leave only these generated names. Never remove an
+// unknown file, a symlink, or a recent preview owned by another host.
+async function cleanAbandonedTakes(work) {
+  const cutoff = Date.now() - 86400000
+  for (const entry of await readdir(work,{withFileTypes:true})) {
+    const path = join(work,entry.name)
+    if (entry.isFile() && /^svc_[a-f0-9-]{36}\.wav$/.test(entry.name)) {
+      if (!previews.has(entry.name.slice(0,-4)) && (await lstat(path)).mtimeMs < cutoff) await rm(path)
+    } else if (entry.isDirectory() && /^svc-[a-zA-Z0-9]{6}$/.test(entry.name) && (await lstat(path)).mtimeMs < cutoff) {
+      for (const name of ['part.wav','out.wav']) {
+        const file = join(path,name)
+        const stat = await lstat(file).catch(()=>null)
+        if (stat?.isFile() && stat.mtimeMs < cutoff) await rm(file)
+      }
+      await rmdir(path).catch(()=>{})
+    }
+  }
+}
+
+export function previewSvc(root, projectId, request, services = {}) {
+  return withSvcTake(() => renderPreview(root, projectId, request, services))
+}
+
+async function renderPreview(root, projectId, request, services) {
   const index = await readMaterialIndex(root, projectId)
   const material = findMaterial(index, request.materialId)
   if (!material) throw Error('请指定工程中已导入的人声素材')
@@ -135,6 +159,7 @@ export async function previewSvc(root, projectId, request, services = {}) {
       isDeepStrictEqual(baseline.regions,regions) && isDeepStrictEqual(baseline.versions,versions)) groups.clear()
   const work = join(projectDir(root, projectId), '.resing')
   await mkdir(work, { recursive: true })
+  await cleanAbandonedTakes(work).catch(()=>{})
   const dir = await mkdtemp(join(work, 'svc-'))
   const token = 'svc_' + randomUUID()
   try {
@@ -157,6 +182,7 @@ export async function previewSvc(root, projectId, request, services = {}) {
     for (const {group,jobs} of plan) {
       const aligned = [new Float32Array(frames), new Float32Array(frames)]
       for (const job of jobs) {
+        services.signal?.throwIfAborted()
         services.progress?.({completed,total})
         const out = join(dir,'out.wav'), slice = join(dir,'part.wav')
         const size = job.right-job.left
@@ -165,7 +191,8 @@ export async function previewSvc(root, projectId, request, services = {}) {
             channels:raw.map(c=>c.subarray(job.left,job.right))}))
         }
         const info = await (services.convert ?? convertVocal)({ ...group, device, runtime: state.runtime,
-          input:size === frames ? input : slice, out })
+          signal:services.signal, input:size === frames ? input : slice, out })
+        services.signal?.throwIfAborted()
         actualDevice = info.device
         const take = await readWavChannels(out)
         if (Math.abs(take.channels[0].length - size) > rate * 0.15) throw Error('换声时长异常，已保留原素材')

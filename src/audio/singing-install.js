@@ -21,6 +21,7 @@
  * All URLs and checksums below are public release metadata — no personal
  * paths and no credentials belong in this file.
  */
+import { pipeline } from 'node:stream/promises'
 import { createReadStream, createWriteStream, existsSync, readFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { spawn } from 'node:child_process'
@@ -176,38 +177,32 @@ async function downloadUrl(url, dest, { fetchImpl, signal, sha256, onProgress, l
     let received = start
 
     await mkdir(dirname(dest), { recursive: true }).catch(() => {})
-    const out = createWriteStream(part, { flags: append ? 'a' : 'w' })
-    const reader = response.body?.getReader
-      ? response.body.getReader()
-      : response.body
-    if (reader && typeof reader.read === 'function') {
-      for (;;) {
-        const { done, value } = await reader.read()
-        if (done) break
-        if (signal?.aborted) throw new Error('download cancelled')
-        const buf = Buffer.from(value)
-        if (!out.write(buf)) {
-          await new Promise((ok, bad) => {
-            const drained = () => { out.off('error', failed); ok() }
-            const failed = err => { out.off('drain', drained); bad(err) }
-            out.once('drain', drained)
-            out.once('error', failed)
-          })
+    // Await stream closure even on cancellation so Windows can reopen .part.
+    const body = response.body
+    async function* chunks() {
+      const reader = body?.getReader?.()
+      try {
+        if (reader) {
+          for (;;) {
+            const { done, value } = await reader.read()
+            if (done) break
+            yield value
+          }
+        } else {
+          yield* body
         }
-        received += buf.length
-        onProgress?.({ received, total, url, label })
-      }
-    } else if (reader && typeof reader[Symbol.asyncIterator] === 'function') {
-      for await (const value of reader) {
-        if (signal?.aborted) throw new Error('download cancelled')
-        const buf = Buffer.from(value)
-        out.write(buf)
-        received += buf.length
-        onProgress?.({ received, total, url, label })
-      }
+      } finally { reader?.releaseLock?.() }
     }
-    await new Promise((ok, bad) => out.end((err) => (err ? bad(err) : ok())))
-
+    await pipeline(chunks(), async function* (source) {
+      for await (const chunk of source) {
+        signal?.throwIfAborted()
+        const buf = Buffer.from(chunk)
+        yield buf
+        received += buf.length
+        onProgress?.({ received, total, url, label })
+      }
+    }, createWriteStream(part, { flags: append ? 'a' : 'w' }), { signal })
+    signal?.throwIfAborted()
     const digest = await sha256File(part)
     if (sha256 && digest !== sha256) {
       await rm(part, { force: true })
@@ -224,6 +219,7 @@ async function downloadUrl(url, dest, { fetchImpl, signal, sha256, onProgress, l
 async function downloadArtifact(spec, dest, ctx) {
   const errors = []
   for (const url of spec.urls) {
+    ctx.signal?.throwIfAborted()
     ctx.onProgress?.({ phase: `${ctx.phase}-download`, message: `downloading ${spec.file} from ${urlLabel(url)}`, url })
     try {
       const info = await downloadUrl(url, dest, {
@@ -233,6 +229,7 @@ async function downloadArtifact(spec, dest, ctx) {
       })
       return { ...info, path: dest }
     } catch (error) {
+      ctx.signal?.throwIfAborted()
       errors.push(`${urlLabel(url)}: ${error instanceof Error ? error.message : String(error)}`)
       ctx.onProgress?.({ phase: `${ctx.phase}-download`, message: `mirror failed, trying next: ${errors.at(-1)}` })
     }

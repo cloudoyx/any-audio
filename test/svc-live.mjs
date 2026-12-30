@@ -13,13 +13,14 @@ import { singToolDefinition } from '../src/tools/sing.js'
 const root = resolve('output/换声 验收')
 setStorageRoot(root)
 const [, , file, zip] = process.argv
+assert(file, 'Pass a vocal WAV path')
 const { id:projectId } = await createProject(root, { name:'换声测试' })
 const call = args => singToolDefinition.execute({ projectId, ...args }, { agent:{ workspaceRoot:root } })
 try {
   if (!(await svcStatus()).voices.some(v => v.preset === 'sweet')) {
-    await manageSvc({ action:'voice', voice:'sweet', file:zip })
+    await manageSvc({ action:'voice', voice:'sweet', file:zip && resolve(zip) })
   }
-  const { material } = await importFile(root, projectId, file, { findFfmpeg:() => ({ command:'ffmpeg' }) })
+  const { material } = await importFile(root, projectId, resolve(file), { findFfmpeg:() => ({ command:'ffmpeg' }) })
   const original = { materialId:material.id, mode:'convert', device:process.env.TEST_SVC_DEVICE || 'auto' }
   const first = await call({ ...original, edits:[{settings:{voice:'sweet'}}] })
   console.log(projectId, first.device, first.durationSec, first.materialId)

@@ -1505,7 +1505,7 @@ export function ProjectShell({ root, projectId, onBack, inputActions, useInput, 
     // this is only the slot it draws into.
     rollState?.roll?.Render
       ? h(rollState.roll.Render, {
-        context: { ...rollState.context, musicSettings, setGrid, grid, composerCollapse: composer },
+        context: { ...rollState.context, liveProject:project, musicSettings, setGrid, grid, composerCollapse: composer },
         onClose: () => { setRollState(null); setRollMention(null) },
       })
       : null,

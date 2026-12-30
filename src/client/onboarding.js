@@ -206,7 +206,7 @@ function routeButton(active, pick, title, desc, label) {
     h('span', {style:{...S.chip, alignSelf:'flex-start',color:label===t('已就绪')?C.good:C.muted}},label))
 }
 
-export function SingingStep({ status, svc, job, svcJob, sources, onInstall, onSetup, onClose, onNext, reload }) {
+export function SingingStep({ status, svc, job, svcJob, sources, onInstall, onSetup, onCancelSvc, onClose, onNext, reload }) {
   const [conversion, setConversion] = useState(false)
   const [accelerator, setAccelerator] = useState('cpu')
   const [voice, setVoice] = useState(null)
@@ -249,6 +249,7 @@ export function SingingStep({ status, svc, job, svcJob, sources, onInstall, onSe
           h(Notice,{tone:'warn'},t('请到「设置 → AnyAudio → 唱歌」检查默认声库和声码器。')))
       : h('div',{style:section},
         h(Progress,{job:svcJob}),
+        converting && svcJob.cancellable && h(Btn,{onClick:onCancelSvc},t('取消安装')),
         !converting && !svc.installed && h('div',{style:line},
           h('strong',null,t('换声环境')),
           h(Select,{title:t('换声环境'),value:accelerator,onChange:setAccelerator,style:{width:'auto'},
@@ -610,7 +611,9 @@ export function Guide() {
   }
   if (step === 4) {
     return h(SingingStep,{status:singing,svc,job:singingTask.job,svcJob:svcTask.job,sources:voicebankSources,
-      onInstall:installSinging,onSetup:setup,reload:()=>{ void loadSinging(); void loadSvc() },
+      onInstall:installSinging,onSetup:setup,
+      onCancelSvc:()=>svcTask.start(()=>api('/svc/cancel',{method:'POST',body:{jobId:svcTask.job.id}})),
+      reload:()=>{ void loadSinging(); void loadSvc() },
       onClose:finish,onNext:()=>goTo(5)})
   }
   if (step === 5) {

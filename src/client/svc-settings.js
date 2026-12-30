@@ -34,7 +34,13 @@ export function SvcSettings({ onStatus }) {
     setWaiting(true)
     setError('')
     try { setJob((await api('/svc/manage', {method:'POST', body})).job) }
-    catch (e) { fail(e) }
+    catch (e) {
+      if (e.status === 409) {
+        const active = await api('/jobs/active?kind=svc-install').catch(() => null)
+        if (active?.job) { setJob(active.job); return }
+      }
+      fail(e)
+    }
     finally { setWaiting(false) }
   }
   const button = (text, body, confirmText) => h(Btn, { disabled:busy, onClick:() => {
@@ -72,6 +78,9 @@ export function SvcSettings({ onStatus }) {
 
   return h(Fragment, null,
     error && h(Notice, {tone:'error'}, error),
+    job?.status === 'running' && job.cancellable && h(Btn,{onClick:() =>
+      api('/svc/cancel',{method:'POST',body:{jobId:job.id}}).catch(fail)},t('取消安装')),
+    job?.status === 'cancelled' && h(Notice,null,t('已取消，已下载的文件会保留。')),
     busy && h('div', {role:'status'}, job?.message || t('准备中…'),
       job?.total ? ' · ' + bytes(job.received) + ' / ' + bytes(job.total) : ''),
     !state && !error && h('p', { style:S.desc }, t('正在检测…')),

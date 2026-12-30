@@ -11,17 +11,8 @@ import { ENVELOPE_KINDS, ENVELOPE_RANGES } from './envelopes.js'
 
 export { ENVELOPE_RANGES }
 
-/**
- * What this build writes for a project that carries a field 0.7.4 cannot
- * represent (musicGrid, clip envelopes).
- *
- * 0.7.4 compares this number and nothing else: `migrate` refuses a version newer
- * than its own when opening, `validateProject` refuses anything but 1 when
- * saving. Declaring 2 is therefore the whole refusal mechanism — without it an
- * old build opens the file, ignores what it does not know and drops it on the
- * next save, which is exactly the silent loss this version is meant to prevent.
- */
-export const SCHEMA_VERSION = 2
+/** Maximum supported version. Only tempo-preserving pitch needs v3. */
+export const SCHEMA_VERSION = 3
 
 /**
  * The last version a 0.7.4 build understands, and what this build still writes
@@ -194,23 +185,19 @@ export function hasEnvelopePoints(envelopes) {
 /**
  * The schemaVersion a project has to declare, decided by what it holds.
  *
- * This is the compatibility contract in both directions, and it is the reason
- * the header is derived rather than carried: a project with a 0.7.5-only field
- * must say 2 so an older build refuses it instead of opening it and losing that
- * field on the next save, while one without must stay 1 so the same build keeps
- * opening it. Deriving it also means the block lifts as soon as the content
- * does: remove the last envelope or the grid and the next save is v1 again,
- * which is what keeps a version bump from becoming a one-way door.
+ * Keep v1 for plain projects and v2 for grids/envelopes. Old editors must
+ * reject tempo-preserving pitch rather than silently change playback.
  */
 export function schemaVersionFor(project) {
   if (!isPlainObject(project)) return BASE_SCHEMA_VERSION
-  if (isPlainObject(project.musicGrid)) return SCHEMA_VERSION
+  let version = isPlainObject(project.musicGrid) ? 2 : BASE_SCHEMA_VERSION
   for (const track of Array.isArray(project.tracks) ? project.tracks : []) {
     for (const item of Array.isArray(track?.items) ? track.items : []) {
-      if (hasEnvelopePoints(item?.envelopes)) return SCHEMA_VERSION
+      if (Array.isArray(item?.fx) && item.fx.some(fx => fx?.type === 'pitch' && fx.preserveTempo === true)) return SCHEMA_VERSION
+      if (hasEnvelopePoints(item?.envelopes)) version = 2
     }
   }
-  return BASE_SCHEMA_VERSION
+  return version
 }
 
 /**
@@ -218,8 +205,8 @@ export function schemaVersionFor(project) {
  *
  * Deriving the header from the content only holds for versions this build knows.
  * A draft written by a newer build carries a number and fields that are not here,
- * so restamping it with `schemaVersionFor` would relabel v3 as v1 and write that
- * over a file the newer build can still promote — the fields behind v3 are exactly
+ * so restamping it with `schemaVersionFor` would relabel v4 as v1 and write that
+ * over a file the newer build can still promote — the fields behind v4 are exactly
  * the ones this build cannot see, so the guess would be silent loss. Refusing
  * leaves the newer file untouched.
  */
@@ -379,7 +366,7 @@ export function validateProject(project) {
   // (`stampForSave`, `createProject`, `writeDraft`), because only a file has one.
   const version = project.schemaVersion
   if (!Number.isInteger(version) || version < BASE_SCHEMA_VERSION || version > SCHEMA_VERSION) {
-    fail(`project.schemaVersion must be ${BASE_SCHEMA_VERSION} or ${SCHEMA_VERSION}, got ${String(version)}`)
+    fail(`project.schemaVersion must be between ${BASE_SCHEMA_VERSION} and ${SCHEMA_VERSION}, got ${String(version)}`)
   }
   const id = text(project.id, 'project.id', { max: 120 })
   if (!/^[A-Za-z0-9_-]+$/.test(id)) fail(`project.id may only contain letters, digits, "-" and "_", got "${id}"`)

@@ -101,12 +101,12 @@ const FX_SCALAR_FIELDS = [
  *
  * Content decides, never the in-memory header: the host refuses a header from
  * the future and a 0.7.4 build refuses anything above 1, so a project without
- * musicGrid or envelopes has to keep saying 1 even after an editor that knows
+ * musicGrid, envelopes or tempo-preserving pitch has to keep saying 1 even after an editor that knows
  * the newer fields touched it — otherwise saving a plain arrangement would lock
  * old builds out of it for no reason.
  *
  * That rule only holds for versions this build knows. A header from a newer
- * build (3 and up) is carried through unchanged instead of being restamped from
+ * build (4 and up) is carried through unchanged instead of being restamped from
  * the content: the fields behind such a header are exactly the ones this build
  * cannot see, so guessing downward would post a draft the host then writes over
  * the newer file. The host refuses that body, and it must refuse the number the
@@ -117,20 +117,21 @@ const FX_SCALAR_FIELDS = [
  * by the tests. test/clipbay-schema-version.mjs checks that the two agree.
  */
 export const BASE_SCHEMA_VERSION = 1
-export const PROJECT_SCHEMA_VERSION = 2
+export const PROJECT_SCHEMA_VERSION = 3
 
 export function projectSchemaVersion(project) {
   if (!project || typeof project !== 'object') return BASE_SCHEMA_VERSION
   const declared = project.schemaVersion
   if (Number.isInteger(declared) && declared > PROJECT_SCHEMA_VERSION) return declared
   const grid = project.musicGrid
-  if (grid && typeof grid === 'object' && !Array.isArray(grid)) return PROJECT_SCHEMA_VERSION
+  let version = grid && typeof grid === 'object' && !Array.isArray(grid) ? 2 : BASE_SCHEMA_VERSION
   for (const track of project.tracks ?? []) {
     for (const item of track?.items ?? []) {
-      if (envelopePoints(item?.envelopes)) return PROJECT_SCHEMA_VERSION
+      if (Array.isArray(item?.fx) && item.fx.some(fx => fx?.type === 'pitch' && fx.preserveTempo === true)) return PROJECT_SCHEMA_VERSION
+      if (envelopePoints(item?.envelopes)) version = 2
     }
   }
-  return BASE_SCHEMA_VERSION
+  return version
 }
 
 /** True when either channel holds at least one point, the same rule the field takes. */
